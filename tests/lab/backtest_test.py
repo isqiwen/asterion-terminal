@@ -2171,11 +2171,11 @@ class BacktestSweeps(BacktestCase):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
 
-        def audit(first, last):
+        def audit(first, last, *extra):
             report = self.directory / f"{first}-{last}.json"
             code = module.main(["--build", str(build), "--lab-directory", str(self.directory),
                                 "--version", version, "--contract", contract,
-                                "--first-day", first, "--last-day", last, "--report", str(report)])
+                                "--first-day", first, "--last-day", last, "--report", str(report), *extra])
             return code, json.loads(report.read_text())
 
         code, passed = audit(tuesday.isoformat(), wednesday.isoformat())
@@ -2184,6 +2184,30 @@ class BacktestSweeps(BacktestCase):
         self.assertEqual((code, missing["passed"], missing["minute_coverage_complete"]), (1, False, False))
         code, out_of_life = audit(pre_listed.isoformat(), wednesday.isoformat())
         self.assertEqual((code, out_of_life["passed"], out_of_life["minute_coverage_complete"]), (1, False, False))
+
+        day, stamp = tuesday.isoformat(), tuesday.strftime("%Y%m%d")
+        volume = len(minutes) + 2
+        writer = Warehouse(self.directory).writer()
+        writer.add_days("SHFE", "2026-01", [{**daily(contract, tuesday, 3000, 903), "volume": Decimal(volume)}], [day])
+        version = writer.commit().identity
+        self.assertEqual(audit(day, day)[0], 1)
+        reports = self.directory / "reports"
+
+        def exchange_report(kind, key, **row):
+            path = reports / kind / "dailydata" / f"kx{stamp}.dat"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"report_date": stamp, key: [row]}))
+
+        exchange_report("future", "o_curinstrument", PRODUCTID="rb_f", DELIVERYMONTH="2605",
+                        VOLUME=volume, OPENINTEREST=903)
+        exchange_report("option", "o_cursigma", INSTRUMENTID="rb2605", EXECVOLUME=5)
+        code, balanced = audit(day, day, "--shfe-reports", str(reports))
+        entry, = balanced["days"]
+        self.assertEqual((code, Decimal(entry["volume_difference"]), Decimal(entry["shfe_exercise"]["offset_volume"]),
+                          Decimal(entry["unexplained_volume_difference"])), (0, -2, 2, 0))
+        exchange_report("option", "o_cursigma", INSTRUMENTID="rb2605", EXECVOLUME=4)
+        code, unbalanced = audit(day, day, "--shfe-reports", str(reports))
+        self.assertEqual((code, Decimal(unbalanced["days"][0]["unexplained_volume_difference"])), (1, -1))
 
     def test_multi_symbol_sweep_runs_each_symbol_independently_on_its_own_stored_span(self):
         from warehouse_fixture import contract_row

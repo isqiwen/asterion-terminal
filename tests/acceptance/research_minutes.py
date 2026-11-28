@@ -1,6 +1,7 @@
 """Audit a short range of real minutes from one fixed Warehouse version."""
 import argparse
 import datetime
+from decimal import Decimal
 import hashlib
 import json
 from pathlib import Path
@@ -19,12 +20,46 @@ def windows(ends, minutes, timezone):
              for ms in pair] for pair in ranges]
 
 
+def shfe_exercise(reports, date, product, month, daily, close_interest):
+    stamp = date.strftime("%Y%m%d")
+    tables = {}
+    for kind, table in (("future", "o_curinstrument"), ("option", "o_cursigma")):
+        path = reports / kind / "dailydata" / f"kx{stamp}.dat"
+        if not path.is_file():
+            return None
+        report = json.loads(path.read_bytes(), parse_float=Decimal)
+        if str(report["report_date"]) != stamp:
+            raise ValueError(f"wrong trading day in {path}")
+        tables[kind] = report[table]
+    code = month[2:4] + month[5:]
+    futures = [r for r in tables["future"] if r["PRODUCTID"].strip() == f"{product}_f"
+               and str(r["DELIVERYMONTH"]).strip() == code]
+    options = [r for r in tables["option"] if r["INSTRUMENTID"].strip() == product + code]
+    if len(futures) != 1 or len(options) != 1:
+        return None
+    future, option = futures[0], options[0]
+    if (close_interest is None or not option["EXECVOLUME"]
+            or future["VOLUME"] in ("", None) or future["OPENINTEREST"] in ("", None)):
+        return None
+    settled = Decimal(str(future["OPENINTEREST"]))
+    if (Decimal(str(future["VOLUME"])), settled) != (daily["volume"], daily["open_interest"]):
+        return None
+    exercised = Decimal(str(option["EXECVOLUME"]))
+    # Each exercise opens one futures lot. Both sides may offset their new positions at settlement.
+    offset = close_interest + exercised - settled
+    if not 0 < offset <= 2 * exercised:
+        return None
+    return dict(exercise_volume=exercised, close_open_interest=close_interest,
+                settled_open_interest=settled, offset_volume=offset)
+
+
 def main(argv=None):
     root = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", type=Path, default=root / "build/Debug")
     parser.add_argument("--lab-directory", type=Path, required=True)
     parser.add_argument("--terminal-data", type=Path, help="Terminal data directory for uncached versions")
+    parser.add_argument("--shfe-reports", type=Path, help="SHFE tradedata directory with futures and options reports")
     parser.add_argument("--version", required=True)
     parser.add_argument("--contract", required=True)
     parser.add_argument("--first-day", type=datetime.date.fromisoformat, required=True)
@@ -101,9 +136,17 @@ def main(argv=None):
                          partial_periods=len(coverage["partial"]), missing_periods=len(coverage["missing"]),
                          partial_ends=windows(coverage["partial"], args.minutes, chart.BEIJING),
                          missing_ends=windows(coverage["missing"], args.minutes, chart.BEIJING))
-            if difference != 0:
+            covered = bool(rows) and settled and not (coverage["unchecked"] or coverage["partial"] or coverage["missing"])
+            unexplained = difference
+            if covered and args.shfe_reports and exchange == "SHFE" and difference is not None and difference < 0:
+                exercise = shfe_exercise(args.shfe_reports, date, product, month, row, rows[-1][8])
+                if exercise:
+                    entry["shfe_exercise"] = {k: str(v) for k, v in exercise.items()}
+                    unexplained += exercise["offset_volume"]
+            entry["unexplained_volume_difference"] = str(unexplained) if unexplained is not None else None
+            if unexplained != 0:
                 volumes_match = False
-            if not rows or not settled or coverage["unchecked"] or coverage["partial"] or coverage["missing"]:
+            if not covered:
                 complete = False
     report["minute_coverage_complete"] = complete and opened
     report["passed"] = report["minute_coverage_complete"] and volumes_match

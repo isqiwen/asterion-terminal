@@ -15,7 +15,9 @@ build/electron-resources/python/bin/python3 -I -B tests/acceptance/research_minu
 
 输出报告逐日列出日历开闭市、分钟分区与摘要、原始分钟及聚合周期的缺口、来源标记、零成交分钟、分钟合计量与日线成交量，时间区间两端均为北京时间的**周期结束标签**。当全部目标分区已缓存至本机时，可省略 `--terminal-data` 以同一版本离线复核。
 
-退出码 `0` 表示请求区间在合约存续期内至少覆盖一个开市日，且所需日历、结算价与分钟覆盖齐全、成交量逐日一致（全日零成交日允许仅有日线）。报告中 `minute_coverage_complete` 表示时段完整覆盖，`volume_difference` 为分钟合计量减日线成交量；任一项不满足时写出 `passed: false` 并返回退出码 `1`。发现差异须按合约、日期与原始来源核实，临时交易时段调整须对照当日交易所公告。
+退出码 `0` 表示合约存续期内至少覆盖一个开市日，日历、结算价与分钟覆盖齐全，逐日核算后的成交量差为零。全日零成交日允许仅有日线。报告中 `minute_coverage_complete` 表示时段完整，`volume_difference` 保留分钟合计量减日线成交量的原始差额，`unexplained_volume_difference` 为尚未解释的差额。覆盖不全或仍有量差时退出码为 `1`。
+
+上期所结算后的期货成交量包含行权、履约后的期货自对冲。对照该日期的期货和期权原报时，可用 `--shfe-reports <目录>` 指定按官网路径保存的 `future/dailydata/kxYYYYMMDD.dat` 和 `option/dailydata/kxYYYYMMDD.dat`。脚本核对固定版本的日成交量和结算持仓，再以收盘分钟持仓加行权量减结算持仓，核算合约的自对冲量。缺原报或核算有差额时保留未解释量。临时交易时段调整按当日交易所公告核实。[上期所期货日行情口径](https://www.shfe.com.cn/reports/tradedata/dailyandweeklydata/?query_params=kx)与[期权交易管理办法](https://www.shfe.cn/regulation/exchangerules/otherrules/202606/t20260622_832190.html)
 
 ## 仓单、会员持仓与库存
 
