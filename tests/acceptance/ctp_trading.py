@@ -60,7 +60,7 @@ report = {"market_host": args.market_host, "trade_front": args.trade_front,
 if args.report:
     # A startup or cleanup failure must never leave a previous passing report.
     Path(args.report).write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-with tempfile.TemporaryDirectory(prefix="asterion-ctp-", delete=False) as folder:
+with tempfile.TemporaryDirectory(prefix="asterion-ctp-") as folder:
     env = dict(os.environ, ASTERION_ROOT=folder, ASTERION_TEST_NODE_ISOLATED="1")
     source = Path(args.terminal_directory).resolve() / "data"
     if not re.fullmatch(r"[A-Za-z0-9_-]+", args.trading_connection):
@@ -76,6 +76,7 @@ with tempfile.TemporaryDirectory(prefix="asterion-ctp-", delete=False) as folder
                             stderr=subprocess.DEVNULL, text=True, env=env)
     begin = time.monotonic()
     authorization_attempted = False
+    connected_for_test = False
     submitted_order = None
     cancellation_attempted = False
 
@@ -193,15 +194,33 @@ with tempfile.TemporaryDirectory(prefix="asterion-ctp-", delete=False) as folder
         row = next(item for item in catalog["contracts"]
                    if item["instrument"] == {"exchange": venue, "symbol": symbol})
         _, product, delivery_month = row["contract"].split("/")
-        trading({"openAccount": {
+        test_policy = {
             "limits": {"maxOrderLots": decimal(1), "maxGrossLots": decimal(1), "maxContractLots": decimal(1),
                        "maxWorkingOrders": 1},
             "maxPriceDeviation": decimal(args.deviation),
             "contracts": [{"instrument": row["instrument"], "product": product,
                            "deliveryMonth": delivery_month, "multiplier": decimal(row["multiplier"]),
-                           "priceTick": row["priceTick"], "lotSize": decimal(1)}]}})
-        step("account record created", True, "one lot per order, one lot held, one working order")
-        live = wait(lambda s: broker_state(s) in ("ready", "failed"))
+                           "priceTick": row["priceTick"], "lotSize": decimal(1)}]}
+        if "session" in configured:
+            existing = configured["session"]
+            if "authorizedMs" in existing:
+                raise RuntimeError("the test account is already authorized")
+            policy = existing["policy"]
+            if (policy["limits"] != test_policy["limits"] or policy["contracts"] != test_policy["contracts"]
+                    or number(policy["maxPriceDeviation"]) != Decimal(args.deviation)):
+                raise RuntimeError("the existing account does not match the selected one-lot test policy")
+            instance = trading({"getStrategies": {}})["getStrategies"].get("instance", {})
+            if instance.get("state") in ("INSTANCE_STATE_STARTING", "INSTANCE_STATE_WARMING", "INSTANCE_STATE_READY"):
+                raise RuntimeError("the test account has a running strategy")
+            if broker_state(existing) == "disconnected":
+                trading({"connectBroker": {}})
+                connected_for_test = True
+            step("existing test account selected", True)
+        else:
+            trading({"openAccount": test_policy})
+            step("account record created", True, "one lot per order, one lot held, one working order")
+        live = wait(lambda s: broker_state(s) == "failed" or
+                    (broker_state(s) == "ready" and s.get("positionsReconciled")))
         if not step("account synchronized", live and broker_state(live) == "ready",
                     f"state={live and broker_state(live)} ctp_error={live and live.get('ctpError', 0)} "
                     f"trading_day={live and live.get('tradingDay')}"):
@@ -209,8 +228,14 @@ with tempfile.TemporaryDirectory(prefix="asterion-ctp-", delete=False) as folder
         tick = number(live["policy"]["contracts"][0]["priceTick"])
         step("funds and positions reported", "funds" in live,
              f"available={number(live.get('funds', {}).get('available'))} long={held(live)}")
-        step("market and account trading day", first.get("tradingDay") == live.get("tradingDay"),
-             f"market={first.get('tradingDay')} account={live.get('tradingDay')}")
+        if not step("market and account trading day", first.get("tradingDay") == live.get("tradingDay"),
+                    f"market={first.get('tradingDay')} account={live.get('tradingDay')}"):
+            raise RuntimeError("Market and Trading must report the same trading day")
+        if "authorizedMs" in live:
+            raise RuntimeError("the test account is already authorized")
+        if any(number(p.get("todayLots")) + number(p.get("yesterdayLots")) for p in live.get("positions", [])) \
+                or live.get("workingOrders") or live.get("unconfirmed"):
+            raise RuntimeError("the test account already has positions or outstanding orders")
 
         last = number(quote()["last"])
         # Well below the market yet inside the policy's deviation and the exchange limit.
@@ -218,21 +243,19 @@ with tempfile.TemporaryDirectory(prefix="asterion-ctp-", delete=False) as folder
             ROUND_FLOOR) * tick
         if quote().get("lowerLimit"):
             resting = max(resting, number(quote()["lowerLimit"]))
-        def manual(order_id):
+        def manual(order_id, price):
             return {"submitOrder": {"orderId": order_id, "instrument": {"exchange": venue, "symbol": symbol},
                                     "side": "SIDE_BUY", "offset": "OFFSET_OPEN", "lots": decimal(1),
-                                    "price": decimal(resting)}}
-        if not refused("order refused before authorization", "authorize", manual(str(uuid.uuid4()))):
+                                    "price": decimal(price)}}
+        # A concurrent authorization must never turn the refusal probe into a fill.
+        if not refused("order refused before authorization", "authorize", manual(str(uuid.uuid4()), 0)):
             raise RuntimeError("an unauthorized order was not refused")
-        if any(number(p.get("todayLots")) + number(p.get("yesterdayLots")) for p in live.get("positions", [])) \
-                or live.get("workingOrders") or live.get("unconfirmed"):
-            raise RuntimeError("the test account already has positions or outstanding orders")
         authorization_attempted = True
         act({"authorize": {"userId": args.user}})
         step("authorized", "authorizedMs" in session())
 
         submitted_order = str(uuid.uuid4())
-        act(manual(submitted_order))
+        act(manual(submitted_order, resting))
         live = wait(lambda s: order(s, submitted_order) and order_state(order(s, submitted_order)) != "submitted")
         status = live and order_state(order(live, submitted_order))
         if not step("resting order accepted by the counter", status == "accepted",
@@ -281,6 +304,12 @@ with tempfile.TemporaryDirectory(prefix="asterion-ctp-", delete=False) as folder
                 trading({"disconnectBroker": {}})
             except Exception as error:
                 step("cleanup authorization", False, str(error))
+        elif connected_for_test:
+            try:
+                if "authorizedMs" not in account()["session"]:
+                    trading({"disconnectBroker": {}})
+            except Exception as error:
+                step("cleanup connection", False, str(error))
         try:
             core.stdin.close()
             core.terminate()
@@ -292,9 +321,10 @@ with tempfile.TemporaryDirectory(prefix="asterion-ctp-", delete=False) as folder
     report["passed"] = all(item["ok"] for item in report["steps"])
     if args.report:
         Path(args.report).write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    if report["passed"]:
-        shutil.rmtree(folder, ignore_errors=True)
-    else:
-        print(f"node kept for its logs: {folder}/<program>/logs")
+    logs = Path(folder) / "terminal/logs"
+    if not report["passed"] and logs.is_dir():
+        saved_logs = Path(tempfile.mkdtemp(prefix="asterion-ctp-logs-")) / "logs"
+        shutil.move(logs, saved_logs)
+        print(f"Terminal logs: {saved_logs}")
     print("PASSED" if report["passed"] else "FAILED")
     sys.exit(0 if report["passed"] else 1)

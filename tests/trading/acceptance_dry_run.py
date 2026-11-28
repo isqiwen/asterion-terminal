@@ -3,10 +3,10 @@ import datetime
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
+import time
 sys.path.insert(0,str(Path(__file__).parents[1]/'support'))
 from warehouse_installation import market_host
 from trading_installation import Programs, install
@@ -30,6 +30,9 @@ with tempfile.TemporaryDirectory(prefix='ast-market-acceptance-test-') as folder
             assert 'fixture-only-secret' not in report.read_text()+result.stdout+result.stderr
         if sys.platform == 'linux':
             client = Path(folder) / 'client'
+            scratch = Path(folder) / 'runs'
+            scratch.mkdir()
+            test_env = dict(os.environ, TMPDIR=str(scratch))
             connections = client / 'terminal/data/trading-connections'
             connections.mkdir()
             host = install(Path(folder) / 'trading', Programs(
@@ -45,14 +48,17 @@ with tempfile.TemporaryDirectory(prefix='ast-market-acceptance-test-') as folder
                 observer = None
                 try:
                     report = Path(folder) / (user + '.json')
-                    result = subprocess.run([
+                    command = [
                         sys.executable, str(script), '--simulation', '--build', str(build),
                         '--terminal-directory', str(client / 'terminal'), '--trading-connection', user,
                         '--market-host', '127.0.0.1', '--market-port', str(port),
                         '--market-fingerprint', warehouse_tls.fingerprint(tls),
                         '--trade-front', 'tcp://127.0.0.1:41205', '--broker', '9999', '--user', user,
-                        '--instrument', 'SHFE:' + contract, '--timeout', '5', '--report', str(report)],
-                        capture_output=True, text=True, timeout=60)
+                        '--instrument', 'SHFE:' + contract, '--timeout', '5', '--report', str(report)]
+                    def run_acceptance():
+                        return subprocess.run(command, env=test_env, capture_output=True, text=True, timeout=60)
+
+                    result = run_acceptance()
                     outcome = json.loads(report.read_text())
                     assert result.returncode == (0 if success else 1), result.stdout + result.stderr
                     assert outcome['passed'] is success, outcome
@@ -80,9 +86,33 @@ with tempfile.TemporaryDirectory(prefix='ast-market-acceptance-test-') as folder
                         assert outcome['position_kept'] == '1', outcome
                     for secret in ('fixture-only-secret', 'test-only-password', 'test-only-auth'):
                         assert secret not in report.read_text() + result.stdout + result.stderr
-                    for line in result.stdout.splitlines():
-                        if line.startswith('node kept for its logs: '):
-                            shutil.rmtree(Path(line.split(': ', 1)[1]).parents[1])
+                    repeat = run_acceptance()
+                    assert repeat.returncode == (0 if success else 1), repeat.stdout + repeat.stderr
+                    if success:
+                        orders = trading({'getOrders': {}})['getOrders']['orders']
+                        assert len(orders) == 2 and all(o['state'] == 'ORDER_STATE_CANCELLED' for o in orders), orders
+                        trading({'connectBroker': {}})
+                        deadline = time.monotonic() + 10
+                        while True:
+                            account = trading({'getAccount': {}})['getAccount']
+                            if account['session']['brokerState'] == 'BROKER_STATE_READY':
+                                break
+                            assert time.monotonic() < deadline, account
+                            time.sleep(.1)
+                        trading({'sendCommand': {'requestId': 'fixture-owner-authorize', 'accountId': account['id'],
+                                'policyRevision': account['session']['policyRevision'], 'authorize': {'userId': user}}})
+                        authorization = trading({'getAccount': {}})['getAccount']['session']['authorizedMs']
+                        blocked = run_acceptance()
+                        assert blocked.returncode == 1 and 'already authorized' in blocked.stdout, blocked.stdout
+                        live = trading({'getAccount': {}})['getAccount']['session']
+                        assert live['authorizedMs'] == authorization and live['brokerState'] == 'BROKER_STATE_READY'
+                        assert trading({'getOrders': {}})['getOrders']['orders'] == orders
+                    else:
+                        assert 'positions or outstanding orders' in repeat.stdout, repeat.stdout
+                        assert trading({'getOrders': {}})['getOrders']['orders'] == orders
+                        live = trading({'getAccount': {}})['getAccount']['session']
+                        assert 'authorizedMs' not in live and live['brokerState'] == 'BROKER_STATE_DISCONNECTED'
+                    assert not list(scratch.rglob('client.key'))
                 finally:
                     if observer:
                         observer.communicate(timeout=15)
