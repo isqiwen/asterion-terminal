@@ -1,10 +1,12 @@
 """Audit a short range of real minutes from one fixed Warehouse version."""
 import argparse
+import csv
 import datetime
 from decimal import Decimal
 import hashlib
 import json
 from pathlib import Path
+import re
 import sys
 
 
@@ -53,6 +55,42 @@ def shfe_exercise(reports, date, product, month, daily, close_interest):
                 settled_open_interest=settled, offset_volume=offset)
 
 
+def czce_exercise(reports, date, product, month, daily, close_interest):
+    stamp = date.strftime("%Y%m%d")
+    code = product.upper() + month[3] + month[5:]
+    option = re.compile(re.escape(code) + r"(?:MS)?[CP]\d+(?:\.\d+)?")
+
+    def rows(kind, name, *columns):
+        path = reports / kind / stamp[:4] / stamp / f"{name}.txt"
+        with path.open(encoding="utf-8-sig", newline="") as stream:
+            if not stream.readline().rstrip().endswith(f"({date})"):
+                raise ValueError(f"wrong trading day in {path}")
+            table = csv.reader(stream, delimiter="|")
+            header = [s.strip() for s in next(table)]
+            indices = [header.index(c) for c in ("合约代码", *columns)]
+            return [tuple(row[i].strip().replace(",", "") for i in indices)
+                    for row in table if row and row != ["无交易记录！"]]
+
+    try:
+        futures = rows("Future", "FutureDataDaily", "成交量(手)", "持仓量")
+        efp = rows("Future", "FutureDataTrdtrades", "合约数量（单边计算）")
+        options = rows("Option", "OptionDataDaily", "行权量")
+    except FileNotFoundError:
+        return None
+    if close_interest is None or any(k == code and Decimal(v) for k, v in efp):
+        return None
+    future = [(Decimal(v), Decimal(oi)) for k, v, oi in futures if k == code]
+    if future != [(daily["volume"], daily["open_interest"])]:
+        return None
+    exercised = sum(Decimal(v) for k, v in options if option.fullmatch(k))
+    settled = daily["open_interest"]
+    offset = close_interest + exercised - settled
+    if not exercised or not 0 <= offset <= 2 * exercised:
+        return None
+    return dict(exercise_volume=exercised, close_open_interest=close_interest,
+                settled_open_interest=settled, offset_volume=offset)
+
+
 def main(argv=None):
     root = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description=__doc__)
@@ -60,6 +98,7 @@ def main(argv=None):
     parser.add_argument("--lab-directory", type=Path, required=True)
     parser.add_argument("--terminal-data", type=Path, help="Terminal data directory for uncached versions")
     parser.add_argument("--shfe-reports", type=Path, help="SHFE tradedata directory with futures and options reports")
+    parser.add_argument("--czce-reports", type=Path, help="CZCE DFSStaticFiles directory with futures, options and EFP reports")
     parser.add_argument("--version", required=True)
     parser.add_argument("--contract", required=True)
     parser.add_argument("--first-day", type=datetime.date.fromisoformat, required=True)
@@ -138,11 +177,17 @@ def main(argv=None):
                          missing_ends=windows(coverage["missing"], args.minutes, chart.BEIJING))
             covered = bool(rows) and settled and not (coverage["unchecked"] or coverage["partial"] or coverage["missing"])
             unexplained = difference
-            if covered and args.shfe_reports and exchange == "SHFE" and difference is not None and difference < 0:
-                exercise = shfe_exercise(args.shfe_reports, date, product, month, row, rows[-1][8])
+            if covered and difference is not None and difference < 0:
+                exercise = None
+                if exchange == "SHFE" and args.shfe_reports:
+                    exercise = shfe_exercise(args.shfe_reports, date, product, month, row, rows[-1][8])
+                elif exchange == "CZCE" and args.czce_reports:
+                    exercise = czce_exercise(args.czce_reports, date, product, month, row, rows[-1][8])
                 if exercise:
-                    entry["shfe_exercise"] = {k: str(v) for k, v in exercise.items()}
+                    entry[f"{exchange.lower()}_exercise"] = {k: str(v) for k, v in exercise.items()}
                     unexplained += exercise["offset_volume"]
+                    if exchange == "CZCE":
+                        unexplained += exercise["exercise_volume"]
             entry["unexplained_volume_difference"] = str(unexplained) if unexplained is not None else None
             if unexplained != 0:
                 volumes_match = False

@@ -19,6 +19,8 @@ build/electron-resources/python/bin/python3 -I -B tests/acceptance/research_minu
 
 上期所结算后的期货成交量包含行权、履约后的期货自对冲。对照该日期的期货和期权原报时，可用 `--shfe-reports <目录>` 指定按官网路径保存的 `future/dailydata/kxYYYYMMDD.dat` 和 `option/dailydata/kxYYYYMMDD.dat`。脚本核对固定版本的日成交量和结算持仓，再以收盘分钟持仓加行权量减结算持仓，核算合约的自对冲量。缺原报或核算有差额时保留未解释量。临时交易时段调整按当日交易所公告核实。[上期所期货日行情口径](https://www.shfe.com.cn/reports/tradedata/dailyandweeklydata/?query_params=kx)与[期权交易管理办法](https://www.shfe.cn/regulation/exchangerules/otherrules/202606/t20260622_832190.html)
 
+郑商所的期货日报计入期权行权形成的期货成交。用 `--czce-reports <目录>` 指向按官网 `DFSStaticFiles` 路径保存的期货日报、期权日报和期转现数量表。脚本核对该合约的日成交量与结算持仓，汇总普通和 `MS` 系列期权的行权量，再用收盘分钟持仓加行权量减结算持仓推算对冲量。两项合计与原始量差逐手核对。缺原报或当日该合约有期转现时，保留原始差额待查。[郑商所行权业务指南](https://www.czce.com.cn/cn/uploadfile/2022/08/30/20220830100545759.pdf)与[系列期权合约代码规则](https://www.czce.com.cn/cn/uploadfile/2024/11/28/20241128095743240.pdf)
+
 ## 仓单、会员持仓与库存
 
 - 在部署主机确认 Tushare 账户对仓单、会员持仓与库存周报的积分权限，按[仓单、会员持仓与库存周报](../warehouse/README.md#仓单会员持仓与库存周报)选取有真实报告的 SHFE、INE 及其他商品交易所短区间，记录可取得的最早日期与缺失区间。

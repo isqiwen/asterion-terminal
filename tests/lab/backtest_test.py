@@ -2137,42 +2137,49 @@ class BacktestSweeps(BacktestCase):
         self.assertEqual(next(row for row in Runs(self.directory).list() if row["id"] == "stopped-0")["state"],
                          "interrupted")
 
-    def test_minute_acceptance_script_audits_cached_versions(self):
-        import asterion_engine
-        import importlib.util
-
-        contract = "SHFE/rb/2026-05"
-        tuesday, wednesday = DAYS[1], DAYS[2]
-        midnight = datetime.datetime.combine(tuesday, datetime.time(), lab_data.BEIJING)
+    def acceptance_minutes(self, contract, day):
+        exchange, product, month = contract.split("/")
+        midnight = datetime.datetime.combine(day, datetime.time(), lab_data.BEIJING)
         sessions = [(midnight - datetime.timedelta(days=1), 1260, 1380),
                     (midnight, 540, 615), (midnight, 630, 690), (midnight, 810, 900)]
-        minutes = [dict(exchange="SHFE", product="rb", contract=contract, day=tuesday.isoformat(),
+        minutes = [dict(exchange=exchange, product=product, contract=contract, day=day.isoformat(),
                         start_ms=int(base.timestamp()) * 1000 + slot * 60_000, partial=False,
                         open=Decimal(3000), high=Decimal(3005), low=Decimal(2995), close=Decimal(3000),
                         volume=Decimal(1), average_price=None, open_interest=Decimal(900))
                    for base, begin, end in sessions for slot in range(begin, end)]
         writer = Warehouse(self.directory).writer()
-        writer.put_rows(f"minutes/SHFE/{tuesday.isoformat()}/rb/2026-05", "minutes", minutes,
-                        days=[tuesday.isoformat()])
-        pre_listed = datetime.date(2024, 12, 31)
-        writer.add_days("SHFE", "2024-12", [daily(contract, pre_listed, 3000, 1)], [pre_listed.isoformat()])
-        writer.add_days("SHFE", "2026-01", [
-            {**daily(contract, tuesday, 3000, 900), "volume": Decimal(len(minutes))},
-            {**daily(contract, wednesday, 3010, 900, auction=False), "volume": Decimal(0)}],
-            [tuesday.isoformat(), wednesday.isoformat()])
-        version = writer.commit().identity
+        writer.put_rows(f"minutes/{exchange}/{day}/{product}/{month}", "minutes", minutes, days=[day.isoformat()])
+        return writer, len(minutes)
+
+    def audit_minutes(self, contract, version, first, last, *extra):
+        import asterion_engine
+        import importlib.util
+
         script = EXAMPLES.parent / "tests/acceptance/research_minutes.py"
         build = Path(asterion_engine.__file__).resolve().parents[1]
         spec = importlib.util.spec_from_file_location("research_minutes", script)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
+        report = self.directory / f"{first}-{last}.json"
+        code = module.main(["--build", str(build), "--lab-directory", str(self.directory),
+                            "--version", version, "--contract", contract,
+                            "--first-day", first, "--last-day", last, "--report", str(report), *extra])
+        return code, json.loads(report.read_text())
+
+    def test_minute_acceptance_script_audits_cached_versions(self):
+        contract = "SHFE/rb/2026-05"
+        tuesday, wednesday = DAYS[1], DAYS[2]
+        writer, count = self.acceptance_minutes(contract, tuesday)
+        pre_listed = datetime.date(2024, 12, 31)
+        writer.add_days("SHFE", "2024-12", [daily(contract, pre_listed, 3000, 1)], [pre_listed.isoformat()])
+        writer.add_days("SHFE", "2026-01", [
+            {**daily(contract, tuesday, 3000, 900), "volume": Decimal(count)},
+            {**daily(contract, wednesday, 3010, 900, auction=False), "volume": Decimal(0)}],
+            [tuesday.isoformat(), wednesday.isoformat()])
+        version = writer.commit().identity
 
         def audit(first, last, *extra):
-            report = self.directory / f"{first}-{last}.json"
-            code = module.main(["--build", str(build), "--lab-directory", str(self.directory),
-                                "--version", version, "--contract", contract,
-                                "--first-day", first, "--last-day", last, "--report", str(report), *extra])
-            return code, json.loads(report.read_text())
+            return self.audit_minutes(contract, version, first, last, *extra)
 
         code, passed = audit(tuesday.isoformat(), wednesday.isoformat())
         self.assertEqual((code, passed["passed"], passed["days"][1]["zero_volume_day"]), (0, True, True))
@@ -2182,7 +2189,7 @@ class BacktestSweeps(BacktestCase):
         self.assertEqual((code, out_of_life["passed"], out_of_life["minute_coverage_complete"]), (1, False, False))
 
         day, stamp = tuesday.isoformat(), tuesday.strftime("%Y%m%d")
-        volume = len(minutes) + 2
+        volume = count + 2
         writer = Warehouse(self.directory).writer()
         writer.add_days("SHFE", "2026-01", [{**daily(contract, tuesday, 3000, 903), "volume": Decimal(volume)}], [day])
         version = writer.commit().identity
@@ -2204,6 +2211,44 @@ class BacktestSweeps(BacktestCase):
         exchange_report("option", "o_cursigma", INSTRUMENTID="rb2605", EXECVOLUME=4)
         code, unbalanced = audit(day, day, "--shfe-reports", str(reports))
         self.assertEqual((code, Decimal(unbalanced["days"][0]["unexplained_volume_difference"])), (1, -1))
+
+    def test_minute_acceptance_reconciles_czce_exercise_and_offsets_without_efp(self):
+        from warehouse_fixture import contract_row
+
+        contract = "CZCE/sr/2027-01"
+        tuesday = DAYS[1]
+        day, stamp = tuesday.isoformat(), tuesday.strftime("%Y%m%d")
+        writer, count = self.acceptance_minutes(contract, tuesday)
+        writer.put_rows("contracts/CZCE", "contracts", [contract_row(contract)])
+        writer.put_rows("calendar/CZCE/2026", "calendar", [
+            dict(exchange="CZCE", day=d.isoformat(), open=True, previous_trading_day=None) for d in DAYS[:2]])
+        volume = count + 7
+        writer.add_days("CZCE", "2026-01", [dict(daily(contract, tuesday, 3000, 901), volume=Decimal(volume))], [day])
+        version = writer.commit().identity
+        reports = self.directory / "reports"
+
+        def czce_report(kind, name, body):
+            path = reports / kind / stamp[:4] / stamp / f"{name}.txt"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"郑州商品交易所({day})\n" + body, encoding="utf-8")
+
+        def audit():
+            return self.audit_minutes(contract, version, day, day, "--czce-reports", str(reports))
+
+        czce_report("Future", "FutureDataDaily", f"合约代码 |成交量(手)|持仓量\nSR701 |{volume:,}|901")
+        czce_report("Option", "OptionDataDaily", "合约代码|行权量\nSR701C4800|1\nSR701MSP5100|3\nSR703C4800|10\n合计|14")
+        czce_report("Future", "FutureDataTrdtrades", "合约代码|合约数量（单边计算）\n\n无交易记录！")
+        code, balanced = audit()
+        entry, = balanced["days"]
+        exercise = entry["czce_exercise"]
+        self.assertEqual((code, Decimal(entry["volume_difference"]), Decimal(exercise["exercise_volume"]),
+                          Decimal(exercise["offset_volume"]), Decimal(entry["unexplained_volume_difference"])), (0, -7, 4, 3, 0))
+        czce_report("Option", "OptionDataDaily", "合约代码|行权量\nSR701MSP5100|3")
+        code, unbalanced = audit()
+        self.assertEqual((code, Decimal(unbalanced["days"][0]["unexplained_volume_difference"])), (1, -2))
+        czce_report("Future", "FutureDataTrdtrades", "合约代码|合约数量（单边计算）\nSR701 |1")
+        code, unbalanced = audit()
+        self.assertEqual((code, Decimal(unbalanced["days"][0]["unexplained_volume_difference"])), (1, -7))
 
     def test_multi_symbol_sweep_runs_each_symbol_independently_on_its_own_stored_span(self):
         from warehouse_fixture import contract_row
