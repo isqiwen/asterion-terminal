@@ -84,6 +84,7 @@ const snapshot: Snapshot = {
 // Trading answers every read with `read()`; commands are answered by the test.
 let read = () => live(session);
 let answer = (_: Response) => {};
+let rejectCommand = (_: Error) => {};
 beforeEach(() => {
   marketCatalog = undefined;
   read = () => live(session);
@@ -96,8 +97,9 @@ beforeEach(() => {
       ? create(ResponseSchema, { result: { case: operation.case, value: {} } })
       : operation?.case === "getAccount" || operation?.case === "getHealth"
         ? read()
-        : new Promise(resolve => {
+        : new Promise((resolve, reject) => {
             answer = resolve;
+            rejectCommand = reject;
           }),
   );
 });
@@ -708,50 +710,34 @@ test("a close order above maxOrderLots splits into maxOrderLots legs", async () 
 });
 
 test("a split close keeps only remaining lots when a middle leg fails, and switching contract clears limit price", async () => {
-  read = () =>
-    live(
-      create(SessionSchema, {
-        ...(session as object),
-        policy: {
-          ...session.policy,
-          contracts: [
-            ...session.policy!.contracts,
-            {
-              instrument: { exchange: "DCE", symbol: "m2609" },
-              product: "m",
-              deliveryMonth: "2026-09",
-              priceTick: { text: "1" },
-              lotSize: { text: "1" },
-              multiplier: { text: "10" },
-            },
-          ],
+  const splitSession = create(SessionSchema, {
+    ...(session as object),
+    policy: {
+      ...session.policy,
+      contracts: [
+        ...session.policy!.contracts,
+        {
+          instrument: { exchange: "DCE", symbol: "m" },
+          product: "m",
+          priceTick: { text: "1" },
+          lotSize: { text: "1" },
+          multiplier: { text: "10" },
         },
-        positions: [
-          {
-            instrument: { exchange: "DCE", symbol: "m2609" },
-            side: Side.BUY,
-            todayLots: { text: "3" },
-            yesterdayLots: { text: "0" },
-            cost: { text: "90000" },
-            profit: { text: "0" },
-            margin: { text: "9000" },
-          },
-        ],
-      } as never),
-    );
-  let callCount = 0;
-  vi.mocked(tradingRequest).mockImplementation(async (_account, operation) => {
-    if (
-      operation?.case === "getStrategies" ||
-      operation?.case === "getDay" ||
-      operation?.case === "getOrders"
-    )
-      return create(ResponseSchema, { result: { case: operation.case, value: {} } });
-    if (operation?.case === "getAccount" || operation?.case === "getHealth") return read();
-    callCount += 1;
-    if (callCount === 2) throw new Error("rejected second leg");
-    return read();
-  });
+      ],
+    },
+    positions: [
+      {
+        instrument: { exchange: "DCE", symbol: "m2609" },
+        side: Side.BUY,
+        todayLots: { text: "3" },
+        yesterdayLots: { text: "0" },
+        cost: { text: "90000" },
+        profit: { text: "0" },
+        margin: { text: "9000" },
+      },
+    ],
+  } as never);
+  read = () => live(splitSession);
   show("split-partial");
   fireEvent.click(
     within(await screen.findByRole("group", { name: "开平仓" })).getByRole("button", {
@@ -765,6 +751,31 @@ test("a split close keeps only remaining lots when a middle leg fails, and switc
     target: { value: "3560" },
   });
   fireEvent.click(button("卖出 rb2610 · account-b"));
+  await waitFor(() => expect(commands()).toHaveLength(1));
+  await act(async () =>
+    answer(
+      create(ResponseSchema, {
+        result: { case: "sendCommand", value: { ...account, session: splitSession } },
+      }),
+    ),
+  );
+  await waitFor(() => expect(commands()).toHaveLength(2));
+  await act(async () => rejectCommand(new Error("rejected second leg")));
+  const leg = {
+    case: "sendCommand",
+    value: {
+      action: {
+        case: "submitOrder",
+        value: {
+          instrument: { exchange: "SHFE", symbol: "rb2610" },
+          side: Side.SELL,
+          offset: Offset.CLOSE_TODAY,
+          lots: { text: "5" },
+        },
+      },
+    },
+  };
+  expect(commands().map(([, operation]) => operation)).toMatchObject([leg, leg]);
   await waitFor(() =>
     expect((screen.getByRole("textbox", { name: "委托手数" }) as HTMLInputElement).value).toBe("7"),
   );
