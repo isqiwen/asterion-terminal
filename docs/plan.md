@@ -63,7 +63,6 @@ flowchart LR
 
 ### 待复现或定位的工程问题
 
-- **macOS 测试安装包局域网连接**。macOS 27.0 临时签名安装包连接 Warehouse 返回 `RPC host unreachable`，未显示授权提示，同机独立 TLS 客户端可连接。安装包已含本地网络用途说明，其主程序与开发版 Electron 的 Mach-O UUID 相同。需在干净的用户环境对照独立 UUID 与 Apple 签名对授权提示及连接的影响。[Apple 本地网络隐私说明](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy)
 - **macOS 回归负载超时**。并行完整回归中 `lab_backtest_service` 曾两次达到 180 秒。复现时用 CTest 输出中最后启动的子用例及其进程栈定位阻塞，对照通过时的逐项耗时。
 - **Linux TSan 联网采集**。Ubuntu 26.04、GCC 15 的 TSan 构建读取上期所原报时，在 glibc 异步域名解析线程的内存分配器中崩溃。Ubuntu 24.04 发布包可读取同一原报，但 research 的 24.04 测试容器运行最小 TSan 程序时即报 `unexpected memory mapping`。需在 CI 的 Ubuntu 24.04 工具链与内核地址随机化设置下复核联网采集。
 

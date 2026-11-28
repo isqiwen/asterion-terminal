@@ -1,5 +1,6 @@
 const path = require("node:path");
 const fs = require("node:fs");
+const { execFileSync } = require("node:child_process");
 const build = process.env.ASTERION_CPP_BUILD || path.resolve("build/Release");
 const product = JSON.parse(fs.readFileSync(path.join(build, "product.json"), "utf8"));
 const packageMode = process.env.ASTERION_PACKAGE_MODE;
@@ -65,15 +66,18 @@ module.exports = {
   forceCodeSigning: mac && distribution,
   afterPack(context) {
     if (context.electronPlatformName !== "darwin") return;
+    const contents = path.join(context.appOutDir, "asterion_terminal.app/Contents");
+    execFileSync("python3", [
+      path.resolve(__dirname, "../../../../scripts/desktop/macos_executable.py"),
+      path.join(contents, "MacOS/asterion_terminal"),
+      electronExecutable,
+      context.packager.appInfo.id,
+    ]);
     for (const [language, locale] of [
       ["en", "en-US"],
       ["zh-Hans", "zh-CN"],
     ]) {
-      const directory = path.join(
-        context.appOutDir,
-        "asterion_terminal.app/Contents/Resources",
-        language + ".lproj",
-      );
+      const directory = path.join(contents, "Resources", language + ".lproj");
       const messages = require("../src/i18n/locales/" + locale + ".json");
       fs.mkdirSync(directory, { recursive: true });
       fs.writeFileSync(
