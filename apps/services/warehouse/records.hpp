@@ -48,6 +48,12 @@ struct Contract
         delivery_description, trading_hours;
 };
 
+struct ContractDates
+{
+    std::string contract, report_day, list_date, delist_date;
+    Cell last_delivery_date;
+};
+
 struct DailyBar
 {
     std::string exchange, product, contract, day;
@@ -113,6 +119,7 @@ struct Inventory
 
 Row row(const CalendarDay&);
 Row row(const Contract&);
+Row row(const ContractDates&);
 Row row(const DailyBar&);
 Row row(const MinuteBar&);
 Row row(const Settlement&);

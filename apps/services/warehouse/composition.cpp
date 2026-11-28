@@ -1,4 +1,5 @@
 #include "composition.hpp"
+#include "contract_dates.hpp"
 #include <map>
 #include <memory>
 #include <set>
@@ -29,6 +30,7 @@ const std::vector<std::string>& sources_of(std::string_view table)
 {
     static const std::map<std::string_view, std::vector<std::string>> order{
         {"contracts", {"tushare"}},
+        {"contract_dates", {"czce"}},
         {"calendar", {"tushare"}},
         {"daily", {"tushare", "shfe", "ine", "czce", "dce", "cffex", "gfex", "sina"}},
         {"minutes", {"tushare", "sina"}},
@@ -138,6 +140,17 @@ Version compose(
                 if (taken.insert(at->first).second)
                     writer.adopt(at->first, *source.store, version);
         }
+    }
+    const auto& catalogue = sources.at("tushare");
+    const auto& reference = sources.at("czce");
+    const std::string key = "contracts/CZCE";
+    if (catalogue.version.partitions.contains(key)
+        && reference.version.partitions.contains(czce_dates_key)) {
+        std::vector<Contract> contracts;
+        for (const auto& r : catalogue.store->read(catalogue.version, key))
+            contracts.push_back(read_contract(r));
+        apply_contract_dates(contracts, read_contract_dates(*reference.store, reference.version));
+        writer.put(key, rows(contracts), {}, "tushare+czce");
     }
     return writer.commit();
 }

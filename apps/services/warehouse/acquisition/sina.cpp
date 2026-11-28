@@ -1,4 +1,5 @@
 #include "sina.hpp"
+#include "contract_dates.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 
@@ -128,6 +129,8 @@ std::vector<DailyBar> Sina::daily(const std::string& exchange, const std::string
         if (version.partitions.contains(key))
             for (const auto& row : tushare.read(version, key))
                 listed.push_back(warehouse::read_contract(row));
+        if (exchange == "CZCE")
+            apply_contract_dates(listed, current_czce_dates(data_));
     }
     std::vector<DailyBar> rows;
     for (const auto& item : listed_.at(exchange)) {

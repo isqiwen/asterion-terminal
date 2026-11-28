@@ -228,8 +228,11 @@ void set_member_rank(
     member.*delta = number(change);
 }
 
-std::vector<PriceTick>
-parse_czce_price_ticks(const std::string& day, const std::string& raw, const std::string& url)
+Parsed parse_czce_reference(
+    const std::string& table,
+    const std::string& day,
+    const std::string& raw,
+    const std::string& url)
 {
     tinyxml2::XMLDocument document;
     if (document.Parse(raw.data(), raw.size()) != tinyxml2::XML_SUCCESS)
@@ -240,7 +243,7 @@ parse_czce_price_ticks(const std::string& day, const std::string& raw, const std
     const auto observation = day_of(day);
     const auto until = day_text(observation + std::chrono::days(1));
     constexpr std::string_view unit = "元/吨";
-    std::vector<PriceTick> result;
+    Parsed result;
     std::set<std::string> seen;
     for (const auto* row = root->FirstChildElement(); row; row = row->NextSiblingElement()) {
         if (std::string_view(row->Name()) != "Contract")
@@ -254,8 +257,8 @@ parse_czce_price_ticks(const std::string& day, const std::string& raw, const std
         };
         if (field("PrdTp") != "期货")
             continue;
-        if (field("ExchCd") != "XZCE" || field("TrdCcyCd") != "CNY" || field("MsrmntUnt") != "吨")
-            throw std::invalid_argument("unexpected CZCE reference exchange or price unit");
+        if (field("ExchCd") != "XZCE")
+            throw std::invalid_argument("unexpected CZCE reference exchange");
         auto product = field("PrdCd");
         std::transform(product.begin(), product.end(), product.begin(), [](unsigned char c) {
             return std::tolower(c);
@@ -265,16 +268,31 @@ parse_czce_price_ticks(const std::string& day, const std::string& raw, const std
         if (contract_of("CZCE", field("CtrCd"), day) != identity)
             throw std::invalid_argument("inconsistent CZCE reference contract");
         // The XML has no report date; the fixed URL dates this observation only.
-        if (day_of(field("FrstTrdDt")) > observation || day_of(field("LstTrdDt")) < observation)
+        const auto listed = field("FrstTrdDt"), delisted = field("LstTrdDt");
+        if (day_of(listed) > observation || day_of(delisted) < observation)
             throw std::invalid_argument("CZCE reference contract not listed on requested day");
+        unique_contract(seen, identity);
+        if (table == "contract_dates") {
+            Cell delivery;
+            const auto reported = field("LstDlvryDt");
+            if (reported != "n.a.") {
+                warehouse::require_day(reported);
+                if (reported < delisted)
+                    throw std::invalid_argument("CZCE delivery precedes last trading day");
+                delivery = reported;
+            }
+            result.contract_dates.push_back({identity, day, listed, delisted, delivery});
+            continue;
+        }
+        if (field("TrdCcyCd") != "CNY" || field("MsrmntUnt") != "吨")
+            throw std::invalid_argument("unexpected CZCE reference price unit");
         const auto quoted = field("TckSz");
         if (!quoted.ends_with(unit))
             throw std::invalid_argument("invalid CZCE reference price tick or unit");
         const auto tick = Decimal::parse(quoted.substr(0, quoted.size() - unit.size()));
         if (tick <= Decimal{})
             throw std::invalid_argument("CZCE reference price tick must be positive");
-        unique_contract(seen, identity);
-        result.push_back(
+        result.price_ticks.push_back(
             {.exchange = "CZCE",
                 .product = product,
                 .contract = identity,
@@ -283,7 +301,7 @@ parse_czce_price_ticks(const std::string& day, const std::string& raw, const std
                 .price_tick = tick,
                 .source_url = url});
     }
-    if (result.empty())
+    if (seen.empty())
         throw std::invalid_argument("CZCE reference contains no futures contracts");
     return result;
 }

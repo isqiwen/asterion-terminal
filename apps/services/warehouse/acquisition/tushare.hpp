@@ -19,7 +19,8 @@ public:
         std::shared_ptr<Budget>,
         std::stop_token,
         Post = tushare_post,
-        DceFeeRules dce_fees = {});
+        DceFeeRules dce_fees = {},
+        std::filesystem::path directory = {});
     bool supports(std::string_view table, std::string_view exchange) const override;
     std::vector<CalendarDay> calendar(const std::string&, int year) override;
     std::vector<Contract> contracts(const std::string&) override;
@@ -52,6 +53,7 @@ private:
         const std::string& fields,
         std::size_t limit);
     std::set<std::string> products(const std::string& exchange, const std::string& day);
+    const std::vector<Contract>& listed_contracts(const std::string& exchange);
     const std::map<std::string, std::pair<Cell, Cell>>& daily_limits(const std::string& day);
     const CalendarDay& calendar_day(const std::string& exchange, const std::string& day);
     std::string trading_day(const std::string& exchange, std::chrono::sys_seconds end);
@@ -66,6 +68,8 @@ private:
     DceFeeRules dce_fees_;
     LimitWindow limits_;
     bool limits_permitted_ = true;
+    std::filesystem::path directory_;
+    std::optional<std::vector<Contract>> czce_listing_;
 };
 
 } // namespace asterion::warehouse::acquisition

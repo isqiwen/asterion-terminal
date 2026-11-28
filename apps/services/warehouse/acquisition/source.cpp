@@ -133,6 +133,11 @@ std::vector<Contract> Source::contracts(const std::string&)
     throw SourceError("unsupported", "source does not provide contracts");
 }
 
+std::vector<ContractDates> Source::contract_dates(const std::string&)
+{
+    throw SourceError("unsupported", "source does not provide contract dates");
+}
+
 std::vector<DailyBar> Source::daily(const std::string&, const std::string&)
 {
     throw SourceError("unsupported", "source does not provide daily bars");

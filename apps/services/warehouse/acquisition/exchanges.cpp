@@ -56,7 +56,8 @@ Exchange::Exchange(
 bool Exchange::supports(std::string_view table, std::string_view exchange) const
 {
     return exchange == exchange_
-        && (table == "daily" || (table == "price_ticks" && exchange == "CZCE")
+        && (table == "daily"
+            || ((table == "price_ticks" || table == "contract_dates") && exchange == "CZCE")
             || (table == "inventory" && exchange == "SHFE")
             || (table == "member_positions" && (exchange == "GFEX" || exchange == "CZCE"))
             || ((table == "member_positions" || table == "warehouse_receipts")
@@ -79,6 +80,11 @@ std::vector<Settlement> Exchange::settlement(const std::string& exchange, const 
 std::vector<PriceTick> Exchange::price_ticks(const std::string& exchange, const std::string& day)
 {
     return read("price_ticks", exchange, day).price_ticks;
+}
+
+std::vector<ContractDates> Exchange::contract_dates(const std::string& day)
+{
+    return read("contract_dates", "CZCE", day).contract_dates;
 }
 
 std::vector<MemberPosition>
@@ -248,7 +254,7 @@ Exchange::read(const std::string& table, const std::string& exchange, const std:
         request.origin = "https://www.czce.com.cn";
         if (archived)
             request.path = "/cn/exchange/datahistory" + day.substr(0, 4) + ".zip";
-        else if (table == "price_ticks")
+        else if (table == "price_ticks" || table == "contract_dates")
             request.path = "/cn/DFSStaticFiles/Future/" + day.substr(0, 4) + "/" + date
                 + "/FutureDataReferenceData.xml";
         else if (table == "daily" && day < "2015-11-12")
@@ -311,11 +317,12 @@ Exchange::read(const std::string& table, const std::string& exchange, const std:
             return {.warehouse_receipts = detail::shfe_html_receipts(day, reply.body)};
         if (html_inventory)
             return {.inventory = detail::shfe_html_inventory(day, reply.body)};
-        if (table == "price_ticks")
-            return {
-                .price_ticks =
-                    detail::parse_czce_price_ticks(day, reply.body, request.origin + request.path)
-            };
+        if (table == "price_ticks" || table == "contract_dates")
+            return detail::parse_czce_reference(
+                table,
+                day,
+                reply.body,
+                request.origin + request.path);
         if (exchange == "SHFE" || exchange == "INE")
             return detail::parse_shanghai(exchange, day, table, reply.body);
         if (archived) {

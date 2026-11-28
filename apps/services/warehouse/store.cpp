@@ -438,7 +438,11 @@ Writer::Writer(Store& store)
                                  : store_.head(base_.identity).shards)
 {}
 
-void Writer::put(std::string key, std::span<const Row> rows, std::vector<std::string> days)
+void Writer::put(
+    std::string key,
+    std::span<const Row> rows,
+    std::vector<std::string> days,
+    std::string source)
 {
     require_key(key);
     const auto schema = columns(std::string_view(key).substr(0, key.find('/')));
@@ -488,8 +492,8 @@ void Writer::put(std::string key, std::span<const Row> rows, std::vector<std::st
         / (relative.filename().string() + "-" + digest.substr(0, 16) + ".parquet");
     if (!fs::exists(store_.root_ / file))
         publish_file_durably(temporary.file, store_.root_ / file);
-    pending_
-        .partitions[std::move(key)] = {file.generic_string(), digest, rows.size(), std::move(days)};
+    pending_.partitions[std::move(key)] =
+        {file.generic_string(), digest, rows.size(), std::move(days), std::move(source)};
 }
 
 void Writer::adopt(const std::string& key, const Store& from, const Version& version)

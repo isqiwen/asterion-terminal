@@ -49,6 +49,13 @@ constexpr Column contracts[] = {
     {"delivery_description", K::text},
     {"trading_hours", K::text}
 };
+constexpr Column contract_dates[] = {
+    {"contract", K::text},
+    {"report_day", K::date},
+    {"list_date", K::date},
+    {"delist_date", K::date},
+    {"last_delivery_date", K::date}
+};
 constexpr Column minutes[] = {
     {"exchange", K::text},
     {"product", K::text},
@@ -154,6 +161,8 @@ std::span<const Column> columns(std::string_view table)
         return calendar;
     if (table == "contracts")
         return contracts;
+    if (table == "contract_dates")
+        return contract_dates;
     if (table == "minutes")
         return minutes;
     if (table == "settlement")
@@ -172,6 +181,11 @@ std::span<const Column> columns(std::string_view table)
 Row row(const CalendarDay& r)
 {
     return {r.exchange, r.day, r.open, r.previous_trading_day};
+}
+
+Row row(const ContractDates& r)
+{
+    return {r.contract, r.report_day, r.list_date, r.delist_date, r.last_delivery_date};
 }
 
 Row row(const Contract& r)

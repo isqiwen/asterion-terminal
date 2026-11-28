@@ -40,8 +40,11 @@ Exchange::Parsed parse_shanghai(
 std::vector<WarehouseReceipt> shfe_html_receipts(const std::string& day, const std::string& raw);
 std::vector<Inventory> shfe_html_inventory(const std::string& day, const std::string& raw);
 
-std::vector<PriceTick>
-parse_czce_price_ticks(const std::string& day, const std::string& raw, const std::string& url);
+Exchange::Parsed parse_czce_reference(
+    const std::string& table,
+    const std::string& day,
+    const std::string& raw,
+    const std::string& url);
 
 Exchange::Parsed parse_text_rows(
     const std::string& exchange,

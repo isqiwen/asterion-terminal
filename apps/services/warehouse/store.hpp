@@ -16,7 +16,7 @@ struct Partition
     std::string file, sha256;
     std::uint64_t rows = 0;
     std::vector<std::string> days;
-    // The provider whose partition this is, when taken from another store.
+    // Source or sources used to publish a partition in the unified store.
     std::string source = {};
 };
 
@@ -98,7 +98,11 @@ class Writer
 public:
     explicit Writer(Store&);
     // Replace a complete partition, publishing none of the transaction until commit.
-    void put(std::string key, std::span<const Row> rows, std::vector<std::string> days = {});
+    void put(
+        std::string key,
+        std::span<const Row> rows,
+        std::vector<std::string> days = {},
+        std::string source = {});
     // Takes the partition `key` of another store's version whole, linking its
     // file instead of copying it.
     void adopt(const std::string& key, const Store& from, const Version& version);

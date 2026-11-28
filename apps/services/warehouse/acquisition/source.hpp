@@ -13,6 +13,7 @@ namespace asterion::warehouse::acquisition {
 
 using warehouse::CalendarDay;
 using warehouse::Contract;
+using warehouse::ContractDates;
 using warehouse::DailyBar;
 using warehouse::MinuteBar;
 using warehouse::PriceTick;
@@ -67,6 +68,7 @@ public:
     // Each call returns one whole partition; a source overrides only what it supports.
     virtual std::vector<CalendarDay> calendar(const std::string& exchange, int year);
     virtual std::vector<Contract> contracts(const std::string& exchange);
+    virtual std::vector<ContractDates> contract_dates(const std::string& day);
     virtual std::vector<DailyBar> daily(const std::string& exchange, const std::string& day);
     virtual std::vector<MinuteBar> minutes(const std::string& contract, const std::string& day);
     virtual std::vector<Settlement> settlement(const std::string& exchange, const std::string& day);

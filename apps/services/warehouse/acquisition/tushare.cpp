@@ -1,4 +1,5 @@
 #include "tushare.hpp"
+#include "contract_dates.hpp"
 #include "values.hpp"
 #include <asterion/base/decimal.hpp>
 #include <httplib.h>
@@ -132,12 +133,14 @@ Tushare::Tushare(
     std::shared_ptr<Budget> budget,
     std::stop_token stop,
     Post post,
-    DceFeeRules dce_fees)
+    DceFeeRules dce_fees,
+    std::filesystem::path directory)
     : token_(std::move(token)),
       budget_(std::move(budget)),
       stop_(stop),
       post_(std::move(post)),
-      dce_fees_(std::move(dce_fees))
+      dce_fees_(std::move(dce_fees)),
+      directory_(std::move(directory))
 {
     if (token_.empty() || token_.size() > 256
         || std::any_of(token_.begin(), token_.end(), [](unsigned char c) {
@@ -241,7 +244,7 @@ std::set<std::string> Tushare::products(const std::string& exchange, const std::
 {
     day_of(day);
     std::set<std::string> result;
-    for (const auto& contract : contracts(exchange))
+    for (const auto& contract : listed_contracts(exchange))
         if (contract.list_date <= day && day <= contract.delist_date)
             result.insert(contract.product);
     return result;
@@ -310,7 +313,7 @@ Tushare::member_positions(const std::string& exchange, const std::string& day)
     std::vector<std::string> symbols;
     for (const auto& product : products(exchange, day))
         symbols.push_back(upper(product));
-    for (const auto& contract : contracts(exchange))
+    for (const auto& contract : listed_contracts(exchange))
         if (contract.list_date <= day && day <= contract.delist_date)
             symbols.push_back(
                 upper(contract.product) + contract.delivery_month.substr(2, 2)
@@ -610,6 +613,21 @@ std::vector<Contract> Tushare::contracts(const std::string& exchange)
     return rows;
 }
 
+const std::vector<Contract>& Tushare::listed_contracts(const std::string& exchange)
+{
+    if (!contracts_.contains(exchange))
+        contracts(exchange);
+    const auto& catalogue = contracts_.at(exchange);
+    if (exchange != "CZCE" || directory_.empty())
+        return catalogue;
+    if (!czce_listing_) {
+        auto listed = catalogue;
+        apply_contract_dates(listed, current_czce_dates(directory_));
+        czce_listing_ = std::move(listed);
+    }
+    return *czce_listing_;
+}
+
 std::vector<CalendarDay> Tushare::calendar(const std::string& exchange, int year)
 {
     require_exchange(exchange);
@@ -731,7 +749,7 @@ std::vector<DailyBar> Tushare::daily(const std::string& exchange, const std::str
 {
     require_exchange(exchange);
     day_of(day);
-    const auto catalogue = contracts(exchange);
+    const auto& catalogue = listed_contracts(exchange);
     auto compact = day;
     std::erase(compact, '-');
     const auto table = ask(
@@ -869,7 +887,7 @@ std::vector<MinuteBar> Tushare::minutes(const std::string& contract, const std::
     }
     const auto exchange = contract.substr(0, contract.find('/'));
     const auto entry = calendar_day(exchange, day);
-    const auto catalogue = contracts(exchange);
+    const auto& catalogue = listed_contracts(exchange);
     const auto listing = std::find_if(catalogue.begin(), catalogue.end(), [&](const auto& row) {
         return row.contract == contract;
     });

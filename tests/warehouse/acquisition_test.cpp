@@ -1,4 +1,5 @@
 #include "acquisition/tushare.hpp"
+#include "acquisition/exchanges.hpp"
 #include "composition.hpp"
 #include "reader.hpp"
 #include "acquisition/manager.hpp"
@@ -340,6 +341,89 @@ protected:
 
     fs::path root = fs::temp_directory_path() / ("asterion-acquisition-" + unique_process_id());
 };
+
+TEST_F(Acquisition, CzceContractRefreshKeepsHistoryAndTheMostRecentPublishedDates)
+{
+    auto apple = contract("AP201.ZCE", "CZCE", "AP", "202201", "20210118", "20220121");
+    apple[13] = "20220125";
+    auto cotton = contract("CF201.ZCE", "CZCE", "CF", "202201", "20210118", "20220117");
+    cotton[13] = "20220124";
+    const auto history = contract("AP003.ZCE", "CZCE", "AP", "202003", "20190301", "20200316");
+    const auto post = [&](const std::string&, auto) {
+        return table(contract_fields, {apple, cotton, history});
+    };
+    std::ifstream file(fs::path(ASTERION_EXCHANGE_FIXTURES) / "czce_reference_20220104.xml");
+    std::string report{std::istreambuf_iterator<char>(file), {}};
+    const std::string delivery = "<LstDlvryDt>2022-01-20</LstDlvryDt>";
+    report.replace(
+        report.find(delivery, report.find("<CtrCd>CF201")),
+        delivery.size(),
+        "<LstDlvryDt>n.a.</LstDlvryDt>");
+    const auto fetch = [&](const ac::HttpRequest& request, auto) {
+        if (request.path.find("20220107") != std::string::npos)
+            return ac::HttpReply{200, report};
+        if (request.path.find("20220104") != std::string::npos) {
+            auto earlier = report;
+            earlier.replace(
+                earlier.find(delivery),
+                delivery.size(),
+                "<LstDlvryDt>2022-01-19</LstDlvryDt>");
+            return ac::HttpReply{200, earlier};
+        }
+        return ac::HttpReply{404, {}};
+    };
+    auto budget = std::make_shared<ac::Budget>(50);
+    ac::Manager manager(
+        root,
+        {{"tushare",
+             [&](auto stop) {
+                 return std::make_unique<ac::Tushare>(token, budget, stop, post);
+             }},
+            {"czce", [&](auto stop) {
+                 return std::make_unique<ac::Exchange>("CZCE", budget, stop, fetch);
+             }}});
+    wh::Store research(wh::source_directory(root, "research"), "research");
+    wh::Store base(root, "tushare");
+    {
+        auto writer = base.writer();
+        writer.put(
+            "calendar/CZCE/2022",
+            wh::rows(
+                std::vector<wh::CalendarDay>{
+                    {"CZCE", "2022-01-04", true, {}},
+                    {"CZCE", "2022-01-07", true, {}},
+                    {"CZCE", "2022-01-08", false, {}},
+                    {"CZCE", "2022-01-10", true, {}}
+                }));
+        writer.commit();
+    }
+    auto refresh = [&](const std::string& day) {
+        ac::wire::StartAcquisition request;
+        request.set_table(::warehouse::TABLE_CONTRACTS);
+        request.set_id("contracts-" + day);
+        request.add_exchanges("CZCE");
+        request.set_first_day(day);
+        request.set_last_day(day);
+        manager.submit(request);
+        const auto done = finished(manager, request.id());
+        EXPECT_EQ(done.state(), ac::wire::TASK_STATE_SUCCEEDED) << done.error().message();
+        return wh::compose(root, research, wh::source_versions(root));
+    };
+    const auto fixed = refresh("2022-01-03");
+    const auto updated = refresh("2022-01-08");
+    EXPECT_EQ(updated.partitions.at("contracts/CZCE").source, "tushare+czce");
+    auto rows = research.read(updated, "contracts/CZCE");
+    ASSERT_EQ(rows.size(), 3);
+    EXPECT_EQ(wh::read_contract(rows[0]).delist_date, "2022-01-17");
+    EXPECT_EQ(wh::read_contract(rows[0]).last_delivery_date, wh::Cell{"2022-01-20"});
+    EXPECT_EQ(wh::read_contract(rows[1]).last_delivery_date, wh::Cell{"2022-01-24"});
+    EXPECT_EQ(rows[2], research.read(fixed, "contracts/CZCE")[2]);
+    EXPECT_EQ(refresh("2022-01-04").identity, updated.identity);
+    EXPECT_EQ(refresh("2022-01-10").identity, updated.identity);
+    EXPECT_EQ(
+        wh::read_contract(research.read(fixed, "contracts/CZCE")[0]).delist_date,
+        "2022-01-21");
+}
 
 TEST_F(Acquisition, ExactProviderNumbersAndDeliveryIdentitiesReachParquet)
 {

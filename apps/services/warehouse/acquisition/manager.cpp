@@ -1,4 +1,5 @@
 #include "manager.hpp"
+#include "contract_dates.hpp"
 #include "freshness.hpp"
 #include <asterion/protocol/common.hpp>
 #include <asterion/protocol/warehouse.hpp>
@@ -25,6 +26,11 @@ std::int64_t now_ms()
 bool market_bars(const wire::StartAcquisition& request)
 {
     return request.table() == wire::TABLE_DAILY || request.table() == wire::TABLE_MINUTES;
+}
+
+bool directory_table(std::string_view name)
+{
+    return name == "calendar" || name == "contracts" || name == "contract_dates";
 }
 
 void require_id(const std::string& id)
@@ -314,7 +320,9 @@ void Manager::work(Active& active, const wire::StartAcquisition& request)
         publish(task, active);
         const auto whole = scope(active, request);
         const auto target = table(request);
-        const std::vector<std::string> steps = target == "daily"
+        const std::vector<std::string> steps = target == "contracts"
+            ? std::vector<std::string>{"contract_dates", "contracts"}
+            : target == "daily"
             ? std::vector<std::string>{"calendar", "contracts", "settlement", "daily"}
             : target == "minutes"
             ? std::vector<std::string>{"calendar", "contracts", "settlement", "daily", "minutes"}
@@ -332,12 +340,12 @@ void Manager::work(Active& active, const wire::StartAcquisition& request)
         bool offered = false;
         for (const auto& step : steps) {
             check_stop(active.cancel.get_token());
-            if (!dated_planned && step != "calendar" && step != "contracts") {
+            if (!dated_planned && !directory_table(step)) {
                 dated_planned = true;
                 const auto [held_calendar, open] = calendar();
                 std::uint64_t total = 0;
                 for (const auto& dated : steps)
-                    if (dated != "calendar" && dated != "contracts") {
+                    if (!directory_table(dated)) {
                         planned[dated] = planned_keys(
                             active,
                             dated,
@@ -580,7 +588,7 @@ bool Manager::acquire_table(
     // A day every source still answers empty after two more of its
     // exchange's trading days will not come later; a provider may publish
     // late, or after a holiday.
-    if (!step_failed && name != "calendar" && name != "contracts") {
+    if (!step_failed && !directory_table(name)) {
         const auto open = calendar().second;
         // A market task that ran while this one gave way may have recorded days too.
         const auto recorded = warehouse::empty_keys(directory_.parent_path(), name);
@@ -733,6 +741,8 @@ std::vector<Contract> Manager::listed(Active& active, const std::string& exchang
         }
         task.set_requests_sent(task.requests_sent() + (current.requests() - before));
         publish(task, active);
+        if (exchange == "CZCE")
+            apply_contract_dates(contracts, current_czce_dates(directory_.parent_path()));
         return contracts;
     }
     throw SourceError("unavailable", "no source lists the contracts of " + exchange);
@@ -847,6 +857,32 @@ void Manager::run(
         task.set_requests_sent(previous_requests + (source.requests() - source_start));
         publish(task, active);
     };
+    if (name == "contract_dates") {
+        auto day = day_text(last);
+        const auto [held, open] = calendar();
+        if (const auto dates = open.find("CZCE");
+            dates != open.end() && held.partitions.contains("calendar/CZCE/" + day.substr(0, 4))) {
+            const auto end = std::upper_bound(dates->second.begin(), dates->second.end(), day);
+            if (end != dates->second.begin())
+                day = *std::prev(end);
+        }
+        auto report = source.contract_dates(day);
+        check_stop(stop);
+        if (!report.empty()) {
+            auto dates = read_contract_dates(store, version);
+            for (auto& item : report) {
+                auto& current = dates[item.contract];
+                if (current.report_day <= item.report_day)
+                    current = std::move(item);
+            }
+            std::vector<Row> records;
+            for (const auto& [_, item] : dates)
+                records.push_back(row(item));
+            writer->put(czce_dates_key, records);
+        }
+        commit();
+        return;
+    }
     if (name == "calendar" || name == "contracts") {
         bool wrote = false;
         for (const auto& exchange : scope.exchanges) {

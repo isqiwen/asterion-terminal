@@ -151,13 +151,15 @@ std::map<std::string, acquisition::Factory> sources(const Settings& settings)
         auto budget = std::make_shared<acquisition::Budget>(settings.tushare_requests_per_minute);
         result["tushare"] = [token = settings.tushare_token,
                                 dce_fees = settings.rules.dce_settlement_fees,
+                                directory = settings.directory,
                                 budget](std::stop_token stop) {
             return std::make_unique<acquisition::Tushare>(
                 token,
                 budget,
                 stop,
                 acquisition::tushare_post,
-                dce_fees);
+                dce_fees,
+                directory);
         };
     }
     return result;
