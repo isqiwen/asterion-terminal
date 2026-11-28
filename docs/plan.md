@@ -62,7 +62,6 @@ flowchart LR
 
 ### 待复现或定位的工程问题
 
-- **macOS 回归负载超时**。并行完整回归中 `lab_backtest_service` 曾两次达到 180 秒。复现时用 CTest 输出中最后启动的子用例及其进程栈定位阻塞，对照通过时的逐项耗时。
 - **Linux TSan 联网采集**。Ubuntu 26.04、GCC 15 的 TSan 构建读取上期所原报时，在 glibc 异步域名解析线程的内存分配器中崩溃。Ubuntu 24.04 发布包可读取同一原报，但 research 的 24.04 测试容器运行最小 TSan 程序时即报 `unexpected memory mapping`。需在 CI 的 Ubuntu 24.04 工具链与内核地址随机化设置下复核联网采集。
 
 ### 待核实的数据

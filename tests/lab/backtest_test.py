@@ -1603,29 +1603,25 @@ class BacktestService(BacktestCase):
         asyncio.run(scenario())
 
     def test_completed_runs_can_be_read_concurrently_for_comparison(self):
-        class Log:
-            def write(self, *args, **kwargs):
-                pass
-
         for identity, fast in (("first", 2), ("second", 3)):
             backtest.run(self.directory, identity, self.config(
                 ("SHFE/rb/2026-05",), params={"fast": fast, "slow": 4}))
 
         async def scenario():
-            service = Service("lab", self.directory, Log())
             identities = ("first", "second")
-            try:
+            async with self.service() as service:
+                # Concurrent summaries exercise the same SQLite statements as full run details.
+                queries = [Request(id=n + 1, get_run_summary={"id": identity})
+                           for n, identity in enumerate(identities)]
                 for _ in range(1000):
-                    replies = await asyncio.gather(*(service.reply(
-                        Request(id=n + 1, get_run={"id": identity}))
-                        for n, identity in enumerate(identities)))
-                    for identity, reply in zip(identities, replies):
-                        self.assertEqual(reply.WhichOneof("result"), "get_run", reply.error)
-                        self.assertEqual(reply.get_run.summary.id, identity)
-                        self.assertEqual(json.loads(reply.get_run.record)["id"], identity)
-            finally:
-                service.reads.shutdown()
-                service.runs.index.close()
+                    replies = await asyncio.gather(*(service.reply(query) for query in queries))
+                    self.assertEqual(tuple(reply.get_run_summary.id for reply in replies), identities)
+                replies = await asyncio.gather(*(service.reply(
+                    Request(id=n + 1, get_run={"id": identity})) for n, identity in enumerate(identities)))
+                for identity, reply in zip(identities, replies):
+                    self.assertEqual(reply.WhichOneof("result"), "get_run", reply.error)
+                    self.assertEqual(reply.get_run.summary.id, identity)
+                    self.assertEqual(json.loads(reply.get_run.record)["id"], identity)
 
         asyncio.run(scenario())
 
