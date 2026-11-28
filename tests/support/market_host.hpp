@@ -1,13 +1,10 @@
 #pragma once
 #include "warehouse_channel.hpp"
 #include <asterion/system/durable_file.hpp>
-#include <asterion/system/ipc/tcp_channel.hpp>
-#include <asterion/system/process/child.hpp>
 #include <nlohmann/json.hpp>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
-#include <thread>
 
 namespace asterion::testing_support {
 
@@ -78,18 +75,8 @@ struct MarketHost
 
     WarehouseChannel open(const std::string& name = "reader")
     {
-        using namespace std::chrono_literals;
-        const auto deadline = std::chrono::steady_clock::now() + 5s;
-        for (;;) {
-            try {
-                auto probe = ipc::TcpChannel::connect("127.0.0.1", port, 100ms);
-                return WarehouseChannel(port, tls(name));
-            } catch (const std::exception&) {
-                if (process->exited() || std::chrono::steady_clock::now() >= deadline)
-                    throw;
-                std::this_thread::sleep_for(10ms);
-            }
-        }
+        wait_for_service_port(*process, port, "Market");
+        return WarehouseChannel(port, tls(name));
     }
 
     std::filesystem::path root;

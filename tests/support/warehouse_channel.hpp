@@ -1,8 +1,33 @@
 #pragma once
+#include <asterion/base/error.hpp>
 #include <asterion/system/ipc/rpc_client.hpp>
+#include <asterion/system/ipc/tcp_channel.hpp>
+#include <asterion/system/process/child.hpp>
 #include <deque>
+#include <string_view>
+#include <thread>
 
 namespace asterion::testing_support {
+
+inline void wait_for_service_port(ChildProcess& process, std::uint16_t port, std::string_view name)
+{
+    using namespace std::chrono_literals;
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    for (;;) {
+        try {
+            ipc::TcpChannel::connect("127.0.0.1", port, 100ms);
+            return;
+        } catch (const Error& error) {
+            if (process.exited())
+                throw std::runtime_error(
+                    std::string(name) + " exited before listening ("
+                    + std::to_string(process.exit_code()) + ")");
+            if (std::chrono::steady_clock::now() >= deadline)
+                throw std::runtime_error(std::string(name) + " did not listen: " + error.what());
+            std::this_thread::sleep_for(10ms);
+        }
+    }
+}
 
 // Synchronous test view over the production TLS client, including watch frames.
 class WarehouseChannel
