@@ -97,7 +97,8 @@ try:
     # A process that remains alive but stops answering is also restarted.
     os.kill(second["pid"], signal.SIGSTOP)
     try:
-        resumed = wait(process, lambda s: ready(s) and s["pid"] != second["pid"])
+        replacement = wait(process, lambda s: s["pid"] > 0 and s["pid"] != second["pid"])
+        resumed = wait(process, lambda s: ready(s) and s["pid"] == replacement["pid"])
         assert resumed["restarts"] > second["restarts"], resumed
     finally:
         try:
