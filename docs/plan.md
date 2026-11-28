@@ -63,7 +63,7 @@ flowchart LR
 
 ### 待复现或定位的工程问题
 
-- **macOS 测试安装包局域网连接**：macOS 27.0 临时签名安装包连接服务返回 `RPC host unreachable`，且未显示本地网络授权提示；同机独立 TLS 客户端连接正常，需定位应用身份识别与正式签名后的权限行为。
+- **macOS 测试安装包局域网连接**。macOS 27.0 临时签名安装包连接 Warehouse 返回 `RPC host unreachable`，未显示授权提示，同机独立 TLS 客户端可连接。安装包已含本地网络用途说明，其主程序与开发版 Electron 的 Mach-O UUID 相同。需在干净的用户环境对照独立 UUID 与 Apple 签名对授权提示及连接的影响。[Apple 本地网络隐私说明](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy)
 - **macOS 回归负载超时**：并行完整回归中，Lab 回测服务（`lab_backtest_service`）偶发超时，串行复跑通过。需定位负载与时序影响。
 - **Linux TSan 联网采集**：Ubuntu 26.04、GCC 15 的 TSan 构建读取上期所原报时，在 glibc 异步域名解析线程的内存分配器中崩溃。Ubuntu 24.04 构建的发布包可读取同一原报，需复核 CI 使用的 Ubuntu 24.04 工具链是否受影响。
 
