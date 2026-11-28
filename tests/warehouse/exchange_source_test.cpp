@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <future>
+#include <set>
 #include <sstream>
 #include <thread>
 
@@ -445,6 +446,53 @@ TEST_F(ExchangeSources, IneRankingReadsReportTimeWithoutSeparator)
     const auto rows = source.member_positions("INE", "2024-01-02");
     ASSERT_EQ(rows.size(), 1);
     EXPECT_EQ(rows[0].published_ms, wh::Cell{std::int64_t{1704196860000}});
+}
+
+TEST_F(ExchangeSources, CzceMemberRanksKeepProductAndContractReportsWithAllThreeSides)
+{
+    const std::string raw = R"(郑州商品交易所期货持仓排名表(2026-11-20)
+品种：PTA              日期： 2026-11-20
+名次|会员简称|交易量（手）|增减量|会员简称|持买仓量|增减量|会员简称|持卖仓量|增减量
+1|甲（代客）|1,357|12|甲（代客）|5,188|-974|乙（代客）|84|1
+合计||1,357|12||5,188|-974||84|1
+合约：TA701             日期：2026-11-20
+名次|会员简称|交易量（手）|增减量|会员简称|持买仓量|增减量|会员简称|持卖仓量|增减量
+1|乙（代客）|65|-10|甲（代客）|2|0|乙（代客）|1|0
+2|-|-|-|乙（代客）|0|-2|甲（代客）|0|0
+合计||65|-10||2|-2||1|0
+)";
+    ac::Exchange source("CZCE", budget, {}, [&](const ac::HttpRequest& request, auto) {
+        EXPECT_EQ(request.path, "/cn/DFSStaticFiles/Future/2026/20261120/FutureDataHolding.txt");
+        return ac::HttpReply{200, raw};
+    });
+    const auto before = ac::observation_time();
+    const auto rows = source.member_positions("CZCE", "2026-11-20");
+    std::set<wh::Row> actual;
+    for (const auto& row : rows) {
+        EXPECT_EQ(row.product, "ta");
+        EXPECT_EQ(row.day, "2026-11-20");
+        EXPECT_EQ(row.published_ms, wh::Cell{});
+        EXPECT_GE(row.observed_ms, before);
+        actual.insert(
+            {row.contract,
+                row.member,
+                row.volume,
+                row.volume_change,
+                row.long_position,
+                row.long_change,
+                row.short_position,
+                row.short_change});
+    }
+    using namespace std::string_literals;
+    const wh::Cell contract = "CZCE/ta/2027-01"s, missing;
+    const std::set<wh::Row> expected{
+        {missing, "甲（代客）"s, "1357"s, "12"s, "5188"s, "-974"s, missing, missing},
+        {missing, "乙（代客）"s, missing, missing, missing, missing, "84"s, "1"s},
+        {contract, "甲（代客）"s, missing, missing, "2"s, "0"s, "0"s, "0"s},
+        {contract, "乙（代客）"s, "65"s, "-10"s, "0"s, "-2"s, "1"s, "0"s}
+    };
+    EXPECT_EQ(rows.size(), expected.size());
+    EXPECT_EQ(actual, expected);
 }
 
 TEST_F(ExchangeSources, GfexMemberRanksIncludeLithiumAndPreserveUnrankedSides)

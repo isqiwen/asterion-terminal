@@ -6,6 +6,7 @@
 #include <cctype>
 #include <chrono>
 #include <map>
+#include <regex>
 #include <set>
 
 namespace asterion::warehouse::acquisition::detail {
@@ -47,6 +48,64 @@ std::vector<std::vector<std::string>> cells(const std::string& raw, char separat
         rows.push_back(std::move(row));
     }
     return rows;
+}
+
+std::vector<MemberPosition>
+czce_members(const std::string& day, const std::vector<std::vector<std::string>>& rows)
+{
+    if (rows.empty() || rows.front().front() != "郑州商品交易所期货持仓排名表(" + day + ")")
+        throw std::invalid_argument("wrong CZCE member ranking report");
+    static const std::regex section(
+        R"((?:品种：[^A-Z]*([A-Z]{1,3})|合约：([A-Z]{1,3}[0-9]{3,4}))\s+日期：\s*([0-9-]+))");
+    const auto observed = observation_time();
+    std::vector<MemberPosition> result;
+    for (std::size_t i = 1; i < rows.size();) {
+        const auto& title = rows[i++].front();
+        if (title.empty())
+            continue;
+        std::smatch match;
+        if (!std::regex_match(title, match, section) || match[3] != day)
+            throw std::invalid_argument("wrong CZCE ranking section or date");
+        const auto contract = contract_of("CZCE", match[2].str(), day);
+        auto product = contract ? product_of(*contract) : match[1].str();
+        if (product == "PTA")
+            product = "TA";
+        std::transform(product.begin(), product.end(), product.begin(), [](unsigned char c) {
+            return std::tolower(c);
+        });
+        const auto& header = rows.at(i++);
+        if (header.size() != 10 || header[0] != "名次"
+            || (header[2] != "交易量（手）" && header[2] != "成交量（手）")
+            || header[5] != "持买仓量" || header[8] != "持卖仓量")
+            throw std::invalid_argument("unexpected CZCE ranking columns");
+        std::map<std::string, MemberPosition> members;
+        for (unsigned rank = 1; rows.at(i).front() != "合计"; ++rank, ++i) {
+            const auto& row = rows[i];
+            if (row.size() != 10 || row.front() != std::to_string(rank))
+                throw std::invalid_argument("incomplete CZCE member ranking");
+            for (std::size_t side = 0; side < 3; ++side) {
+                const auto col = 1 + 3 * side;
+                const auto& name = row[col];
+                if (name.empty() || name == "-")
+                    continue;
+                auto [at, inserted] = members.try_emplace(
+                    name,
+                    MemberPosition{
+                        .exchange = "CZCE",
+                        .product = product,
+                        .contract = contract ? Cell{*contract} : Cell{},
+                        .day = day,
+                        .member = name,
+                        .observed_ms = observed
+                    });
+                set_member_rank(at->second, side, row[col + 1], row[col + 2]);
+            }
+        }
+        ++i;
+        for (auto& [name, member] : members)
+            result.push_back(std::move(member));
+    }
+    return result;
 }
 
 } // namespace
@@ -151,6 +210,24 @@ void unique_contract(std::set<std::string>& seen, const std::string& contract)
         throw std::invalid_argument("duplicate exchange contract");
 }
 
+void set_member_rank(
+    MemberPosition& member,
+    std::size_t side,
+    const Json& quantity,
+    const Json& change)
+{
+    static constexpr std::pair<Cell MemberPosition::*, Cell MemberPosition::*> fields[] = {
+        {&MemberPosition::volume, &MemberPosition::volume_change},
+        {&MemberPosition::long_position, &MemberPosition::long_change},
+        {&MemberPosition::short_position, &MemberPosition::short_change}
+    };
+    const auto [amount, delta] = fields[side];
+    if (member.*amount != Cell{})
+        throw std::invalid_argument("duplicate member in exchange ranking");
+    member.*amount = number(quantity);
+    member.*delta = number(change);
+}
+
 std::vector<PriceTick>
 parse_czce_price_ticks(const std::string& day, const std::string& raw, const std::string& url)
 {
@@ -221,6 +298,8 @@ Parsed parse_text_rows(
     const auto decoded = !archive && (exchange == "CFFEX" || day < "2017-12-28") ? utf8(raw) : raw;
     const bool old_daily = exchange == "CZCE" && table == "daily" && !archive && day < "2015-11-12";
     const auto rows = cells(decoded, exchange == "CFFEX" || old_daily ? ',' : '|');
+    if (table == "member_positions")
+        return {.member_positions = czce_members(day, rows)};
     // CZCE dates its title. CFFEX's CSV is dated only by its fixed request path.
     if (exchange == "CZCE" && !archive
         && (rows.empty() || rows[0].empty() || rows[0][0].find(day) == std::string::npos))

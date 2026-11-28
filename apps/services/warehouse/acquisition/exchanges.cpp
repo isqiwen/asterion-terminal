@@ -58,7 +58,7 @@ bool Exchange::supports(std::string_view table, std::string_view exchange) const
     return exchange == exchange_
         && (table == "daily" || (table == "price_ticks" && exchange == "CZCE")
             || (table == "inventory" && exchange == "SHFE")
-            || (table == "member_positions" && exchange == "GFEX")
+            || (table == "member_positions" && (exchange == "GFEX" || exchange == "CZCE"))
             || ((table == "member_positions" || table == "warehouse_receipts")
                 && (exchange == "SHFE" || exchange == "INE"))
             || (table == "settlement"
@@ -147,11 +147,6 @@ std::vector<MemberPosition> Exchange::gfex_members(const std::string& day)
                     throw std::invalid_argument("wrong GFEX member ranking parameters");
             return std::move(root.at("data"));
         };
-        const std::pair<Cell MemberPosition::*, Cell MemberPosition::*> metrics[] = {
-            {&MemberPosition::volume, &MemberPosition::volume_change},
-            {&MemberPosition::long_position, &MemberPosition::long_change},
-            {&MemberPosition::short_position, &MemberPosition::short_change}
-        };
         std::vector<MemberPosition> result;
         std::set<std::string> seen;
         for (const auto& variety : ask("interfacesWebVariety/loadList", Json::object())) {
@@ -168,7 +163,7 @@ std::vector<MemberPosition> Exchange::gfex_members(const std::string& day)
                     throw std::invalid_argument("invalid GFEX ranked contract");
                 detail::unique_contract(seen, *contract);
                 std::map<std::string, MemberPosition> members;
-                for (std::size_t i = 0; i < std::size(metrics); ++i) {
+                for (std::size_t i = 0; i < 3; ++i) {
                     const auto rows =
                         ask("interfacesWebTiMemberDealPosiQuotes/loadList",
                             {{"variety", product},
@@ -191,11 +186,11 @@ std::vector<MemberPosition> Exchange::gfex_members(const std::string& day)
                                 .day = day,
                                 .member = name
                             });
-                        const auto [quantity, change] = metrics[i];
-                        if (at->second.*quantity != Cell{})
-                            throw std::invalid_argument("duplicate GFEX ranked member");
-                        at->second.*quantity = detail::number(row.at("todayQty"));
-                        at->second.*change = detail::number(row.at("qtySub"));
+                        detail::set_member_rank(
+                            at->second,
+                            i,
+                            row.at("todayQty"),
+                            row.at("qtySub"));
                     }
                 }
                 const auto observed = observation_time();
@@ -260,7 +255,9 @@ Exchange::read(const std::string& table, const std::string& exchange, const std:
             request.path = "/cn/exchange/" + day.substr(0, 4) + "/datadaily/" + date + ".txt";
         else
             request.path = "/cn/DFSStaticFiles/Future/" + day.substr(0, 4) + "/" + date
-                + (table == "daily" ? "/FutureDataDaily.txt" : "/FutureDataClearParams.txt");
+                + (table == "daily"                   ? "/FutureDataDaily.txt"
+                        : table == "member_positions" ? "/FutureDataHolding.txt"
+                                                      : "/FutureDataClearParams.txt");
     } else if (exchange == "CFFEX") {
         request.origin = "http://www.cffex.com.cn";
         request.path =

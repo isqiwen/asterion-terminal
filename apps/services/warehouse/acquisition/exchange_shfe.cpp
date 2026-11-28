@@ -449,11 +449,6 @@ shanghai_members(const std::string& exchange, const std::string& day, const Json
 {
     const auto published = shanghai_published(root);
     const auto observed = observation_time();
-    const std::pair<Cell MemberPosition::*, Cell MemberPosition::*> metrics[] = {
-        {&MemberPosition::volume, &MemberPosition::volume_change},
-        {&MemberPosition::long_position, &MemberPosition::long_change},
-        {&MemberPosition::short_position, &MemberPosition::short_change}
-    };
     std::map<std::pair<std::string, std::string>, MemberPosition> members;
     for (const auto& row : root.at("o_cursor")) {
         const auto code = text(row.at("INSTRUMENTID"));
@@ -467,7 +462,7 @@ shanghai_members(const std::string& exchange, const std::string& day, const Json
         // 上期所排名文件同时列出能源中心品种。
         if (exchange == "SHFE" && ine_products.contains(product))
             continue;
-        for (std::size_t i = 0; i < std::size(metrics); ++i) {
+        for (std::size_t i = 0; i < 3; ++i) {
             const auto suffix = std::to_string(i + 1);
             const auto name = text(row.at("PARTICIPANTABBR" + suffix));
             if (name.empty())
@@ -483,12 +478,7 @@ shanghai_members(const std::string& exchange, const std::string& day, const Json
                     .published_ms = published,
                     .observed_ms = observed
                 });
-            auto& member = at->second;
-            const auto [quantity, change] = metrics[i];
-            if (member.*quantity != Cell{})
-                throw std::invalid_argument("duplicate member in exchange ranking");
-            member.*quantity = number(row.at("CJ" + suffix));
-            member.*change = number(row.at("CJ" + suffix + "_CHG"));
+            set_member_rank(at->second, i, row.at("CJ" + suffix), row.at("CJ" + suffix + "_CHG"));
         }
     }
     std::vector<MemberPosition> result;

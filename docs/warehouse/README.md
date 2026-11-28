@@ -15,7 +15,7 @@ Warehouse（`apps/services/warehouse/`）统一管理九张表：日线、分钟
 | 历史报价单位 | 内置核验表（`verified`） → 郑商所 → 国泰君安期货 |
 | 仓单 | 上期所、能源中心公开原件 → Tushare |
 | 库存周报 | 上期所 → Tushare |
-| 会员持仓 | 上期所、能源中心、广期所官网 → Tushare（其余交易所） |
+| 会员持仓 | 上期所、能源中心、广期所和郑商所取官网。大商所、中金所以及郑商所缺原报时用 Tushare |
 
 > 理由：行情优先采用结构统一的 Tushare、公开源补缺；结算参数与部分基本面以交易所原件为准；最小变动价位极少变更，使用经核验的内置生效区间表并每日增量核验。
 
@@ -45,7 +45,7 @@ Tushare 的 CFFEX 2010～2014 年日历仅返回开市日，上市后未返回�
 | 表 | 来源与范围 | Tushare 权限 |
 | --- | --- | --- |
 | `warehouse_receipts` | 上期所、能源中心优先读官网仓单日报，缺原件及其他商品所用 [`fut_wsr`](https://tushare.pro/document/2?doc_id=140) | 2000 积分 |
-| `member_positions` | 上期所、能源中心、广期所读官网合约排名，其余所用 [`fut_holding`](https://tushare.pro/document/2?doc_id=139) | 2000 积分 |
+| `member_positions` | 郑商所从[持仓排名表](https://www.czce.com.cn/cn/DFSStaticFiles/Future/2026/20261120/FutureDataHolding.txt)读取品种榜与合约榜，报告缺失时用 [`fut_holding`](https://tushare.pro/document/2?doc_id=139) | 2000 积分 |
 | `inventory` | 上期所优先读官网库存周报，缺原件及能源中心用 [`fut_inv_weekly`](https://tushare.pro/document/2?doc_id=495) | 5000 积分 |
 
 ```mermaid
@@ -63,7 +63,7 @@ flowchart LR
 | 上期所 / 能源中心仓单 | 优先读官网 JSON；上期所文件缺失时读同日 HTML，按表头区分厂库与地区；排除合计，由增减推算上日量。仓单与库存均以 `warehouse_type` 区分同名仓库和厂库 |
 | 上期所库存周报 | 优先读官网 JSON，缺失时按报告日读[早期归档表](https://www.shfe.com.cn/data/tradedata/future/weeklydata/20140103weeklystock.html)或[现行分品种表](https://www.shfe.com.cn/data/tradedata/future/stockdata/weeklystock_20261120/ZH/all.html)。只刊期货量的表保留库存小计空值；燃料油按品级存明细，排除小计；黄金仅存一行汇总，库存等于仓单量，库容留空 |
 | 广期所与代码归属 | 广期所先从[官网](http://www.gfex.com.cn/gfex/rcjccpm/hqsj_tjsj.shtml)取当日公布合约再读三榜（Tushare 漏早期碳酸锂）；Tushare 归在 `SHFE` 的能源中心仓单/库存改归 `INE`，`CU` 中“铜(BC)”归 `INE/bc`、其余归 `SHFE/cu`；郑商所 `PTA` 归 `ta` |
-| 会员合并与防重复 | `contract` 仅来源明确给交割月时填写；三所官网按合约与会员合并成交/多/空三榜，未上榜留空（不填零）、不入库榜单合计；排除混入品种、早年合约类型汇总与 `*actv` 活跃月合计；正常空榜记“来源无数据”不伪造零。套保压力研究另需商业套保分类数据 |
+| 会员合并与防重复 | `contract` 仅来源明确给交割月时填写。按品种榜或合约榜分别合并同一会员的成交、多头和空头，未上榜留空。排除榜单合计、混入品种、早年合约类型汇总与 `*actv` 活跃月合计。正常空榜记“来源无数据”。套保压力研究另需商业套保分类数据 |
 | 单位与前端翻页 | Tushare 仓单/库存保留 `unit` 及明细/小计/合计标签（聚合前须筛同层级与单位，编号存文本保前导零）；Terminal 浏览按日分片从最新日期向回翻页，仅读当前页报告日 |
 
 ## 历史采集
@@ -91,7 +91,7 @@ flowchart LR
 | 来源 | 提供内容 | 限速 | 关键边界 |
 | --- | --- | --- | --- |
 | `tushare` | 合约、日历、日线、涨跌停（`ft_limit`）、1 分钟线、结算参数、仓单/持仓/库存 | 1–500 次/分（共享） | 夜盘归下一开市日；`ft_limit` 按 7 日缓存（触 4000 行缩单日，无权留空）；不自动重试，触上限拒收防截断 |
-| `shfe` / `ine` / `czce` / `gfex` | 各自日线与结算参数；`shfe`/`ine` 另供仓单；三所另供会员持仓；`shfe` 供库存周报；`czce` 供报价单位 | `gfex` 共享 2 秒间隔，其余 45 次/分 | `gfex` 走 HTTP 且突发连发会被拒；早年郑商所为 GB18030 年度 ZIP |
+| `shfe` / `ine` / `czce` / `gfex` | 各自日线、结算参数和会员持仓。`shfe`/`ine` 另供仓单，`shfe` 供库存周报，`czce` 供报价单位 | `gfex` 共享 2 秒间隔，其余 45 次/分 | `gfex` 走 HTTP 且突发连发会被拒。早年郑商所日线为 GB18030 年度 ZIP |
 | `dce` / `cffex` | 各自日线 | 各 45 次/分 | HTTP 公开接口，高频易被门户拦截或断连 |
 | `gtja` | 除郑商所外五所历史报价单位 | 45 次/分 | 连续约 60 次请求会被断连 |
 | `sina` | 日线与 1 分钟线（末级补缺，不含中金所） | 60 次/分 | 依赖 Tushare 合约表；无成交零值入库为缺；分钟线仅回溯约 2 日，首日标 `partial` 不重取 |

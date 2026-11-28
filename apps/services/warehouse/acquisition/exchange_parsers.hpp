@@ -25,6 +25,11 @@ DailyBar daily_row(
     warehouse::Cell volume,
     warehouse::Cell interest);
 void unique_contract(std::set<std::string>& seen, const std::string& contract);
+void set_member_rank(
+    MemberPosition& member,
+    std::size_t side,
+    const values::Json& quantity,
+    const values::Json& change);
 
 Exchange::Parsed parse_shanghai(
     const std::string& exchange,
