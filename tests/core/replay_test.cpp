@@ -661,3 +661,43 @@ TEST(PaperExecution, LimitLockedBarsDeferRestingOrdersAndRejectInvalidPriceLimit
     unaligned.price_limits = {{days[0], d("93.5"), d("107")}};
     EXPECT_THROW(PaperExecution(d("1000000"), {unaligned}, limits()), std::invalid_argument);
 }
+
+TEST(Replay, ThinTradedBarAllowsSingleLotReductionInsteadOfDeadlockingRollAndPortfolio)
+{
+    auto old_month = contract("rb2605", {100, 100, 100});
+    auto new_month = contract("rb2610", {102, 102, 102});
+    auto other = contract("cu2605", {200, 200, 200});
+    // Outgoing month trades only 3 lots (< 10) on roll day: 1 lot still closes so the roll
+    // and unrelated portfolio openings do not deadlock forever at floor(3 * 0.1) == 0.
+    old_month.bars[2].volume = d("3");
+    const DominantSeries series{{{days[0], 0}, {days[2], 1}}};
+
+    Replay replay(
+        d("1000000"),
+        {old_month, new_month, other},
+        {settled(old_month), settled(new_month), settled(other)},
+        {series},
+        limits("5", "10"));
+    Seen seen;
+    // Unit 0 is standalone `cu2605`; unit 1 is dominant series `{rb2605, rb2610}`.
+    replay.next(seen);
+    replay.want(1, d("1"));
+    replay.decide();
+    replay.settle(seen);
+
+    replay.next(seen);
+    replay.want(1, d("1"));
+    replay.want(0, d("2"));
+    replay.decide();
+    replay.settle(seen);
+
+    // Day 2: old_month closes 1 lot on its 3-lot bar, new_month takes over +1, and cu2605 opens +2.
+    replay.next(seen);
+    replay.settle(seen);
+    const auto& positions = replay.execution().account().positions();
+    ASSERT_EQ(positions.size(), 2U);
+    EXPECT_EQ(positions[0].instrument.symbol, "rb2610");
+    EXPECT_EQ(positions[0].quantity, d("1"));
+    EXPECT_EQ(positions[1].instrument.symbol, "cu2605");
+    EXPECT_EQ(positions[1].quantity, d("2"));
+}

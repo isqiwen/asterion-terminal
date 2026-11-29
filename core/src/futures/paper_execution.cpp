@@ -60,6 +60,18 @@ std::vector<ContractTerms> terms_of(const std::vector<ContractBars>& contracts)
     return result;
 }
 
+Decimal bar_liquidity(Decimal volume, Decimal increment)
+{
+    if (volume < increment)
+        return Decimal{};
+    return std::max(
+        increment,
+        quantize(
+            multiply(volume, paper_bar_participation, Rounding::floor),
+            increment,
+            Rounding::floor));
+}
+
 } // namespace
 
 PaperExecution::PaperExecution(
@@ -260,10 +272,7 @@ RiskDecision PaperExecution::advance(const std::optional<Target>& target)
             }
         }
         auto sequence = execution_sequence_;
-        auto liquidity = quantize(
-            multiply(bar.volume, paper_bar_participation, Rounding::floor),
-            terms.instrument.quantity_increment,
-            Rounding::floor);
+        auto liquidity = bar_liquidity(bar.volume, terms.instrument.quantity_increment);
         std::size_t leg = 0;
         result = match(current, target, liquidity, sequence, leg, false);
         if (last) {
@@ -428,10 +437,7 @@ std::vector<RiskDecision> PaperExecution::advance_targets(
             const auto& spec = contract(current.contract).terms.instrument;
             const auto& opening = bar(current);
             account_.mark(spec.id, opening.open);
-            liquidity.push_back(quantize(
-                multiply(opening.volume, paper_bar_participation, Rounding::floor),
-                spec.quantity_increment,
-                Rounding::floor));
+            liquidity.push_back(bar_liquidity(opening.volume, spec.quantity_increment));
         }
         for (std::size_t i = 0; i < targets.size(); ++i)
             decisions[i] =
