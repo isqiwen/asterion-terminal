@@ -12,10 +12,9 @@
 
 namespace asterion::trading {
 
-// The bars an ended instance received, in order. Its package, contracts and
-// period must match; parameters, package version and weight limits may be updated.
+// Restore the recorded inputs and, unless replaced, their pinned warmup metadata.
 std::vector<::strategy::Bars>
-recorded_inputs(const std::filesystem::path& run, const ::strategy::Instance& configuration);
+resume_recorded_inputs(const std::filesystem::path& run, ::strategy::Instance& configuration);
 
 std::int64_t local_bar_retention(::common::Period period);
 std::map<InstrumentId, std::string> cached_expiries(const std::filesystem::path& root);

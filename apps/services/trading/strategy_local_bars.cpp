@@ -11,7 +11,7 @@ namespace fs = std::filesystem;
 namespace wire = ::strategy;
 namespace pb = ::trading;
 
-std::vector<wire::Bars> recorded_inputs(const fs::path& run, const wire::Instance& configuration)
+std::vector<wire::Bars> resume_recorded_inputs(const fs::path& run, wire::Instance& configuration)
 {
     if (!fs::is_regular_file(run))
         throw std::invalid_argument("no recorded strategy instance: " + run.stem().string());
@@ -21,6 +21,8 @@ std::vector<wire::Bars> recorded_inputs(const fs::path& run, const wire::Instanc
     if (!stored.step() || !recorded.ParseFromString(stored.blob(0)))
         throw std::invalid_argument("invalid strategy record: " + run.string());
     auto wanted = configuration;
+    if (!configuration.has_warmup() && recorded.has_warmup())
+        configuration.mutable_warmup()->Swap(recorded.mutable_warmup());
     for (auto* item : {&recorded, &wanted}) {
         item->clear_id();
         item->clear_resume_from();

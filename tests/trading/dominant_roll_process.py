@@ -41,7 +41,7 @@ from strategy_process import (  # noqa: E402
 )
 from trading_installation import Programs, install  # noqa: E402
 from warehouse_fixture import contract_row, daily, price_tick, settlement  # noqa: E402
-from warehouse_writer import Dataset as WrittenDataset, Warehouse  # noqa: E402
+from warehouse_writer import Dataset as WrittenDataset, SCHEMAS, Warehouse  # noqa: E402
 
 
 STRATEGY_CODE = """import math
@@ -49,6 +49,7 @@ from asterion_strategy import Strategy
 
 class RollCheck(Strategy):
     params = {"window": 3, "lots": 2}
+    required_fields = ("receipt_volume",)
 
     def ready(self, ctx):
         return len(ctx.history("SHFE/rb", "close", self.params["window"])) == self.params["window"]
@@ -56,6 +57,10 @@ class RollCheck(Strategy):
     def on_bars(self, ctx, bars):
         bar = bars["SHFE/rb"]
         assert bar.symbol == "SHFE/rb", bar.symbol
+        if bar.time.date().isoformat() == "2026-09-29":
+            assert bar.receipt_volume == 123, bar.receipt_volume
+        if bar.time.date().isoformat() == "2026-10-09":
+            assert math.isnan(bar.receipt_volume), bar.receipt_volume
         closes = [round(float(x), 6) for x in ctx.history("SHFE/rb", "close", 6)]
         roll_yields = [
             round(float(x), 8) if math.isfinite(x) else None
@@ -93,6 +98,11 @@ def write_warehouse(directory: Path, bars_by_day: dict):
             rows.append(daily(contract, day, close, oi))
     writer = Warehouse(directory).writer()
     writer.partitions.clear()
+    receipt = dict.fromkeys(SCHEMAS["warehouse_receipts"])
+    published = int(datetime.datetime.fromisoformat("2026-09-24T18:00:00+08:00").timestamp() * 1000)
+    receipt.update(exchange="SHFE", product="rb", day="2026-09-24", warehouse="仓库甲", unit="吨",
+                   volume=Decimal(123), observed_ms=published, published_ms=published)
+    writer.put_rows("warehouse_receipts/SHFE/2026-09-24", "warehouse_receipts", [receipt], days=["2026-09-24"])
     cal_start, cal_end = datetime.date(2026, 9, 1), datetime.date(2026, 10, 20)
     cal_days = [
         cal_start + datetime.timedelta(days=n)
@@ -375,6 +385,7 @@ def main():
                 entry="rule:RollCheck",
                 runtime="python3.12-numpy2.3.5-scipy1.17.1",
                 files=["rule.py"],
+                required_fields=["receipt_volume"],
             )
             rpc(
                 host,
@@ -400,6 +411,15 @@ def main():
             )
             started = rpc(host, "start_strategy", config).instance
             assert started.state == trading.INSTANCE_STATE_READY and started.completed_steps == 3, started
+            rpc(host, "stop_strategy", dict(id=config.id))
+            resumed = wire.Instance()
+            resumed.CopyFrom(config)
+            resumed.id, resumed.resume_from = "dom-resumed", config.id
+            resumed.ClearField("warmup")
+            restarted = rpc(host, "start_strategy", resumed).instance
+            assert restarted.state == trading.INSTANCE_STATE_READY and restarted.completed_steps == 3
+            assert restarted.instance.warmup == started.instance.warmup
+            assert not account_snapshot(host).order_count
 
             # Day 20260928: partial initial connection day in StrategyBars.
             append_ticks(
@@ -493,7 +513,7 @@ def main():
             roll_events = [e.text for e in run_record.events if "rolled SHFE/rb" in e.text]
             assert roll_events == ["rolled SHFE/rb from rb2610 to rb2701 ratio=1.02"], roll_events
             assert bt_closes[-1] == 3580.0
-            rpc(host, "stop_strategy", dict(id=config.id))
+            rpc(host, "stop_strategy", dict(id=resumed.id))
 
             (md_flow / "script.tsv").write_text("")
             config.id = "dom-no-settlement"

@@ -709,11 +709,13 @@ struct StrategyHost::State
                 &manifest)
                 .ok())
             throw std::invalid_argument("invalid installed strategy manifest: " + package.string());
-        validate_strategy_inputs(manifest, configuration);
         const auto run = root / "runs" / (configuration.id() + ".sqlite");
         if (fs::exists(run))
             throw Error(ErrorCode::conflict, "strategy instance id already has a recorded run");
         const auto expiries = cached_expiries(root);
+        auto persisted = configuration;
+        if (persisted.has_warmup())
+            persisted.mutable_warmup()->clear_bars();
         std::map<std::int64_t, wire::Bars> merged;
         if (configuration.has_warmup())
             for (const auto& batch : configuration.warmup().bars())
@@ -721,9 +723,9 @@ struct StrategyHost::State
         if (configuration.local_bars() || !configuration.resume_from().empty()) {
             auto resumed = configuration.local_bars()
                 ? load_local_bars(*local_bars, configuration, configuration.has_warmup(), expiries)
-                : recorded_inputs(
+                : resume_recorded_inputs(
                       root / "runs" / (configuration.resume_from() + ".sqlite"),
-                      configuration);
+                      persisted);
             if (configuration.local_bars() && configuration.period() == ::common::PERIOD_DAY
                 && configuration.has_warmup() && configuration.warmup().pit_snapshots_size() > 0) {
                 for (auto& batch : resumed)
@@ -732,6 +734,7 @@ struct StrategyHost::State
             for (const auto& batch : resumed)
                 merged.try_emplace(batch.bars(0).end_ms(), batch);
         }
+        validate_strategy_inputs(manifest, persisted);
         std::vector<wire::Bars> replay;
         replay.reserve(merged.size());
         for (auto& [_, batch] : merged)
@@ -818,10 +821,7 @@ struct StrategyHost::State
                             execution_options)
                         .get();
         account = execution;
-        auto persisted = configuration;
         persisted.set_warmup_steps(replay.size());
-        if (persisted.has_warmup())
-            persisted.mutable_warmup()->clear_bars();
         instance.Clear();
         *instance.mutable_instance() = persisted;
         instance.set_state(pb::INSTANCE_STATE_STARTING);
@@ -840,11 +840,11 @@ struct StrategyHost::State
                 insert.bind_blob(1, persisted.SerializeAsString()).step();
                 transaction.commit();
             }
-            if (configuration.has_warmup()) {
+            if (persisted.has_warmup()) {
                 record_event(
                     pb::INSTANCE_EVENT_KIND_UNSPECIFIED,
-                    "warmup dataset_version=" + configuration.warmup().dataset_version()
-                        + " sha256=" + configuration.warmup().sha256());
+                    "warmup dataset_version=" + persisted.warmup().dataset_version()
+                        + " sha256=" + persisted.warmup().sha256());
             }
             sync_directory(run.parent_path());
             const auto directory =
