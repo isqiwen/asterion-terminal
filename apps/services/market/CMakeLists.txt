@@ -22,11 +22,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/config/logging.json ${layout}/config/
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:asterion_market> ${CMAKE_CURRENT_BINARY_DIR}/setup.sh ${PROJECT_SOURCE_DIR}/scripts/services/cold_backup.py ${layout}/bin/
     COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_BINARY_DIR}/ctp-md.so ${CMAKE_BINARY_DIR}/ctp-trader.so ${layout}/lib/
+    COMMAND ${CMAKE_COMMAND} -DSOURCE=${PROJECT_SOURCE_DIR}/build/ctp-sdk/linux-x86_64/provenance.json
+      -DDESTINATION=${layout}/lib -P ${PROJECT_SOURCE_DIR}/cmake/StageCtpProvenance.cmake
     COMMAND ${CMAKE_COMMAND} -E chdir ${stage} ${CMAKE_COMMAND} -E tar czf payload.tar.gz asterion-market
     COMMAND sh -c "{ cat \"$1\"; echo __ARCHIVE__; cat \"$2\"; } > \"$3\" && chmod 755 \"$3\"" setup
       ${CMAKE_CURRENT_BINARY_DIR}/setup.sh ${stage}/payload.tar.gz ${release}
     DEPENDS asterion_market_setup_script asterion_crash_reporter ${CMAKE_CURRENT_SOURCE_DIR}/config/logging.json asterion_market ${CMAKE_CURRENT_BINARY_DIR}/setup.sh
       ${PROJECT_SOURCE_DIR}/scripts/services/cold_backup.py
+      ${PROJECT_SOURCE_DIR}/build/ctp-sdk/linux-x86_64/provenance.json ${PROJECT_SOURCE_DIR}/cmake/StageCtpProvenance.cmake
       ${CMAKE_BINARY_DIR}/ctp-md.so ${CMAKE_BINARY_DIR}/ctp-trader.so
     VERBATIM)
   add_custom_target(asterion_market_setup DEPENDS ${release})

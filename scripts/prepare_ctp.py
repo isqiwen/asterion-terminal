@@ -145,7 +145,7 @@ def stage_sdk(
     target_os: str,
     target_arch: str,
     profile: str,
-    manifest_path: Path = MANIFEST_PATH,
+    manifest_path: Path,
     stage_dir: Path | None = None,
     local_dir: Path | None = None,
     record_origin: str | None = None,
@@ -170,6 +170,14 @@ def stage_sdk(
     stage = stage_dir or (ROOT / "build/ctp-sdk" / f"{target_os}-{target_arch}")
     staged_bytes: dict[str, bytes] = {}
     staged_hashes: dict[str, str] = {}
+
+    official = bool(entry.get("official", False))
+    origin = str(entry.get("origin", ""))
+    if require_official and not official and record_origin is None:
+        raise SystemExit(
+            f"CTP profile '{profile}' ({target_os}) has no verified official source (non-official or unregistered). "
+            "Import a verified SFIT/broker SDK via --local-dir and --record-origin"
+        )
 
     if local_dir is not None:
         local_files = resolve_local_files(local_dir, target_os)
@@ -210,17 +218,8 @@ def stage_sdk(
                     )
                 staged_bytes[name] = data
                 staged_hashes[name] = digest
-            official = True
-            origin = entry.get("origin") or f"local:{local_dir.name}"
         source_mode = "local"
     else:
-        official = bool(entry.get("official", False))
-        origin = str(entry.get("origin", ""))
-        if require_official and not official:
-            raise SystemExit(
-                f"CTP profile '{profile}' ({target_os}) is pinned to non-official source '{origin}'. "
-                "Import an official SFIT/broker SDK via --local-dir (and --record-origin) before production builds"
-            )
         if not expected_files:
             raise SystemExit(
                 f"CTP profile '{profile}' ({target_os}) requires an official SFIT/broker package via --local-dir"
@@ -321,6 +320,7 @@ def main(argv: list[str] | None = None) -> int:
         target_os=args.os,
         target_arch=args.arch,
         profile=args.profile,
+        manifest_path=MANIFEST_PATH,
         local_dir=args.local_dir,
         record_origin=args.record_origin,
         require_official=args.require_official,

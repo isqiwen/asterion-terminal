@@ -14,7 +14,7 @@ UNIT=asterion-market.service
 SETTINGS=config/market.json
 TIMER=asterion-market-restart
 EXPECT_CTP=1
-PROGRAMS=(bin/asterion_market bin/asterion_crash_reporter bin/setup.sh bin/cold_backup.py lib/ctp-md.so lib/ctp-trader.so)
+PROGRAMS=(bin/asterion_market bin/asterion_crash_reporter bin/setup.sh bin/cold_backup.py lib/ctp-md.so lib/ctp-trader.so lib/ctp-provenance.json)
 
 declare -Ar DEFAULTS=(
     [bind]='0.0.0.0'

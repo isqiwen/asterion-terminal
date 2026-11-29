@@ -68,11 +68,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     COMMAND ${CMAKE_COMMAND} -E copy ${asterion_strategy_sources} ${layout}/lib/strategy/asterion_strategy/
     COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_BINARY_DIR}/generated-python/asterion/strategy_pb2.py ${CMAKE_BINARY_DIR}/generated-python/asterion/common_pb2.py ${layout}/lib/strategy/asterion/
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${runtime} ${layout}/runtime/python
+    COMMAND ${CMAKE_COMMAND} -DSOURCE=${PROJECT_SOURCE_DIR}/build/ctp-sdk/linux-x86_64/provenance.json
+      -DDESTINATION=${layout}/lib -P ${PROJECT_SOURCE_DIR}/cmake/StageCtpProvenance.cmake
     COMMAND ${CMAKE_COMMAND} -E chdir ${stage} ${CMAKE_COMMAND} -E tar czf payload.tar.gz asterion-trading
     COMMAND sh -c "{ cat \"$1\"; echo __ARCHIVE__; cat \"$2\"; } > \"$3\" && chmod 755 \"$3\"" setup
       ${CMAKE_CURRENT_BINARY_DIR}/setup.sh ${stage}/payload.tar.gz ${release}
     DEPENDS asterion_trading_setup_script asterion_crash_reporter ${CMAKE_CURRENT_SOURCE_DIR}/config/logging.json asterion_trading asterion_python_protocol ${CMAKE_CURRENT_BINARY_DIR}/setup.sh
       ${PROJECT_SOURCE_DIR}/scripts/services/cold_backup.py
+      ${PROJECT_SOURCE_DIR}/build/ctp-sdk/linux-x86_64/provenance.json ${PROJECT_SOURCE_DIR}/cmake/StageCtpProvenance.cmake
       ${runtime_ready} ${runtime}/bin/python3
       ${CMAKE_CURRENT_SOURCE_DIR}/python/strategy_runner.py ${asterion_strategy_sources}
       ${asterion_operators_dep}

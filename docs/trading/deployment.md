@@ -153,6 +153,6 @@ python3 scripts/prepare_ctp.py --profile prod --local-dir /path/to/official_prod
 ASTERION_CTP_PROFILE=eval ASTERION_CTP_LOCAL_DIR=/path/to/official_eval_linux64.tar.gz ASTERION_CTP_REQUIRE_OFFICIAL=1 scripts/services/build_linux_services.sh
 ```
 
-每次准备均会在 `build/ctp-sdk/<os>-<arch>/provenance.json`（服务打包同步输出至 `build/linux-bundles/ctp-provenance.json`）记录当前 `profile`、来源说明、官方标识与 6 个文件的 SHA-256，防止测评版与生产版混用。
+每次准备均会在 `build/ctp-sdk/<os>-<arch>/provenance.json`（服务打包同步输出至 `build/linux-bundles/ctp-provenance.json`）记录当前 `profile`、来源说明、官方标识与 6 个文件的 SHA-256，Market 和 Trading 打包时逐个核对两份 Linux 动态库的实际摘要，随包安装至各自的 `lib/ctp-provenance.json`。本地镜像副本沿用清单中的非官方标记，测评版首次使用前须独立核实原包并登记。
 
 完整冷备与恢复流程见[备份与恢复](../services.md#备份与恢复)，部署完成后按[CTP 仿真验收](../acceptance/ctp-simulation.md)核实柜台行为。

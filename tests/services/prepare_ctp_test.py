@@ -58,8 +58,8 @@ def _base_manifest(linux_mirror_data: bytes = b"mirror") -> dict:
             },
         },
         "eval": {
-            "macos": {"origin": "", "official": True, "files": {}},
-            "linux": {"origin": "", "official": True, "files": {}},
+            "macos": {"origin": "", "official": False, "files": {}},
+            "linux": {"origin": "", "official": False, "files": {}},
         },
     }
 
@@ -168,6 +168,21 @@ class PrepareCtpTest(unittest.TestCase):
             )
         self.assertIn("--local-dir", str(need_local.exception))
 
+    def test_local_copy_of_pinned_mirror_retains_its_source(self):
+        self.manifest.write_text(json.dumps(_base_manifest()), encoding="utf-8")
+        local = self.root / "mirror"
+        local.mkdir()
+        for name in prepare_ctp.REQUIRED_FILES["linux"]:
+            (local / name).write_bytes(b"mirror")
+        options = dict(target_os="linux", target_arch="x86_64", profile="prod",
+                       manifest_path=self.manifest, stage_dir=self.stage, local_dir=local)
+        prepare_ctp.stage_sdk(**options)
+        provenance = json.loads((self.stage / "provenance.json").read_text())
+        self.assertFalse(provenance["official"])
+        self.assertEqual(provenance["origin"], "third-party-mirror")
+        with self.assertRaisesRegex(SystemExit, "non-official"):
+            prepare_ctp.stage_sdk(**options, require_official=True)
+
     def test_tar_and_zip_archives_and_macos_framework_resolution(self):
         self.manifest.write_text(json.dumps(_base_manifest()), encoding="utf-8")
         # 1) Linux official .tar.gz archive
@@ -231,6 +246,9 @@ class PrepareCtpTest(unittest.TestCase):
                 "--require-official",
             ])
         self.assertEqual(rc, 0)
+        entry = json.loads(self.manifest.read_text())["eval"]["linux"]
+        self.assertEqual(entry["origin"], "Broker CLI eval")
+        self.assertEqual(set(entry["files"]), set(prepare_ctp.REQUIRED_FILES["linux"]))
         self.assertEqual(run_mock.call_count, 2)
         export_cmd = run_mock.call_args_list[0].args[0]
         self.assertEqual(export_cmd[:3], ["conan", "export-pkg", str(self.root / "conan/ctp")])

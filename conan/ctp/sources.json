@@ -64,32 +64,13 @@
   "eval": {
     "macos": {
       "origin": "",
-      "official": true,
+      "official": false,
       "files": {}
     },
     "linux": {
-      "origin": "Broker CLI eval",
-      "official": true,
-      "files": {
-        "ThostFtdcMdApi.h": {
-          "sha256": "b40fce5a66779b210b44c54ffcd0266cd44aa0a4c1e86fae08ed94f67f1ba5fb"
-        },
-        "ThostFtdcUserApiDataType.h": {
-          "sha256": "1559e65e99e07b4969e98e5714d7fe2d59e28c370f60af66881c6a6eaf332e2a"
-        },
-        "ThostFtdcUserApiStruct.h": {
-          "sha256": "7bf1f286645cba0209b2c27dcdebb3cae4e0036fbf101860bd13237e1f39cf03"
-        },
-        "ThostFtdcTraderApi.h": {
-          "sha256": "259840ed6a9883ed0383220fb8f9a35d53090525cbb9de2813c6a310e2d34a7c"
-        },
-        "ctp-md.so": {
-          "sha256": "f0381be350f5b23796fe5c11606e837015eee295289d016df7b370d7ab3790ef"
-        },
-        "ctp-trader.so": {
-          "sha256": "b6c0b2056a7d680cb333d98d44058824074d05f321765c88275a6eb83f9013e4"
-        }
-      }
+      "origin": "",
+      "official": false,
+      "files": {}
     }
   }
 }
