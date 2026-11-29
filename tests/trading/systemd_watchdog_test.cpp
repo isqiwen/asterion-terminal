@@ -1,4 +1,4 @@
-#include "systemd_watchdog.hpp"
+#include "account_watchdog.hpp"
 #include <asterion/system/process/child.hpp>
 #include <gtest/gtest.h>
 #include <chrono>
@@ -120,9 +120,9 @@ TEST(SystemdWatchdog, SuppressesHeartbeatsWhenInitializationOrAccountLoopStalls)
     auto account = healthy_account();
 
     // Healthy state sends WATCHDOG=1 immediately and rate-limits until half WATCHDOG_USEC.
-    EXPECT_TRUE(watchdog.notify_if_healthy(idle_init, &account));
+    EXPECT_TRUE(watchdog.notify_if_healthy(watchdog_healthy(idle_init, &account)));
     EXPECT_EQ(receiver.try_read(), "WATCHDOG=1");
-    EXPECT_TRUE(watchdog.notify_if_healthy(idle_init, &account));
+    EXPECT_TRUE(watchdog.notify_if_healthy(watchdog_healthy(idle_init, &account)));
     EXPECT_FALSE(receiver.try_read().has_value());
 
     // Stalled startup initialization stops watchdog heartbeats completely.
@@ -132,28 +132,28 @@ TEST(SystemdWatchdog, SuppressesHeartbeatsWhenInitializationOrAccountLoopStalls)
         .pending = true,
         .age_ms = watchdog_stall_limit_ms + 1
     };
-    EXPECT_FALSE(watchdog.notify_if_healthy(stalled_init, nullptr));
+    EXPECT_FALSE(watchdog.notify_if_healthy(watchdog_healthy(stalled_init, nullptr)));
     EXPECT_FALSE(receiver.try_read().has_value());
 
     // Stalled state loop, pending command, or pending SQLite persistence stops heartbeats.
     {
         auto stalled_state = healthy_account();
         stalled_state.state.age_ms = watchdog_stall_limit_ms + 1;
-        EXPECT_FALSE(watchdog.notify_if_healthy(idle_init, &stalled_state));
+        EXPECT_FALSE(watchdog.notify_if_healthy(watchdog_healthy(idle_init, &stalled_state)));
         EXPECT_FALSE(receiver.try_read().has_value());
     }
     {
         auto stalled_command = healthy_account();
         stalled_command
             .command = {.observed = true, .pending = true, .age_ms = watchdog_stall_limit_ms + 1};
-        EXPECT_FALSE(watchdog.notify_if_healthy(idle_init, &stalled_command));
+        EXPECT_FALSE(watchdog.notify_if_healthy(watchdog_healthy(idle_init, &stalled_command)));
         EXPECT_FALSE(receiver.try_read().has_value());
     }
     {
         auto stalled_write = healthy_account();
         stalled_write.persistence =
             {.observed = true, .pending = true, .age_ms = watchdog_stall_limit_ms + 1};
-        EXPECT_FALSE(watchdog.notify_if_healthy(idle_init, &stalled_write));
+        EXPECT_FALSE(watchdog.notify_if_healthy(watchdog_healthy(idle_init, &stalled_write)));
         EXPECT_FALSE(receiver.try_read().has_value());
     }
 
@@ -161,7 +161,7 @@ TEST(SystemdWatchdog, SuppressesHeartbeatsWhenInitializationOrAccountLoopStalls)
     auto idle_account = healthy_account();
     idle_account.command = {.observed = true, .pending = false, .age_ms = 90000};
     idle_account.persistence = {.observed = true, .pending = false, .age_ms = 90000};
-    EXPECT_TRUE(watchdog.notify_if_healthy(idle_init, &idle_account));
+    EXPECT_TRUE(watchdog.notify_if_healthy(watchdog_healthy(idle_init, &idle_account)));
     EXPECT_EQ(receiver.try_read(), "WATCHDOG=1");
 }
 

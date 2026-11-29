@@ -154,6 +154,30 @@ secret() {
     printf '%s' "$value"
 }
 
+ask_webhook_value() {
+    local allow_clear=$1 value
+    while true; do
+        if [[ $allow_clear == 1 ]]; then
+            value=$(secret "脱机告警 Webhook URL（http(s)://...，填 - 清除；输入不回显）")
+            if [[ $value == - ]]; then
+                printf -- -
+                return
+            fi
+        else
+            value=$(secret "脱机告警 Webhook URL（http(s)://...；输入不回显）")
+        fi
+        if [[ ${#value} -le 1024 && $value =~ ^https?://[^[:space:]]+$ ]]; then
+            printf '%s' "$value"
+            return
+        fi
+        if [[ $allow_clear == 1 ]]; then
+            echo "  请输入不超过 1024 字符的 http(s):// 地址，或填 - 清除" >&2
+        else
+            echo "  请输入不超过 1024 字符的 http(s):// 地址" >&2
+        fi
+    done
+}
+
 confirm() {
     local answer
     if [[ $2 == y ]]; then

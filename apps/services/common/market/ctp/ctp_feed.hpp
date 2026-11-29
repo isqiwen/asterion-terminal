@@ -35,6 +35,13 @@ std::string resolve_quote_trading_day(
 std::optional<Decimal>
 average_price(double value, const std::string& venue, std::optional<int> multiplier);
 
+// CTP front/core maintenance & settlement synchronization codes (not credential rejections):
+// 6 = not logged in yet, 7 = not initialized, 8 = front inactive, 90 = synchronizing instruments/settlement.
+inline constexpr bool is_transient_ctp_error(int code) noexcept
+{
+    return code == 6 || code == 7 || code == 8 || code == 90;
+}
+
 // A change of the connection, in its place among the quotes.
 struct FeedStatus
 {

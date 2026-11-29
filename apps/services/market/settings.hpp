@@ -20,6 +20,7 @@ struct Settings
     std::set<std::string> clients; // Verified fingerprints
     ctp::Configuration market;
     ctp::CatalogConfiguration catalog;
+    std::optional<std::string> alert_webhook;
 };
 
 Settings load_settings(

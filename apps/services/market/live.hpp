@@ -1,9 +1,11 @@
 #pragma once
+#include "alert_webhook.hpp"
 #include "catalog.hpp"
 #include "settings.hpp"
 #include <asterion/futures/intraday_bars.hpp>
 #include <asterion/market.pb.h>
 #include <chrono>
+#include <memory>
 
 namespace asterion::market {
 
@@ -22,14 +24,14 @@ class Live
 public:
     using Clock = std::chrono::steady_clock;
 
-    explicit Live(const Settings& settings);
+    explicit Live(const Settings& settings, std::shared_ptr<AlertWebhook> alerts = nullptr);
     ~Live();
 
     // Recovers the provider connection, refreshes the catalog and retries refused subscriptions.
     void maintain(Clock::time_point now);
     // The feed's changes since the last call, in order.
     ctp::FeedEvents poll();
-    void apply(const ctp::FeedEvent& event);
+    void apply(const ctp::FeedEvent& event, Clock::time_point now = Clock::now());
 
     const IntradayBars& minutes() const
     {
@@ -66,8 +68,9 @@ private:
     bool in_night_session_ = false;
     std::string trading_day_;
     Clock::time_point next_login_{}, next_refresh_{}, next_retry_{};
-    Clock::time_point connection_deadline_{};
+    Clock::time_point connection_deadline_{}, disconnected_since_{};
     std::size_t reconnect_attempts_ = 0;
+    std::shared_ptr<AlertWebhook> alerts_;
 };
 
 } // namespace asterion::market

@@ -26,7 +26,8 @@ public:
         std::filesystem::path directory,
         std::map<std::string, Factory> sources = {},
         std::function<void(const SourceVersions&)> finished = {},
-        std::vector<PriceTick> verified_price_ticks = {});
+        std::vector<PriceTick> verified_price_ticks = {},
+        std::function<void(const wire::AcquisitionTask&)> completed = {});
     ~Manager();
     wire::AcquisitionTask submit(wire::StartAcquisition);
     void cancel(const std::string& id);
@@ -122,6 +123,7 @@ private:
     std::map<std::string, std::unique_ptr<warehouse::Store>> stores_;
     std::function<void(const SourceVersions&)> finished_;
     std::vector<PriceTick> verified_price_ticks_;
+    std::function<void(const wire::AcquisitionTask&)> completed_;
     mutable std::mutex mutex_;
     std::map<std::string, std::unique_ptr<Active>> active_;
     std::map<std::string, wire::AcquisitionTask> stored_;

@@ -141,4 +141,14 @@ TEST(MarketSettings, ClientsAreExplicitAndHaveNoRoles)
     config["clients"][0]["role"] = "manage";
     replace_file_durably(installation.file, config.dump());
     EXPECT_TRUE(names(installation.refusal(installation.credentials), "unknown key role"));
+    config["clients"][0].erase("role");
+    replace_file_durably(installation.file, config.dump());
+    replace_file_durably(installation.credentials / "asterion.market.webhook", "not-a-url");
+    EXPECT_TRUE(names(installation.refusal(installation.credentials), "asterion.market.webhook"));
+    replace_file_durably(
+        installation.credentials / "asterion.market.webhook",
+        "https://hooks.example.test/market\n");
+    EXPECT_EQ(
+        load_settings(installation.root, installation.credentials).alert_webhook,
+        "https://hooks.example.test/market");
 }

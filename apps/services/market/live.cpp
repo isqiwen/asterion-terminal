@@ -22,11 +22,6 @@ std::chrono::seconds reconnect_delay(std::size_t attempt, std::chrono::seconds m
     return std::max(delay, minimum);
 }
 
-bool is_transient_ctp_error(int code)
-{
-    return code == 7 || code == 8;
-}
-
 std::int64_t now_ms()
 {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -36,13 +31,16 @@ std::int64_t now_ms()
 
 } // namespace
 
-Live::Live(const Settings& settings)
+Live::Live(const Settings& settings, std::shared_ptr<AlertWebhook> alerts)
     : settings_(settings),
       started_ms_(now_ms()),
       feed_(sdk_, settings.ctp_library, settings.directory / "ctp-flow"),
-      catalog_(sdk_, settings.directory / "ctp-catalog.pb")
+      catalog_(sdk_, settings.directory / "ctp-catalog.pb"),
+      alerts_(std::move(alerts))
 {
-    login(Clock::now());
+    const auto now = Clock::now();
+    disconnected_since_ = now;
+    login(now);
 }
 
 Live::~Live()
@@ -84,8 +82,22 @@ void Live::maintain(Clock::time_point now)
     }
     if (next_login_ != Clock::time_point{} && now >= next_login_)
         login(now);
+    if (alerts_ && feed_.phase() != MarketPhase::connected && !settings_.ctp_library.empty()
+        && disconnected_since_ != Clock::time_point{} && now - disconnected_since_ >= 5min) {
+        alerts_->notify(
+            "market_disconnected",
+            "market_feed",
+            !connection_error_.empty() ? connection_error_ : "CTP market feed unavailable for 5m",
+            {{"ctp_error", feed_error_}});
+    }
     const auto catalog = catalog_.state().status().state();
     const auto retry = catalog_.retry_delay();
+    if (alerts_) {
+        if (catalog == wire::CATALOG_STATE_READY)
+            alerts_->clear("market_catalog");
+        else if (catalog == wire::CATALOG_STATE_FAILED && !retry)
+            alerts_->notify("catalog_failed", "market_catalog", catalog_.state().status().error());
+    }
     if (catalog == wire::CATALOG_STATE_FAILED && next_refresh_ == Clock::time_point{} && retry)
         next_refresh_ = now + *retry;
     if ((refresh_wanted_ || (next_refresh_ != Clock::time_point{} && now >= next_refresh_))
@@ -127,21 +139,34 @@ ctp::FeedEvents Live::poll()
     return feed_.poll();
 }
 
-void Live::apply(const ctp::FeedEvent& event)
+void Live::apply(const ctp::FeedEvent& event, Clock::time_point now)
 {
     if (const auto* status = std::get_if<ctp::FeedStatus>(&event)) {
         if (status->phase != phase_) {
             if (status->phase == MarketPhase::logging_in
                 || status->phase == MarketPhase::reconnecting)
-                connection_deadline_ = Clock::now() + 30s;
-            if (status->phase == MarketPhase::error && is_transient_ctp_error(status->error_code))
-                next_login_ = Clock::now() + reconnect_delay(reconnect_attempts_++, 10s);
+                connection_deadline_ = now + 30s;
+            if (status->phase == MarketPhase::error
+                && ctp::is_transient_ctp_error(status->error_code))
+                next_login_ = now + reconnect_delay(reconnect_attempts_++, 10s);
+            if (phase_ == MarketPhase::connected && status->phase != MarketPhase::connected)
+                disconnected_since_ = now;
         }
         if (status->phase == MarketPhase::connected || status->phase == MarketPhase::error)
             connection_error_.clear();
         if (status->phase == MarketPhase::connected) {
             reconnect_attempts_ = 0;
             next_login_ = {};
+            disconnected_since_ = {};
+            if (alerts_)
+                alerts_->clear("market_feed");
+        } else if (status->phase == MarketPhase::error
+            && !ctp::is_transient_ctp_error(status->error_code) && alerts_) {
+            alerts_->notify(
+                "market_login_failed",
+                "market_feed",
+                "CTP market rejected login: code " + std::to_string(status->error_code),
+                {{"ctp_error", status->error_code}});
         }
         if (status->phase != phase_ || status->error_code != feed_error_) {
             if (!status->error_code)
@@ -186,7 +211,7 @@ void Live::apply(const ctp::FeedEvent& event)
 wire::Feed Live::feed_state() const
 {
     auto out = protocol::encode_feed(feed_.phase(), feed_error_);
-    if (feed_.phase() == MarketPhase::error && is_transient_ctp_error(feed_error_)) {
+    if (feed_.phase() == MarketPhase::error && ctp::is_transient_ctp_error(feed_error_)) {
         out.set_state(wire::FEED_STATE_RECONNECTING);
     } else if (!connection_error_.empty() && feed_.phase() != MarketPhase::connected
         && feed_.phase() != MarketPhase::error) {

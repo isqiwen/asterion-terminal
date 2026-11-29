@@ -1,4 +1,5 @@
 #include "settings.hpp"
+#include "alert_webhook.hpp"
 #include <asterion/base/error.hpp>
 #include <asterion/base/serialization.hpp>
 #include <fstream>
@@ -139,6 +140,9 @@ Settings load_settings(const fs::path& root, const std::optional<fs::path>& cred
             throw Error(ErrorCode::invalid_request, "Market needs TLS identity " + path.string());
     result.tls.certificate_file = certificate.string();
     result.tls.private_key_file = key.string();
+    result.alert_webhook = load_webhook_credential(
+        credentials,
+        {"asterion.market.webhook", "asterion.ctp.webhook", "webhook"});
     return result;
 }
 

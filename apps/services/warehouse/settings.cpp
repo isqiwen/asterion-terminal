@@ -1,4 +1,5 @@
 #include "settings.hpp"
+#include "alert_webhook.hpp"
 #include <asterion/base/error.hpp>
 #include <asterion/base/serialization.hpp>
 #include <fstream>
@@ -193,6 +194,8 @@ Settings load_settings(const fs::path& root, const std::optional<fs::path>& cred
                 "invalid systemd credential "
                     + (*credentials / "asterion.warehouse.tushare.token").string());
     }
+    result.alert_webhook =
+        load_webhook_credential(credentials, {"asterion.warehouse.webhook", "webhook"});
     result.rules = load_exchange_rules(root / "config" / "exchange_rules.json");
     return result;
 }

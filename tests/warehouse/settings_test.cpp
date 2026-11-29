@@ -152,4 +152,15 @@ TEST(WarehouseSettings, ClientsAndHostOnlyProviderCredentialsAreExplicit)
     save();
     EXPECT_TRUE(
         names(installation.refusal(installation.credentials), "duplicate acquisition exchange"));
+    config["acquisition"]["exchanges"] = nlohmann::json::array();
+    save();
+    replace_file_durably(installation.credentials / "asterion.warehouse.webhook", "ftp://bad");
+    EXPECT_TRUE(
+        names(installation.refusal(installation.credentials), "asterion.warehouse.webhook"));
+    replace_file_durably(
+        installation.credentials / "asterion.warehouse.webhook",
+        "https://hooks.example.test/warehouse\n");
+    EXPECT_EQ(
+        load_settings(installation.root, installation.credentials).alert_webhook,
+        "https://hooks.example.test/warehouse");
 }

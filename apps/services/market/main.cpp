@@ -1,6 +1,7 @@
 #include <asterion/version.hpp>
 #include "ctp_catalog.hpp"
 #include "service.hpp"
+#include "systemd_watchdog.hpp"
 #include <asterion/base/error.hpp>
 #include <asterion/system/environment.hpp>
 #include <CLI/CLI.hpp>
@@ -72,12 +73,14 @@ int main(int argc, char** argv)
         service::install_stop_signals();
         using Host = service::RpcHost;
         Progress io_progress;
+        SystemdWatchdog watchdog;
         std::unique_ptr<asterion::market::MarketService> service;
         Host::Options options;
         options.connections = 64;
         options.send = 2s;
         options.drain = 20s;
         options.advance = [&](Host::Stage stage) {
+            watchdog.notify_if_healthy(!service || service->healthy());
             if (stage != Host::Stage::running)
                 service->drain();
             if (stage == Host::Stage::stopping_resources)

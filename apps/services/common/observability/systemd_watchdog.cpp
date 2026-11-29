@@ -11,7 +11,7 @@
 #include <string_view>
 #include <unistd.h>
 
-namespace asterion::trading {
+namespace asterion {
 
 SystemdWatchdog::SystemdWatchdog(std::shared_ptr<const Clock> clock)
     : clock_(clock ? std::move(clock) : default_clock())
@@ -65,15 +65,12 @@ void SystemdWatchdog::notify()
         log::warn("systemd watchdog notification failed: {}", std::strerror(errno));
 }
 
-bool SystemdWatchdog::notify_if_healthy(
-    const Progress::Observation& initialization,
-    const LiveSession::Health* account,
-    std::uint64_t stall_limit_ms)
+bool SystemdWatchdog::notify_if_healthy(bool healthy)
 {
-    if (!watchdog_healthy(initialization, account, stall_limit_ms))
+    if (!healthy)
         return false;
     notify();
     return true;
 }
 
-} // namespace asterion::trading
+} // namespace asterion

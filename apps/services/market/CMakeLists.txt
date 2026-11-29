@@ -1,6 +1,6 @@
 # The live market: it links nothing of Warehouse or Trading, and has no way to send an order.
 add_library(asterion_market_settings STATIC settings.cpp)
-target_link_libraries(asterion_market_settings PUBLIC asterion_ctp)
+target_link_libraries(asterion_market_settings PUBLIC asterion_ctp asterion_observability)
 asterion_target_defaults(asterion_market_settings)
 add_library(asterion_market_live STATIC live.cpp)
 target_link_libraries(asterion_market_live PUBLIC asterion_market_settings asterion_protocol)

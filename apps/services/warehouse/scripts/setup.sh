@@ -129,6 +129,7 @@ configure() {
 
 settings_menu() {
     local choice bind port data previous clients exchanges budget update_at previous_update token encrypted_token
+    local encrypted_webhook raw_hook webhook_file=$CREDENTIALS/asterion.warehouse.webhook
     while true; do
         bind=$(current bind) port=$(current port) data=$(current data) clients=$(current clients)
         exchanges=$(current acquisition.exchanges) budget=$(current acquisition.tushare.requests_per_minute)
@@ -144,7 +145,8 @@ settings_menu() {
         echo " 4) Tushare 每分钟限速    $budget"
         echo " 5) 每日自动更新时间      ${update_at:-已关闭}"
         echo " 6) ${C_YELLOW}更新 Tushare Token${C_RESET}    $([[ -f $CREDENTIALS/asterion.warehouse.tushare.token ]] && echo 已加密保存 || echo 未设置)"
-        echo " 7) ${C_CYAN}逐项向导修改全部${C_RESET}"
+        echo " 7) ${C_YELLOW}脱机告警 Webhook URL${C_RESET}  $([[ -f $webhook_file ]] && echo 已配置 || echo 未配置)"
+        echo " 8) ${C_CYAN}逐项向导修改全部${C_RESET}"
         echo " 0) 返回上级菜单"
         hr_single
         read -r -p "请输入对应数字 [0]> " choice || break
@@ -183,7 +185,29 @@ settings_menu() {
                     echo "已加密保存 Tushare Token"
                 fi
                 token='' ;;
-            7) configure ;;
+            7)
+                raw_hook=$(ask_webhook_value "$([[ -f $webhook_file ]] && echo 1 || echo 0)")
+                if [[ $raw_hook == - ]]; then
+                    CHANGES+=("脱机告警 Webhook URL: 已清除")
+                    if review; then
+                        rm -f "$webhook_file"
+                        CHANGED=1
+                        echo "已清除脱机告警 Webhook URL"
+                    fi
+                else
+                    CHANGES+=("脱机告警 Webhook URL: $([[ -f $webhook_file ]] && echo 已更新 || echo 已设置)")
+                    if review; then
+                        install -d -m 0700 "$CREDENTIALS"
+                        encrypted_webhook=''
+                        seal encrypted_webhook "$webhook_file" asterion.warehouse.webhook "$raw_hook"
+                        raw_hook=''
+                        mv -f "$encrypted_webhook" "$webhook_file"
+                        CHANGED=1
+                        echo "已加密保存脱机告警 Webhook URL"
+                    fi
+                fi
+                raw_hook='' ;;
+            8) configure ;;
             0) break ;;
             *) echo "  无效选项，请重新输入" >&2 ;;
         esac
@@ -206,6 +230,8 @@ ReadWritePaths=$ROOT/logs $(current data)
 ImportCredential=asterion.warehouse.*
 Restart=always
 RestartSec=5
+WatchdogSec=60
+NotifyAccess=main
 TimeoutStopSec=60
 NoNewPrivileges=yes
 ProtectSystem=strict

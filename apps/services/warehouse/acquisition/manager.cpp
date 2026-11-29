@@ -180,11 +180,13 @@ Manager::Manager(
     fs::path directory,
     std::map<std::string, Factory> sources,
     std::function<void(const SourceVersions&)> finished,
-    std::vector<PriceTick> verified_price_ticks)
+    std::vector<PriceTick> verified_price_ticks,
+    std::function<void(const wire::AcquisitionTask&)> completed)
     : directory_(std::move(directory) / "acquisition"),
       sources_(std::move(sources)),
       finished_(std::move(finished)),
-      verified_price_ticks_(std::move(verified_price_ticks))
+      verified_price_ticks_(std::move(verified_price_ticks)),
+      completed_(std::move(completed))
 {
     create_directories_durably(directory_);
     for (const auto& [provider, factory] : sources_) {
@@ -452,6 +454,8 @@ void Manager::work(Active& active, const wire::StartAcquisition& request)
     // failed. The warehouse remains authoritative; never roll it back.
     try {
         publish(task, active);
+        if (completed_)
+            completed_(task);
     } catch (const std::exception& error) {
         task.set_state(wire::TASK_STATE_FAILED);
         if (task.has_error())
@@ -459,6 +463,8 @@ void Manager::work(Active& active, const wire::StartAcquisition& request)
                 task.error().message() + "; task state was not saved: " + error.what());
         else
             *task.mutable_error() = protocol::error(error);
+        if (completed_)
+            completed_(task);
         std::lock_guard lock(mutex_);
         active.task = std::move(task);
         throw;

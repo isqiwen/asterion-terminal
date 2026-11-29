@@ -39,7 +39,7 @@ public:
         const fs::path& ctp_library,
         const fs::path& ownership_directory,
         const Json& create_manifest = nullptr,
-        std::shared_ptr<asterion::trading::AlertWebhook> alerts = nullptr,
+        std::shared_ptr<asterion::AlertWebhook> alerts = nullptr,
         std::shared_ptr<const Clock> clock = test_clock)
         : account_(account_of(journal, create_manifest)),
           clock_(clock ? std::move(clock) : default_clock()),
@@ -256,6 +256,11 @@ public:
     auto stopped() const
     {
         return session_.stopped();
+    }
+
+    asterion::trading::LiveSession* raw()
+    {
+        return &session_;
     }
 
     auto register_strategy(

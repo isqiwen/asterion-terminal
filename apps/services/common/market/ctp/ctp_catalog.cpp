@@ -157,6 +157,8 @@ struct Reader final : CThostFtdcTraderSpi
             throw Error(ErrorCode::unavailable, prefix + "not initialized: " + diagnostic);
         if (error.ErrorID == 8)
             throw Error(ErrorCode::unavailable, prefix + "front inactive: " + diagnostic);
+        if (is_transient_ctp_error(error.ErrorID))
+            throw Error(ErrorCode::unavailable, prefix + "temporarily unavailable: " + diagnostic);
         if (step == Step::authenticate || step == Step::login)
             throw Error(ErrorCode::permission_denied, std::move(diagnostic));
         throw Error(ErrorCode::operation_failed, std::move(diagnostic));

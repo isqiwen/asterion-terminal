@@ -41,13 +41,15 @@ struct StrategyHost::State
         ctp::Configuration configuration,
         std::shared_ptr<AlertWebhook> webhook,
         std::uint64_t memory_limit_mb,
-        std::shared_ptr<const Clock> injected_clock)
+        std::shared_ptr<const Clock> injected_clock,
+        std::chrono::milliseconds disconnect_alert_delay)
         : installation(std::move(installed)),
           root(std::move(account) / "strategies"),
           market(std::move(configuration)),
           alerts(std::move(webhook)),
           clock(injected_clock ? std::move(injected_clock) : default_clock()),
-          strategy_memory_limit_mb(memory_limit_mb)
+          strategy_memory_limit_mb(memory_limit_mb),
+          market_disconnect_alert_delay(disconnect_alert_delay)
     {
         create_directories_durably(root / "packages");
         lock = std::make_unique<FileLock>(root, "owner");
@@ -123,6 +125,9 @@ struct StrategyHost::State
         next_subscription_retry = {};
         next_feed_reconnect = {};
         next_target_heartbeat = {};
+        disconnected_since = {};
+        if (alerts && instance.has_instance())
+            alerts->clear("strategy_market_disconnected:" + instance.instance().id());
         execution_options = {};
         last_awaited_day.clear();
         running.store(false, std::memory_order_release);
@@ -343,7 +348,7 @@ struct StrategyHost::State
                 if (const auto* status = std::get_if<ctp::FeedStatus>(&event)) {
                     // CTP reconnects by itself; the window continues across the gap.
                     if (status->phase == MarketPhase::error) {
-                        if (!connected && status->error_code != 7 && status->error_code != 8)
+                        if (!connected && !ctp::is_transient_ctp_error(status->error_code))
                             throw std::runtime_error("strategy market connection failed");
                         log::warn(
                             "strategy {} market feed error code={}; reconnecting in 5s",
@@ -351,6 +356,7 @@ struct StrategyHost::State
                             status->error_code);
                         if (online) {
                             online = false;
+                            disconnected_since = now;
                             bars->interrupt();
                             record_event(
                                 pb::INSTANCE_EVENT_KIND_MARKET_DISCONNECTED,
@@ -364,11 +370,16 @@ struct StrategyHost::State
                                 pb::INSTANCE_EVENT_KIND_MARKET_RECONNECTED,
                                 "market reconnected");
                         connected = online = true;
+                        disconnected_since = {};
                         next_feed_reconnect = {};
+                        if (alerts)
+                            alerts->clear(
+                                "strategy_market_disconnected:" + instance.instance().id());
                         if (feed->failed_subscriptions() > 0)
                             next_subscription_retry = now + 5s;
                     } else if (status->phase != MarketPhase::connected && online) {
                         online = false;
+                        disconnected_since = now;
                         bars->interrupt();
                         record_event(
                             pb::INSTANCE_EVENT_KIND_MARKET_DISCONNECTED,
@@ -436,6 +447,15 @@ struct StrategyHost::State
                 && now >= next_subscription_retry) {
                 feed->retry_failed_subscriptions();
                 next_subscription_retry = now + 5s;
+            }
+            if (alerts && connected && !online
+                && disconnected_since != std::chrono::steady_clock::time_point{}
+                && now - disconnected_since >= market_disconnect_alert_delay) {
+                alerts->notify(
+                    "strategy_market_disconnected",
+                    "strategy_market_disconnected:" + instance.instance().id(),
+                    instance.instance().id() + ": strategy market feed disconnected",
+                    {{"instance_id", instance.instance().id()}});
             }
             if (!connected && now >= connect_deadline)
                 throw std::runtime_error("strategy market login timed out");
@@ -886,6 +906,7 @@ struct StrategyHost::State
             next_subscription_retry = {};
             next_feed_reconnect = {};
             next_target_heartbeat = {};
+            disconnected_since = {};
             last_awaited_day.clear();
             connect_deadline = steady_now(*clock) + 30s;
             feed->connect(market, subscribed_contracts);
@@ -950,8 +971,9 @@ struct StrategyHost::State
     std::map<std::tuple<int, std::string, std::string>, std::uint64_t> bar_write_counts;
     std::atomic<bool> running{false};
     std::string last_awaited_day;
-    std::chrono::steady_clock::time_point next_target_heartbeat{};
+    std::chrono::steady_clock::time_point next_target_heartbeat{}, disconnected_since{};
     StrategyExecutionOptions execution_options{};
+    std::chrono::milliseconds market_disconnect_alert_delay{30s};
 };
 
 StrategyHost::StrategyHost(
@@ -960,7 +982,8 @@ StrategyHost::StrategyHost(
     ctp::Configuration market,
     std::shared_ptr<AlertWebhook> alerts,
     std::uint64_t strategy_memory_limit_mb,
-    std::shared_ptr<const Clock> clock)
+    std::shared_ptr<const Clock> clock,
+    std::chrono::milliseconds market_disconnect_alert_delay)
     : state_(
           std::make_unique<State>(
               std::move(installation),
@@ -968,7 +991,8 @@ StrategyHost::StrategyHost(
               std::move(market),
               std::move(alerts),
               strategy_memory_limit_mb,
-              std::move(clock)))
+              std::move(clock),
+              market_disconnect_alert_delay))
 {}
 
 StrategyHost::~StrategyHost()

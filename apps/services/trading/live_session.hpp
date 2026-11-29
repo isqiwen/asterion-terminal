@@ -12,9 +12,13 @@
 #include <string>
 #include <string_view>
 
-namespace asterion::trading {
+namespace asterion {
 
 class AlertWebhook;
+
+} // namespace asterion
+
+namespace asterion::trading {
 
 // Thread-safe entry point for one account. Accepted operations run in order on
 // its account thread; shutdown drains them before destroying account resources.

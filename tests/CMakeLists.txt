@@ -125,6 +125,7 @@ target_link_libraries(asterion_ctp_catalog_tests PRIVATE asterion_protocol)
 add_dependencies(asterion_ctp_catalog_tests asterion_test_ctp_trader asterion_test_ctp asterion_market)
 asterion_unit_tests(asterion_market_live_tests market/live_test.cpp asterion_market_live)
 target_include_directories(asterion_market_live_tests PRIVATE ${CMAKE_SOURCE_DIR}/apps/services/market)
+target_link_libraries(asterion_market_live_tests PRIVATE httplib::httplib)
 target_compile_definitions(asterion_market_live_tests PRIVATE ASTERION_TEST_CTP_TRADER="$<TARGET_FILE:asterion_test_ctp_trader>" ASTERION_TEST_CTP="$<TARGET_FILE:asterion_test_ctp>")
 add_dependencies(asterion_market_live_tests asterion_test_ctp asterion_test_ctp_trader)
 add_test(NAME market_process COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/support/isolated_node.py ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/market/live_process.py $<TARGET_FILE:asterion_market> $<TARGET_FILE:asterion_test_ctp> $<TARGET_FILE:asterion_test_ctp_trader> --terminal ${CMAKE_BINARY_DIR})
@@ -147,6 +148,7 @@ target_compile_definitions(asterion_warehouse_tests PRIVATE
 add_dependencies(asterion_warehouse_tests asterion_warehouse)
 asterion_unit_tests(asterion_acquisition_tests warehouse/acquisition_test.cpp asterion_warehouse_acquisition)
 target_sources(asterion_acquisition_tests PRIVATE warehouse/exchange_source_test.cpp warehouse/guotai_source_test.cpp warehouse/sina_source_test.cpp)
+target_link_libraries(asterion_acquisition_tests PRIVATE httplib::httplib asterion_observability)
 target_compile_definitions(asterion_acquisition_tests PRIVATE
   ASTERION_EXCHANGE_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/warehouse/fixtures"
   ASTERION_WAREHOUSE_PATH="$<TARGET_FILE:asterion_warehouse>"
@@ -191,10 +193,13 @@ asterion_unit_tests(asterion_systemd_watchdog_tests trading/systemd_watchdog_tes
 asterion_unit_tests(asterion_live_tests trading/live_session_test.cpp asterion_trading_session 120)
 target_sources(asterion_live_tests PRIVATE trading/strategy_target_test.cpp trading/strategy_execution_test.cpp)
 target_include_directories(asterion_live_tests PRIVATE ${CMAKE_SOURCE_DIR}/apps/services/common/market/ctp)
-target_link_libraries(asterion_live_tests PRIVATE Asterion::Futures asterion_sqlite)
+target_link_libraries(asterion_live_tests PRIVATE Asterion::Futures asterion_sqlite httplib::httplib)
 target_compile_definitions(asterion_live_tests PRIVATE ASTERION_TEST_CTP_TRADER="$<TARGET_FILE:asterion_test_ctp_trader>"
+  ASTERION_TEST_CTP="$<TARGET_FILE:asterion_test_ctp>"
+  ASTERION_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+  ASTERION_BUILD_DIR="${CMAKE_BINARY_DIR}"
   ASTERION_TRADING_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/trading/fixtures")
-add_dependencies(asterion_live_tests asterion_test_ctp_trader)
+add_dependencies(asterion_live_tests asterion_test_ctp_trader asterion_test_ctp asterion_python_protocol)
 
 # lab: the Python research service under the Terminal, with the prepared runtime.
 add_test(NAME lab_strategy COMMAND ${PROJECT_SOURCE_DIR}/build/electron-resources/python/bin/python3 -I -B ${CMAKE_CURRENT_SOURCE_DIR}/lab/strategy_test.py ${PROJECT_SOURCE_DIR}/apps/services/lab ${CMAKE_BINARY_DIR}/generated-python)

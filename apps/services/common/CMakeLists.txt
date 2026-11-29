@@ -10,5 +10,6 @@ function(asterion_setup_script target)
   add_custom_target(${target} ALL DEPENDS ${output})
 endfunction()
 
+add_subdirectory(observability)
 add_subdirectory(market/ctp)
 add_subdirectory(storage/parquet)

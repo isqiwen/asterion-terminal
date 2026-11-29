@@ -7,9 +7,14 @@
 #include "ctp_catalog.hpp"
 #include "ctp_feed.hpp"
 
-namespace asterion::trading {
+namespace asterion {
 
 class AlertWebhook;
+
+} // namespace asterion
+
+namespace asterion::trading {
+
 class LiveSession;
 
 // One account's immutable packages and one loaded strategy child. Filesystem
@@ -23,7 +28,8 @@ public:
         ctp::Configuration market,
         std::shared_ptr<AlertWebhook> alerts = nullptr,
         std::uint64_t strategy_memory_limit_mb = 2048,
-        std::shared_ptr<const Clock> clock = default_clock());
+        std::shared_ptr<const Clock> clock = default_clock(),
+        std::chrono::milliseconds market_disconnect_alert_delay = std::chrono::seconds(30));
     ~StrategyHost();
     // One of the strategy calls of trading.proto; replies with the strategies after it.
     std::future<::trading::Strategies> request(::trading::Request, LiveSession* account);

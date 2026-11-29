@@ -25,6 +25,8 @@ struct Settings
     unsigned tushare_requests_per_minute = 0;
     // Beijing time of day for the daily update; none when it is off.
     std::optional<std::chrono::minutes> update_at;
+    std::optional<std::string> alert_webhook;
+    std::uintmax_t low_disk_bytes = 5ULL * 1024 * 1024 * 1024;
     ExchangeRules rules;
 };
 

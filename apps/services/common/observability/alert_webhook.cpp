@@ -1,13 +1,15 @@
 #include "alert_webhook.hpp"
+#include <asterion/base/error.hpp>
 #include <asterion/system/log.hpp>
 #include <httplib.h>
 #include <algorithm>
 #include <array>
 #include <cctype>
 #include <chrono>
+#include <fstream>
 #include <stdexcept>
 
-namespace asterion::trading {
+namespace asterion {
 
 WebhookTarget parse_webhook_url(std::string_view url)
 {
@@ -34,8 +36,42 @@ WebhookTarget parse_webhook_url(std::string_view url)
     };
 }
 
-AlertWebhook::AlertWebhook(std::string account, std::optional<std::string> url)
-    : account_(std::move(account))
+std::optional<std::string> load_webhook_credential(
+    const std::optional<std::filesystem::path>& credentials,
+    std::initializer_list<std::string_view> names)
+{
+    if (!credentials)
+        return std::nullopt;
+    for (const auto name : names) {
+        const auto candidate = *credentials / name;
+        if (!std::filesystem::exists(candidate))
+            continue;
+        std::ifstream stream(candidate, std::ios::binary);
+        if (!stream)
+            throw Error(
+                ErrorCode::invalid_request,
+                "invalid systemd credential " + candidate.string());
+        std::string value{std::istreambuf_iterator<char>(stream), {}};
+        while (!value.empty() && (value.back() == '\n' || value.back() == '\r'))
+            value.pop_back();
+        try {
+            (void)parse_webhook_url(value);
+        } catch (const std::exception&) {
+            throw Error(
+                ErrorCode::invalid_request,
+                "invalid systemd credential " + candidate.string());
+        }
+        return value;
+    }
+    return std::nullopt;
+}
+
+AlertWebhook::AlertWebhook(
+    std::string service,
+    std::string instance,
+    std::optional<std::string> url)
+    : service_(std::move(service)),
+      instance_(std::move(instance))
 {
     if (!url)
         return;
@@ -76,11 +112,11 @@ void AlertWebhook::notify(
             std::chrono::system_clock::now().time_since_epoch())
                                  .count();
         Json payload = {
-            {"service", "asterion-trading"},
-            {"account", account_},
+            {"service", service_},
+            {"account", instance_},
             {"kind", kind},
             {"time_ms", time_ms},
-            {"text", "[Asterion " + account_ + "] " + std::string(kind) + ": " + summary},
+            {"text", "[Asterion " + instance_ + "] " + std::string(kind) + ": " + summary},
             {"details", std::move(details)}
         };
         auto body = payload.dump();
@@ -93,13 +129,13 @@ void AlertWebhook::notify(
             seen_.insert(std::move(key));
             if (queue_.size() >= 128) {
                 queue_.pop_front();
-                log::warn("alert webhook queue full for {}; dropping oldest alert", account_);
+                log::warn("alert webhook queue full for {}; dropping oldest alert", instance_);
             }
             queue_.push_back(std::move(body));
         }
         wake_.notify_one();
     } catch (const std::exception& error) {
-        log::warn("alert webhook notification skipped for {}: {}", account_, error.what());
+        log::warn("alert webhook notification skipped for {}: {}", instance_, error.what());
     }
 }
 
@@ -180,7 +216,7 @@ void AlertWebhook::run(std::stop_token stop)
                 retryable = !response || response->status == 429 || response->status >= 500;
                 log::warn(
                     "alert webhook delivery failed for {} (attempt {}/{}): {}",
-                    account_,
+                    instance_,
                     attempt + 1,
                     max_attempts,
                     response ? "HTTP " + std::to_string(response->status)
@@ -189,7 +225,7 @@ void AlertWebhook::run(std::stop_token stop)
                 retryable = true;
                 log::warn(
                     "alert webhook client error for {} (attempt {}/{}): {}",
-                    account_,
+                    instance_,
                     attempt + 1,
                     max_attempts,
                     error.what());
@@ -207,4 +243,4 @@ void AlertWebhook::run(std::stop_token stop)
     }
 }
 
-} // namespace asterion::trading
+} // namespace asterion

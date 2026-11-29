@@ -625,8 +625,9 @@ public:
         check_sdk_thread();
         ++auth_requests;
         const int code = std::filesystem::exists(flow / "not-initialized") ? 7
-            : std::filesystem::exists(flow / "front-inactive")
-            ? 8
+            : std::filesystem::exists(flow / "front-inactive")             ? 8
+            : std::filesystem::exists(flow / "settlement-busy")
+            ? 90
             : (std::string(request->AuthCode) == "bad-auth" ? 63 : 0);
         emit([code, id](CThostFtdcTraderSpi* s) {
             auto rsp = info(code);

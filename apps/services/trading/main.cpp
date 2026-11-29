@@ -6,7 +6,7 @@
 #include "live_session.hpp"
 #include "settings.hpp"
 #include "strategy_host.hpp"
-#include "systemd_watchdog.hpp"
+#include "account_watchdog.hpp"
 #include "account_journal.hpp"
 #include <CLI/CLI.hpp>
 #include <asterion/base/error.hpp>
@@ -123,7 +123,7 @@ int main(int argc, char** argv)
         };
 
         const auto alerts =
-            std::make_shared<asterion::trading::AlertWebhook>(account_name, settings.alert_webhook);
+            std::make_shared<asterion::AlertWebhook>(account_name, settings.alert_webhook);
         asterion::trading::StrategyHost strategies(
             installation,
             journal,
@@ -509,12 +509,15 @@ int main(int argc, char** argv)
                 return response.SerializeAsString();
             };
         };
-        asterion::trading::SystemdWatchdog watchdog;
+        asterion::SystemdWatchdog watchdog;
         using Host = asterion::service::RpcHost;
         Host::Options options;
         options.advance = [&](Host::Stage stage) {
             const auto health = account ? std::optional(account->health()) : std::nullopt;
-            watchdog.notify_if_healthy(initialization.observe(), health ? &*health : nullptr);
+            watchdog.notify_if_healthy(
+                asterion::trading::watchdog_healthy(
+                    initialization.observe(),
+                    health ? &*health : nullptr));
             if (stage == Host::Stage::running)
                 strategies.poll();
             if (stage == Host::Stage::stopping_resources) {

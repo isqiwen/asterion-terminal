@@ -10,6 +10,7 @@
 #include <asterion/system/process/artifact.hpp>
 #include <asterion/warehouse.pb.h>
 #include <gtest/gtest.h>
+#include <httplib.h>
 #include <atomic>
 #include <condition_variable>
 #include <fstream>
@@ -2582,4 +2583,115 @@ TEST_F(Acquisition, RemotePublicTaskPublishesAfterItsAdministratorDisconnects)
     EXPECT_EQ(sha256_bytes(bytes), part.sha256());
     std::cout << part.key() << ": " << part.rows() << " rows, version "
               << version.dataset().version() << ", sha256 " << part.sha256() << '\n';
+}
+
+TEST_F(Acquisition, UnattendedFailedTasksDeliverDeduplicatedWebhookAlertsAndClearOnSuccess)
+{
+    std::mutex mutex;
+    std::vector<Json> received;
+    httplib::Server server;
+    server.Post("/warehouse-hook", [&](const httplib::Request& req, httplib::Response& res) {
+        std::lock_guard lock(mutex);
+        received.push_back(Json::parse(req.body));
+        res.status = 200;
+    });
+    const int hook_port = server.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(hook_port, 0);
+    std::jthread listener([&] {
+        server.listen_after_bind();
+    });
+
+    struct StopServer
+    {
+        httplib::Server& s;
+
+        ~StopServer()
+        {
+            s.stop();
+        }
+    } stop_server{server};
+
+    testing_support::WarehouseHost host(root);
+    std::ifstream input(root / "config/warehouse.json");
+    auto config = Json::parse(input);
+    config["acquisition"]["exchanges"] = {"SHFE"};
+    replace_file_durably(root / "config/warehouse.json", config.dump());
+    replace_file_durably(
+        root / "credentials/asterion.warehouse.webhook",
+        "http://127.0.0.1:" + std::to_string(hook_port) + "/warehouse-hook\n");
+    host.start();
+
+    const auto call = [&](const std::string& client, ::warehouse::Request request) {
+        request.set_id(1);
+        auto connection = host.open(client);
+        connection.send(request.SerializeAsString(), 5s);
+        ::warehouse::Response response;
+        if (!response.ParseFromString(connection.receive(5s)))
+            throw std::runtime_error("invalid Warehouse reply");
+        return response;
+    };
+    const auto submit_and_wait =
+        [&](const std::string& id, const std::string& exchange, const std::string& day) {
+            ::warehouse::Request query;
+            auto* start = query.mutable_start_acquisition();
+            start->set_id(id);
+            start->set_table(::warehouse::TABLE_DAILY);
+            start->set_first_day(day);
+            start->set_last_day(day);
+            start->add_exchanges(exchange);
+            const auto accepted = call("manager", query);
+            EXPECT_TRUE(accepted.has_start_acquisition()) << accepted.DebugString();
+            query.mutable_get_acquisition_task()->set_id(id);
+            for (int i = 0; i < 200; ++i) {
+                const auto reply = call("reader", query);
+                const auto state = reply.get_acquisition_task().state();
+                if (state != ac::wire::TASK_STATE_QUEUED && state != ac::wire::TASK_STATE_RUNNING)
+                    return reply.get_acquisition_task();
+                std::this_thread::sleep_for(10ms);
+            }
+            return ac::wire::AcquisitionTask{};
+        };
+    const auto wait_alerts = [&](std::size_t count) {
+        for (int i = 0; i < 200; ++i) {
+            {
+                std::lock_guard lock(mutex);
+                if (received.size() >= count)
+                    return true;
+            }
+            std::this_thread::sleep_for(10ms);
+        }
+        return false;
+    };
+
+    // 1. Unsupported exchange fails task -> sends acquisition_failed once; second failure deduplicates.
+    EXPECT_EQ(
+        submit_and_wait("fail-1", "CFFEX", "9999-01-01").state(),
+        ac::wire::TASK_STATE_FAILED);
+    ASSERT_TRUE(wait_alerts(1));
+    EXPECT_EQ(
+        submit_and_wait("fail-2", "CFFEX", "9999-01-01").state(),
+        ac::wire::TASK_STATE_FAILED);
+    std::this_thread::sleep_for(60ms);
+    {
+        std::lock_guard lock(mutex);
+        ASSERT_EQ(received.size(), 1U);
+        EXPECT_EQ(received[0].at("service"), "asterion-warehouse");
+        EXPECT_EQ(received[0].at("account"), "warehouse");
+        EXPECT_EQ(received[0].at("kind"), "acquisition_failed");
+        EXPECT_EQ(received[0].at("details").at("table"), "daily");
+    }
+
+    // 2. Succeeding daily task clears deduplication key, so a later failure alerts again.
+    EXPECT_EQ(
+        submit_and_wait("ok-1", "SHFE", "9999-01-01").state(),
+        ac::wire::TASK_STATE_SUCCEEDED);
+    EXPECT_EQ(
+        submit_and_wait("fail-3", "CFFEX", "9999-01-01").state(),
+        ac::wire::TASK_STATE_FAILED);
+    ASSERT_TRUE(wait_alerts(2));
+    {
+        std::lock_guard lock(mutex);
+        ASSERT_EQ(received.size(), 2U);
+        EXPECT_EQ(received[1].at("details").at("task_id"), "fail-3");
+    }
 }

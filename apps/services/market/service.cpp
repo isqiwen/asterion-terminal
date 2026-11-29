@@ -1,9 +1,11 @@
 #include "service.hpp"
 #include "live.hpp"
+#include "systemd_watchdog.hpp"
 #include <asterion/base/bounded_queue.hpp>
 #include <asterion/protocol/common.hpp>
 #include <asterion/protocol/rpc_diagnostics.hpp>
 #include <asterion/system/log.hpp>
+#include <asterion/system/progress.hpp>
 #include <thread>
 
 namespace asterion::market {
@@ -138,7 +140,12 @@ struct MarketService::Running
     using Call = std::packaged_task<Message(const Live&)>;
 
     explicit Running(Settings settings)
-        : settings(std::move(settings))
+        : settings(std::move(settings)),
+          alerts(
+              std::make_shared<AlertWebhook>(
+                  "asterion-market",
+                  "market",
+                  this->settings.alert_webhook))
     {
         thread = std::jthread([this](std::stop_token stop) {
             try {
@@ -153,13 +160,14 @@ struct MarketService::Running
 
     void run(std::stop_token stop)
     {
-        Live live(settings);
+        Live live(settings, alerts);
         while (!stop.stop_requested()) {
+            progress.begin();
             const auto now = Clock::now();
             live.maintain(now);
             const auto update = live.poll();
             for (const auto& event : update.events)
-                live.apply(event);
+                live.apply(event, now);
             // A feed that lost callbacks never recovers in place: exit, and
             // systemd starts a complete stream again.
             if (update.failed)
@@ -171,6 +179,7 @@ struct MarketService::Running
             }
             if (publish(live, now) || answered)
                 service::wake_io_owner();
+            progress.finish();
             if (!update.more)
                 std::this_thread::sleep_for(10ms);
         }
@@ -242,6 +251,8 @@ struct MarketService::Running
     }
 
     const Settings settings;
+    std::shared_ptr<AlertWebhook> alerts;
+    Progress progress;
     BoundedQueue<Call> calls{64};
     std::mutex streams_mutex;
     std::vector<std::weak_ptr<QuoteStream>> streams;
@@ -287,6 +298,7 @@ void MarketService::drain()
 
 void MarketService::stop()
 {
+    running_->alerts->close();
     running_->calls.close();
     running_->thread.request_stop();
 }
@@ -294,6 +306,12 @@ void MarketService::stop()
 std::shared_future<void> MarketService::stopped() const
 {
     return running_->stopped;
+}
+
+bool MarketService::healthy() const noexcept
+{
+    const auto observed = running_->progress.observe();
+    return !observed.observed || observed.age_ms <= watchdog_stall_limit_ms;
 }
 
 } // namespace asterion::market

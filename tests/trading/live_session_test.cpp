@@ -1,4 +1,7 @@
 #include "trading/live_session_fixture.hpp"
+#include "alert_webhook.hpp"
+#include "strategy_host.hpp"
+#include <httplib.h>
 
 using namespace asterion;
 using namespace asterion::test::live;
@@ -2386,4 +2389,195 @@ TEST_F(Live, ProductLevelPolicyQueriesActiveContractCostsFromCatalogAndStrategyB
     for (const auto& c : with_strategy.at("costs"))
         queried_symbols.insert(c.at("symbol").get<std::string>());
     EXPECT_EQ(queried_symbols, (std::set<std::string>{"rb2610", "TA701"}));
+}
+
+TEST_F(Live, StrategyHostRetriesSettlementCode90AndAlertsOnSustainedMarketDisconnect)
+{
+    const fs::path source_dir(ASTERION_SOURCE_DIR);
+    const fs::path build_dir(ASTERION_BUILD_DIR);
+    const auto py_home = source_dir / "build/electron-resources/python";
+    if (!fs::is_regular_file(py_home / "bin/python3"))
+        GTEST_SKIP() << "prepared Python runtime not present";
+
+    Directory install_dir;
+    fs::create_directories(install_dir.path / "lib/strategy/asterion");
+    fs::create_directories(install_dir.path / "runtime");
+    fs::create_symlink(ASTERION_TEST_CTP, install_dir.path / "lib/ctp-md.so");
+    fs::create_symlink(py_home, install_dir.path / "runtime/python");
+    fs::copy_file(
+        source_dir / "apps/services/trading/python/strategy_runner.py",
+        install_dir.path / "lib/strategy/strategy_runner.py");
+    fs::copy(
+        source_dir / "apps/services/common/python/asterion_strategy",
+        install_dir.path / "lib/strategy/asterion_strategy",
+        fs::copy_options::recursive);
+    for (const auto* pb : {"strategy_pb2.py", "common_pb2.py"})
+        fs::copy_file(
+            build_dir / "generated-python/asterion" / pb,
+            install_dir.path / "lib/strategy/asterion" / pb);
+
+    std::mutex mutex;
+    std::vector<Json> alerts_received;
+    httplib::Server server;
+    server.Post("/strategy-hook", [&](const httplib::Request& req, httplib::Response& res) {
+        std::lock_guard lock(mutex);
+        alerts_received.push_back(Json::parse(req.body));
+        res.status = 200;
+    });
+    const int port = server.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(port, 0);
+    std::jthread listener([&] {
+        server.listen_after_bind();
+    });
+
+    struct StopServer
+    {
+        httplib::Server& s;
+
+        ~StopServer()
+        {
+            s.stop();
+        }
+    } stop_server{server};
+
+    auto webhook = std::make_shared<AlertWebhook>(
+        "asterion-trading",
+        "fixture-account",
+        "http://127.0.0.1:" + std::to_string(port) + "/strategy-hook");
+
+    LiveSession
+        session(directory.path, ASTERION_TEST_CTP_TRADER, owners.path, manifest(2), webhook);
+    ASSERT_EQ(ready(session).at("phase"), "ready");
+
+    const auto flow_dir = directory.path / "strategies/ctp-flow";
+    fs::create_directories(flow_dir);
+    std::ofstream(flow_dir / "settlement-busy").put('1');
+    std::ofstream(flow_dir / "allow-disconnect").put('1');
+
+    asterion::trading::StrategyHost host(
+        install_dir.path,
+        directory.path,
+        {"tcp://127.0.0.1:41213", "9999", "steady", "secret"},
+        webhook,
+        2048,
+        clock,
+        30s);
+
+    struct StopHost
+    {
+        asterion::trading::StrategyHost& h;
+
+        ~StopHost()
+        {
+            h.stop();
+            const auto until = std::chrono::steady_clock::now() + 5s;
+            while (!h.stopped() && std::chrono::steady_clock::now() < until)
+                std::this_thread::sleep_for(5ms);
+        }
+    } stop_host{host};
+
+    ::trading::Request publish;
+    auto* pkg = publish.mutable_publish_strategy();
+    pkg->mutable_manifest()->set_name("noop");
+    pkg->mutable_manifest()->set_version("1");
+    pkg->mutable_manifest()->set_entry("rule:Noop");
+    pkg->mutable_manifest()->set_runtime("python3.12-numpy2.3.5-scipy1.17.1");
+    pkg->mutable_manifest()->add_files("rule.py");
+    auto* file = pkg->add_files();
+    file->set_path("rule.py");
+    file->set_content(
+        "from asterion_strategy import Strategy\n" "class Noop(Strategy):\n" "    def ready(self, ctx): return True\n" "    def on_bar(self, ctx, bar): pass\n");
+    (void)host.request(publish, session.raw()).get();
+
+    ::trading::Request start_req;
+    auto* cfg = start_req.mutable_start_strategy();
+    cfg->set_id("run-90");
+    cfg->set_package_name("noop");
+    cfg->set_package_version("1");
+    cfg->set_period(::common::PERIOD_MINUTES_1);
+    auto* inst = cfg->add_instruments();
+    inst->set_exchange("SHFE");
+    inst->set_symbol("rb2610");
+    const auto started = host.request(start_req, session.raw()).get();
+    ASSERT_EQ(started.instance().state(), ::trading::INSTANCE_STATE_WARMING);
+
+    const auto pump = [&](std::chrono::milliseconds step = 0ms) {
+        if (step.count() > 0)
+            clock->advance(step);
+        host.poll();
+        ::trading::Request get;
+        get.mutable_get_strategies();
+        return host.request(get, session.raw()).get().instance();
+    };
+    const auto wait_host = [&](auto pred) {
+        const auto until = std::chrono::steady_clock::now() + 10s;
+        while (std::chrono::steady_clock::now() < until) {
+            if (pred(pump()))
+                return true;
+            std::this_thread::sleep_for(10ms);
+        }
+        return false;
+    };
+    const auto wait_alerts = [&](std::size_t count) {
+        const auto until = std::chrono::steady_clock::now() + 5s;
+        while (std::chrono::steady_clock::now() < until) {
+            {
+                std::lock_guard lock(mutex);
+                if (alerts_received.size() >= count)
+                    return true;
+            }
+            std::this_thread::sleep_for(10ms);
+        }
+        return false;
+    };
+
+    // 1. CTP 90 during initial start retries after 5s instead of failing the instance.
+    std::this_thread::sleep_for(150ms);
+    EXPECT_EQ(pump().state(), ::trading::INSTANCE_STATE_WARMING);
+    fs::remove(flow_dir / "settlement-busy");
+    pump(6s);
+    std::this_thread::sleep_for(150ms);
+    EXPECT_EQ(pump().state(), ::trading::INSTANCE_STATE_WARMING);
+
+    // 2. Brief (< 30s) market disconnect records event without paging webhook; >= 30s alerts once.
+    std::ofstream(flow_dir / "disconnect").put('1');
+    ASSERT_TRUE(wait_host([](const ::trading::InstanceStatus& st) {
+        return st.events_size() >= 1
+            && st.events(st.events_size() - 1).kind()
+            == ::trading::INSTANCE_EVENT_KIND_MARKET_DISCONNECTED;
+    }));
+    pump(10s);
+    std::this_thread::sleep_for(50ms);
+    {
+        std::lock_guard lock(mutex);
+        EXPECT_TRUE(alerts_received.empty());
+    }
+    pump(25s);
+    pump();
+    ASSERT_TRUE(wait_alerts(1));
+    std::this_thread::sleep_for(50ms);
+    {
+        std::lock_guard lock(mutex);
+        ASSERT_EQ(alerts_received.size(), 1U);
+        EXPECT_EQ(alerts_received[0].at("service"), "asterion-trading");
+        EXPECT_EQ(alerts_received[0].at("account"), "fixture-account");
+        EXPECT_EQ(alerts_received[0].at("kind"), "strategy_market_disconnected");
+        EXPECT_EQ(alerts_received[0].at("details").at("instance_id"), "run-90");
+    }
+
+    // 3. Reconnect clears deduplication key so a second sustained disconnect alerts again.
+    fs::remove(flow_dir / "disconnect");
+    ASSERT_TRUE(wait_host([](const ::trading::InstanceStatus& st) {
+        return st.events_size() >= 2
+            && st.events(st.events_size() - 1).kind()
+            == ::trading::INSTANCE_EVENT_KIND_MARKET_RECONNECTED;
+    }));
+    std::ofstream(flow_dir / "disconnect").put('1');
+    ASSERT_TRUE(wait_host([](const ::trading::InstanceStatus& st) {
+        return st.events_size() >= 3
+            && st.events(st.events_size() - 1).kind()
+            == ::trading::INSTANCE_EVENT_KIND_MARKET_DISCONNECTED;
+    }));
+    pump(31s);
+    ASSERT_TRUE(wait_alerts(2));
 }

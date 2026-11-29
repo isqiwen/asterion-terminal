@@ -14,7 +14,7 @@ add_library(asterion_warehouse_acquisition STATIC
 target_link_libraries(asterion_warehouse_acquisition PUBLIC asterion_warehouse_store PRIVATE httplib::httplib Iconv::Iconv ZLIB::ZLIB tinyxml2::tinyxml2 lexbor::lexbor_static)
 asterion_target_defaults(asterion_warehouse_acquisition)
 add_library(asterion_warehouse_settings STATIC settings.cpp)
-target_link_libraries(asterion_warehouse_settings PUBLIC asterion_warehouse_rules asterion_system)
+target_link_libraries(asterion_warehouse_settings PUBLIC asterion_warehouse_rules asterion_system asterion_observability)
 asterion_target_defaults(asterion_warehouse_settings)
 add_executable(asterion_warehouse main.cpp service.cpp)
 target_link_libraries(asterion_warehouse PRIVATE asterion_warehouse_settings asterion_warehouse_acquisition CLI11::CLI11)

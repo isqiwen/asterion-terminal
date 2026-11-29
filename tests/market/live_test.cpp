@@ -2,7 +2,9 @@
 #include "support/timing.hpp"
 #include <asterion/system/process/child.hpp>
 #include <gtest/gtest.h>
+#include <httplib.h>
 #include <fstream>
+#include <mutex>
 #include <thread>
 
 using namespace asterion;
@@ -35,7 +37,7 @@ protected:
     {
         live->maintain(now);
         for (const auto& event : live->poll().events)
-            live->apply(event);
+            live->apply(event, now);
         wire::Status status;
         live->status(status);
         return status;
@@ -168,4 +170,108 @@ TEST_F(MarketRecovery, AnInactiveCatalogFrontIsRetriedWithoutDisconnectingTheFee
     }));
     EXPECT_EQ(advance().subscribed(), 1U);
     EXPECT_TRUE(advance().catalog().error().empty());
+}
+
+TEST_F(MarketRecovery, SettlementSyncCode90ReconnectsAndSustainedOutageAlertsOnce)
+{
+    std::mutex mutex;
+    std::vector<Json> alerts_received;
+    httplib::Server server;
+    server.Post("/hook", [&](const httplib::Request& req, httplib::Response& res) {
+        std::lock_guard lock(mutex);
+        alerts_received.push_back(Json::parse(req.body));
+        res.status = 200;
+    });
+    const int port = server.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(port, 0);
+    std::jthread listener([&] {
+        server.listen_after_bind();
+    });
+
+    struct StopServer
+    {
+        httplib::Server& s;
+
+        ~StopServer()
+        {
+            s.stop();
+        }
+    } stop_server{server};
+
+    const auto url = "http://127.0.0.1:" + std::to_string(port) + "/hook";
+    auto webhook = std::make_shared<AlertWebhook>("asterion-market", "market", url);
+
+    const auto md_busy = settings.directory / "ctp-flow/settlement-busy";
+    const auto td_busy = settings.directory / "ctp-catalog-flow/settlement-busy";
+    std::ofstream(md_busy).put('1');
+    std::ofstream(td_busy).put('1');
+    live = std::make_unique<Live>(settings, webhook);
+    const auto started = Live::Clock::now();
+
+    ASSERT_TRUE(wait([](const auto& status) {
+        return status.feed().ctp_error() == 90;
+    }));
+    EXPECT_EQ(advance().feed().state(), wire::FEED_STATE_RECONNECTING);
+    {
+        std::lock_guard lock(mutex);
+        EXPECT_TRUE(alerts_received.empty());
+    }
+
+    // Sustained 5-minute outage emits one deduplicated market_disconnected alert.
+    advance(started + 6min);
+    advance(started + 7min);
+    const auto wait_alerts = [&](std::size_t count) {
+        const auto until = Live::Clock::now() + testing_support::bound(5s);
+        while (Live::Clock::now() < until) {
+            {
+                std::lock_guard lock(mutex);
+                if (alerts_received.size() >= count)
+                    return true;
+            }
+            std::this_thread::sleep_for(5ms);
+        }
+        return false;
+    };
+    ASSERT_TRUE(wait_alerts(1));
+    std::this_thread::sleep_for(50ms);
+    {
+        std::lock_guard lock(mutex);
+        ASSERT_EQ(alerts_received.size(), 1U);
+        EXPECT_EQ(alerts_received[0].at("service"), "asterion-market");
+        EXPECT_EQ(alerts_received[0].at("account"), "market");
+        EXPECT_EQ(alerts_received[0].at("kind"), "market_disconnected");
+        EXPECT_EQ(alerts_received[0].at("details").at("ctp_error"), 90);
+    }
+
+    // Clearing settlement-busy recovers both feed and catalog (CTP 90 was retried, not fatal).
+    std::filesystem::remove(md_busy);
+    std::filesystem::remove(td_busy);
+    advance(started + 8min);
+    const auto until = Live::Clock::now() + testing_support::bound(10s);
+    bool recovered = false;
+    while (Live::Clock::now() < until) {
+        const auto st = advance(started + 8min + 12s);
+        if (st.feed().state() == wire::FEED_STATE_CONNECTED
+            && st.catalog().state() == wire::CATALOG_STATE_READY) {
+            recovered = true;
+            break;
+        }
+        std::this_thread::sleep_for(2ms);
+    }
+    ASSERT_TRUE(recovered);
+
+    // A subsequent non-transient login rejection alerts immediately since recovery cleared seen_.
+    live.reset();
+    settings.market.password = "reject-test-only";
+    live = std::make_unique<Live>(settings, webhook);
+    ASSERT_TRUE(wait([](const auto& status) {
+        return status.feed().state() == wire::FEED_STATE_FAILED;
+    }));
+    ASSERT_TRUE(wait_alerts(2));
+    {
+        std::lock_guard lock(mutex);
+        ASSERT_EQ(alerts_received.size(), 2U);
+        EXPECT_EQ(alerts_received[1].at("kind"), "market_login_failed");
+        EXPECT_EQ(alerts_received[1].at("details").at("ctp_error"), 3);
+    }
 }

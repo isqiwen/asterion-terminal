@@ -22,6 +22,7 @@ public:
     void drain();
     void stop();
     std::shared_future<void> stopped() const;
+    bool healthy() const noexcept;
 
 private:
     struct Running;

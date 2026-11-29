@@ -3,6 +3,8 @@
 #include <atomic>
 #include <condition_variable>
 #include <deque>
+#include <filesystem>
+#include <initializer_list>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -10,7 +12,7 @@
 #include <string_view>
 #include <thread>
 
-namespace asterion::trading {
+namespace asterion {
 
 struct WebhookTarget
 {
@@ -20,12 +22,21 @@ struct WebhookTarget
 
 WebhookTarget parse_webhook_url(std::string_view url);
 
-// Asynchronous, deduplicated HTTP POST alert sender owned by the trading host.
+std::optional<std::string> load_webhook_credential(
+    const std::optional<std::filesystem::path>& credentials,
+    std::initializer_list<std::string_view> names);
+
+// Asynchronous, deduplicated HTTP POST alert sender shared across services.
 // Callers enqueue on a bounded in-memory queue and never wait on network I/O.
 class AlertWebhook final
 {
 public:
-    AlertWebhook(std::string account, std::optional<std::string> url);
+    AlertWebhook(std::string service, std::string instance, std::optional<std::string> url);
+
+    AlertWebhook(std::string account, std::optional<std::string> url)
+        : AlertWebhook("asterion-trading", std::move(account), std::move(url))
+    {}
+
     ~AlertWebhook();
     AlertWebhook(const AlertWebhook&) = delete;
     AlertWebhook& operator=(const AlertWebhook&) = delete;
@@ -41,7 +52,8 @@ public:
 private:
     void run(std::stop_token stop);
 
-    std::string account_;
+    std::string service_;
+    std::string instance_;
     std::string origin_;
     std::string path_;
     bool enabled_ = false;
@@ -55,4 +67,4 @@ private:
     std::jthread worker_;
 };
 
-} // namespace asterion::trading
+} // namespace asterion

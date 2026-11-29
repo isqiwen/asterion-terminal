@@ -149,7 +149,7 @@ settings_menu() {
     local IN_SETTINGS_MENU=1
     local front='^tcp://[A-Za-z0-9.-]+:[0-9]{1,5}$' choice
     local bind port data previous clients market_front trade_front broker user app_id password auth_code
-    local encrypted_password encrypted_auth_code
+    local encrypted_password encrypted_auth_code encrypted_webhook raw_hook webhook_file=$CREDENTIALS/asterion.market.webhook
     while true; do
         bind=$(current bind) port=$(current port) data=$(current data) clients=$(current clients)
         market_front=$(current counter.market_front) trade_front=$(current counter.trade_front)
@@ -163,7 +163,8 @@ settings_menu() {
         echo " 3) CTP 行情与交易前置    $market_front / $trade_front"
         echo " 4) CTP 账号与 AppID      $broker / $user / ${app_id:-无}"
         echo " 5) ${C_YELLOW}更新 CTP 密码与授权码${C_RESET} $([[ -f $CREDENTIALS/asterion.ctp.password ]] && echo 已加密保存 || echo 未设置)"
-        echo " 6) ${C_CYAN}逐项向导修改全部${C_RESET}"
+        echo " 6) ${C_YELLOW}脱机告警 Webhook URL${C_RESET}  $([[ -f $webhook_file ]] && echo 已配置 || echo 未配置)"
+        echo " 7) ${C_CYAN}逐项向导修改全部${C_RESET}"
         echo " 0) 返回上级菜单"
         hr_single
         read -r -p "请输入对应数字 [0]> " choice || break
@@ -222,7 +223,29 @@ settings_menu() {
                     echo "已加密保存 CTP 密码与授权码"
                     if confirm "是否立即单次验证 CTP 凭据连通性？" y; then check_service_login || true; fi
                 fi ;;
-            6) configure ;;
+            6)
+                raw_hook=$(ask_webhook_value "$([[ -f $webhook_file ]] && echo 1 || echo 0)")
+                if [[ $raw_hook == - ]]; then
+                    CHANGES+=("脱机告警 Webhook URL: 已清除")
+                    if review; then
+                        rm -f "$webhook_file"
+                        CHANGED=1
+                        echo "已清除脱机告警 Webhook URL"
+                    fi
+                else
+                    CHANGES+=("脱机告警 Webhook URL: $([[ -f $webhook_file ]] && echo 已更新 || echo 已设置)")
+                    if review; then
+                        install -d -m 0700 "$CREDENTIALS"
+                        encrypted_webhook=''
+                        seal encrypted_webhook "$webhook_file" asterion.market.webhook "$raw_hook"
+                        raw_hook=''
+                        mv -f "$encrypted_webhook" "$webhook_file"
+                        CHANGED=1
+                        echo "已加密保存脱机告警 Webhook URL"
+                    fi
+                fi
+                raw_hook='' ;;
+            7) configure ;;
             0) break ;;
             *) echo "  无效选项，请重新输入" >&2 ;;
         esac
@@ -243,8 +266,11 @@ UMask=0077
 ExecStart=$ROOT/bin/asterion_market
 ReadWritePaths=$ROOT/logs $(current data)
 ImportCredential=asterion.ctp.*
+ImportCredential=asterion.market.*
 Restart=always
 RestartSec=5
+WatchdogSec=60
+NotifyAccess=main
 TimeoutStopSec=60
 NoNewPrivileges=yes
 ProtectSystem=strict

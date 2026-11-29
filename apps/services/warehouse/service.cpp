@@ -1,4 +1,5 @@
 #include "service.hpp"
+#include "alert_webhook.hpp"
 #include "acquisition/exchanges.hpp"
 #include "acquisition/guotai.hpp"
 #include "acquisition/manager.hpp"
@@ -13,6 +14,7 @@
 #include <asterion/protocol/common.hpp>
 #include <asterion/protocol/rpc_diagnostics.hpp>
 #include <asterion/protocol/trading.hpp>
+#include <asterion/protocol/warehouse.hpp>
 #include <asterion/system/log.hpp>
 #include <condition_variable>
 #include <thread>
@@ -356,12 +358,32 @@ void answer_reader(
     }
 }
 
+void check_disk_space(
+    const std::filesystem::path& directory,
+    std::uintmax_t threshold_bytes,
+    AlertWebhook& alerts)
+{
+    std::error_code ec;
+    const auto space = std::filesystem::space(directory, ec);
+    if (ec)
+        return;
+    if (space.available < threshold_bytes)
+        alerts.notify(
+            "disk_space_low",
+            "disk_space_low",
+            "Warehouse free disk space is low",
+            {{"available_bytes", space.available}, {"threshold_bytes", threshold_bytes}});
+    else
+        alerts.clear("disk_space_low");
+}
+
 } // namespace
 
 struct WarehouseService::Running
 {
     explicit Running(Settings settings)
         : settings(std::move(settings)),
+          alerts("asterion-warehouse", "warehouse", this->settings.alert_webhook),
           reader(this->settings.directory),
           composer(seed_verified(this->settings)),
           acquisitions(
@@ -370,8 +392,22 @@ struct WarehouseService::Running
               [this](const auto& committed) {
                   composer.request(committed);
               },
-              this->settings.rules.price_ticks)
+              this->settings.rules.price_ticks,
+              [this](const wire::AcquisitionTask& task) {
+                  const auto table = protocol::table_name(task.request().table());
+                  const auto key = "acquisition_failed:" + table;
+                  if (task.state() == wire::TASK_STATE_FAILED)
+                      alerts.notify(
+                          "acquisition_failed",
+                          key,
+                          table + " acquisition failed: " + task.error().message(),
+                          {{"task_id", task.request().id()}, {"table", table}});
+                  else if (task.state() == wire::TASK_STATE_SUCCEEDED)
+                      alerts.clear(key);
+                  check_disk_space(this->settings.directory, this->settings.low_disk_bytes, alerts);
+              })
     {
+        check_disk_space(this->settings.directory, this->settings.low_disk_bytes, alerts);
         if (this->settings.update_at)
             daily = std::jthread([this](std::stop_token stop) {
                 std::mutex mutex;
@@ -381,26 +417,49 @@ struct WarehouseService::Running
                     refresh_contracts(this->settings.directory, acquisitions, true);
                 } catch (const std::exception& error) {
                     log::error("contract table not requested: {}", error.what());
+                    alerts.notify(
+                        "daily_update_failed",
+                        "daily_update:contracts",
+                        std::string("contract table refresh failed: ") + error.what());
                 }
                 while (!wake.wait_until(lock, stop, next(*this->settings.update_at), [] {
                     return false;
                 }) && !stop.stop_requested()) {
+                    check_disk_space(
+                        this->settings.directory,
+                        this->settings.low_disk_bytes,
+                        alerts);
                     // Ahead of the update, whose report backfill can occupy the queue for hours.
                     try {
                         refresh_contracts(this->settings.directory, acquisitions, false);
+                        alerts.clear("daily_update:contracts");
                     } catch (const std::exception& error) {
                         log::error("contract table not requested: {}", error.what());
+                        alerts.notify(
+                            "daily_update_failed",
+                            "daily_update:contracts",
+                            std::string("contract table refresh failed: ") + error.what());
                     }
                     try {
                         check_price_ticks(this->settings.directory, acquisitions);
+                        alerts.clear("daily_update:price_ticks");
                     } catch (const std::exception& error) {
                         log::error("price tick check not requested: {}", error.what());
+                        alerts.notify(
+                            "daily_update_failed",
+                            "daily_update:price_ticks",
+                            std::string("price tick check failed: ") + error.what());
                     }
                     try {
                         const auto tasks = update(this->settings.directory, acquisitions);
                         log::info("daily update submitted {} tasks", tasks.tasks_size());
+                        alerts.clear("daily_update:update");
                     } catch (const std::exception& error) {
                         log::error("daily update failed: {}", error.what());
+                        alerts.notify(
+                            "daily_update_failed",
+                            "daily_update:update",
+                            std::string("daily update failed: ") + error.what());
                     }
                 }
             });
@@ -424,6 +483,7 @@ struct WarehouseService::Running
     const std::int64_t started_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch())
                                         .count();
+    AlertWebhook alerts;
     const warehouse::Reader reader;
     warehouse::Composer composer;
     acquisition::Manager acquisitions;
@@ -475,6 +535,7 @@ void WarehouseService::stop()
     running_->closing = std::jthread([running = running_.get()] {
         running->acquisitions.stop();
         running->composer.stop();
+        running->alerts.close();
         running->completion.set_value();
     });
 }

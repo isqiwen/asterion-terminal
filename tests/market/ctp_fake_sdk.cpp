@@ -67,7 +67,7 @@ public:
                     gate("hold-publication");
                 }
                 // A `disconnect` file in the flow directory takes the front down until it is removed.
-                if (strategy_stream && publication_tick
+                if ((strategy_stream || std::filesystem::exists(flow / "allow-disconnect"))
                     && std::filesystem::exists(flow / "disconnect") != offline) {
                     offline = !offline;
                     if (offline)
@@ -326,6 +326,8 @@ public:
             info.ErrorID = 3;
         else if (std::filesystem::exists(flow / "front-inactive"))
             info.ErrorID = 8;
+        else if (std::filesystem::exists(flow / "settlement-busy"))
+            info.ErrorID = 90;
         CThostFtdcRspUserLoginField session{};
         std::strcpy(session.TradingDay, beijing_date(1).c_str());
         if (spi) {

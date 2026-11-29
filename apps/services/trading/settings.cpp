@@ -160,24 +160,12 @@ Settings load_settings(const fs::path& root, const std::string& account)
         document.at("broker").at("user_id").get<std::string>(),
         result.login.password
     };
-    for (const auto& candidate :
-        {fs::path(credentials) / ("asterion.trading." + account + ".webhook"),
-            fs::path(credentials) / "webhook"}) {
-        if (!fs::exists(candidate))
-            continue;
-        std::ifstream stream(candidate, std::ios::binary);
-        if (!stream)
-            throw invalid("invalid systemd credential " + candidate.string());
-        std::string value{std::istreambuf_iterator<char>(stream), {}};
-        while (!value.empty() && (value.back() == '\n' || value.back() == '\r'))
-            value.pop_back();
-        try {
-            (void)parse_webhook_url(value);
-        } catch (const std::exception&) {
-            throw invalid("invalid systemd credential " + candidate.string());
-        }
-        result.alert_webhook = std::move(value);
-        break;
+    const auto webhook_name = "asterion.trading." + account + ".webhook";
+    try {
+        result.alert_webhook =
+            load_webhook_credential(fs::path(credentials), {webhook_name, "webhook"});
+    } catch (const std::exception& error) {
+        throw invalid(error.what());
     }
     return result;
 }

@@ -1,6 +1,7 @@
 #include <asterion/version.hpp>
 #include "gc.hpp"
 #include "service.hpp"
+#include "systemd_watchdog.hpp"
 #include <asterion/system/environment.hpp>
 #include <CLI/CLI.hpp>
 #include <asterion/system/log.hpp>
@@ -100,12 +101,14 @@ int main(int argc, char** argv)
         service::install_stop_signals();
         using Host = service::RpcHost;
         Progress io_progress;
+        SystemdWatchdog watchdog;
         std::unique_ptr<warehouse::WarehouseService> service;
         Host::Options options;
         options.connections = 64;
         options.send = 2s;
         options.drain = 20s;
         options.advance = [&](Host::Stage stage) {
+            watchdog.notify();
             if (stage == Host::Stage::stopping_resources)
                 service->stop();
             const auto stopped = service->stopped();
