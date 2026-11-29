@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -242,7 +243,7 @@ export function LabActivityProvider({
   useIntervalPoll(() => void read(), hasLabActive ? 1500 : null, [read, hasLabActive]);
 
   const totalActive = state.active.length;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (totalActive === 0) return;
     const guard = (event: BeforeUnloadEvent) => {
       event.preventDefault();
