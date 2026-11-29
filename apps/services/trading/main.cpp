@@ -357,7 +357,8 @@ int main(int argc, char** argv)
                                 page.trading_day(),
                                 page.offset(),
                                 limit,
-                                page.oldest_first()));
+                                page.oldest_first(),
+                                page.settled_only()));
                         break;
                     }
                     case wire::Request::kGetOrders: {

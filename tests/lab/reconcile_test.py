@@ -47,6 +47,7 @@ from asterion_lab import (  # noqa: E402
 )
 from asterion_strategy import Strategy  # noqa: E402
 from service_fixture import Service  # noqa: E402
+from reconcile_fixture import closing_funds  # noqa: E402
 from warehouse_fixture import DAYS, warehouse  # noqa: E402
 from warehouse_writer import Warehouse  # noqa: E402
 
@@ -242,6 +243,8 @@ class ReconcileTest(unittest.TestCase):
             )
             if b["roll_ratio"] is not None:
                 wire_bar.roll_ratio.CopyFrom(_wdec(b["roll_ratio"]))
+            if b.get("far_close") is not None:
+                wire_bar.far_close.CopyFrom(_wdec(b["far_close"]))
             if b["roll_yield"] is not None:
                 wire_bar.roll_yield.CopyFrom(_wdec(b["roll_yield"]))
             if b.get("near_return") is not None:
@@ -312,6 +315,7 @@ class ReconcileTest(unittest.TestCase):
         _write_trading_artifacts(
             self.account_dir, instance, steps, recorded_bars,
             orders[1:], fills[1:], archived_orders=orders[:1], archived_fills=fills[:1],
+            day_closes=closing_funds(replayed, cfg.deposit),
         )
         # Mode 1: against saved Lab run_id
         report_run = reconcile.reconcile(
@@ -331,6 +335,84 @@ class ReconcileTest(unittest.TestCase):
         )
         self.assertTrue(report_pkg["ok"], report_pkg)
         self.assertIn("通过", reconcile.format_report(report_pkg))
+
+    def test_missing_and_pending_settlement_days_stay_visible_without_a_matching_day(self):
+        import polars as pl
+
+        days = [d.isoformat() for d in DAYS[:5]]
+        previous, broker_only, both_missing, replay_only, pending = days
+        broker = dict(balance=Decimal(100), pre_balance=Decimal(100), commission=Decimal(0),
+                      deposit=Decimal(0), withdraw=Decimal(0), margin=Decimal(0))
+        replay = pl.DataFrame([dict(trading_day=d, balance=100, fees=0, margin=0)
+                               for d in (previous, replay_only, pending)])
+        summary, diffs = reconcile_diff.compare_accounts(
+            {d: broker for d in (previous, broker_only, pending)}, replay,
+            initial_deposit=Decimal(100), fill_begin_day=broker_only, end_day=pending,
+            expected_days={both_missing}, closed_through=replay_only, warmup_only=False,
+        )
+        self.assertFalse(summary["ok"])
+        self.assertEqual(summary["days"], 3)
+        self.assertEqual(summary["matched_days"], [])
+        self.assertEqual(summary["missing_in_live"], [both_missing, replay_only])
+        self.assertEqual(summary["missing_in_backtest"], [broker_only, both_missing])
+        self.assertEqual(summary["pending_days"], [pending])
+        self.assertIsNone(summary["balance_diff"])
+        self.assertEqual(diffs, [])
+
+    def test_calendar_day_with_no_step_or_settlement_is_still_due(self):
+        import polars as pl
+        from asterion.trading_pb2 import DayClose
+        from unittest.mock import patch
+
+        cfg, replayed = self._run_reference_backtest("bt-calendar")
+        instance, steps, recorded, orders, fills = self._build_matching_live(cfg, replayed)
+        missing_day = DAYS[6]
+        surviving = [step for step in steps if step[1].bars[0].trading_day != missing_day.isoformat()]
+        replayed["settlements"] = replayed["settlements"].filter(pl.col("trading_day") != missing_day)
+        _write_trading_artifacts(self.account_dir, instance, surviving, recorded, orders, fills,
+                                 day_closes=closing_funds(replayed, cfg.deposit))
+        provisional = DayClose(trading_day=missing_day.isoformat())
+        provisional.funds.balance.text = "1000000"
+        flow = self.account_dir / "ctp-flow"
+        flow.mkdir(exist_ok=True)
+        (flow / "latest_close.pb").write_bytes(provisional.SerializeToString())
+        with patch.object(reconcile_diff, "replay_backtest", return_value=replayed):
+            report = reconcile.reconcile(self.account_dir, self.lab_dir, instance_id=instance.id,
+                                         run_id="bt-calendar", strategy_source=self.repo)
+        self.assertFalse(report["summary"]["account"]["ok"])
+        self.assertEqual(report["summary"]["account"]["missing_in_live"], [missing_day.isoformat()])
+        self.assertEqual(report["summary"]["account"]["missing_in_backtest"], [missing_day.isoformat()])
+
+    def test_far_close_uses_price_tolerance_and_preserves_the_missing_side_at_a_roll(self):
+        cfg, replayed = self._run_reference_backtest("bt-far")
+        instance, steps, recorded, orders, fills = self._build_matching_live(cfg, replayed)
+        previous = None
+        for _, batch, _ in steps:
+            bar = batch.bars[0]
+            if previous is not None and bar.instrument != previous.instrument:
+                break
+            previous = bar
+        self.assertIsNotNone(previous)
+        self.assertNotEqual(previous.instrument, bar.instrument)
+        self.assertTrue(previous.HasField("far_close"))
+        previous.far_close.text = str(Decimal(previous.far_close.text) + Decimal("2"))
+        bar.far_close.text = "123"
+        self.assertIsNone(replayed["bars"][(bar.end_ms, "SHFE/rb")]["far_close"])
+        _write_trading_artifacts(self.account_dir, instance, steps, recorded, orders, fills,
+                                 day_closes=closing_funds(replayed, cfg.deposit))
+
+        def compare(tolerance):
+            result = reconcile.reconcile(self.account_dir, self.lab_dir, instance_id=instance.id,
+                                         run_id="bt-far", strategy_source=self.repo,
+                                         price_tol=Decimal(tolerance))
+            return result["bar_diffs"]
+
+        before, after = compare(0)
+        self.assertEqual(before["fields"]["far_close"]["delta"], "2")
+        self.assertEqual(before["far_contract"], "SHFE/rb/2026-10")
+        self.assertEqual((after["end_ms"], after["contract"]), (bar.end_ms, "SHFE/rb/2026-10"))
+        self.assertEqual(after["fields"], {"far_close": {"live": "123", "backtest": None, "delta": None}})
+        self.assertEqual(compare(2), [after])
 
     def test_fill_corrections_and_missing_archives_follow_the_account_journal(self):
         cfg, replayed = self._run_reference_backtest("bt-attribution")
@@ -474,7 +556,8 @@ class ReconcileTest(unittest.TestCase):
         )
         instance.local_bars = True
         instance.warmup_steps = 12
-        _write_trading_artifacts(self.account_dir, instance, steps, recorded_bars, orders, fills)
+        _write_trading_artifacts(self.account_dir, instance, steps, recorded_bars, orders, fills,
+                                 day_closes=closing_funds(replayed, full_cfg.deposit))
 
         report = reconcile.reconcile(
             self.account_dir, self.lab_dir, instance_id="inst-warmup", run_id="bt-early",
@@ -604,6 +687,8 @@ class ReconcileTest(unittest.TestCase):
                         )
                         for f in fill_rows
                     ],
+                    day_accounts=[ReconcileDayAccount(trading_day=c["trading_day"], **c["funds"])
+                                  for c in closing_funds(replayed, cfg.deposit)],
                     run_id="bt-rpc",
                     repository=str(self.repo),
                 ),
@@ -1032,7 +1117,8 @@ class ReconcileTest(unittest.TestCase):
         acct_ok = self.root / "acct-pit-ok"
         acct_ok.mkdir()
         shutil.copytree(self.account_dir / "strategies" / "packages", acct_ok / "strategies" / "packages")
-        _write_trading_artifacts(acct_ok, instance, enriched_steps, recorded_bars, live_orders, live_fills)
+        _write_trading_artifacts(acct_ok, instance, enriched_steps, recorded_bars, live_orders, live_fills,
+                                 day_closes=closing_funds(replayed, cfg.deposit))
         report_ok = reconcile.reconcile(
             acct_ok,
             self.lab_dir,

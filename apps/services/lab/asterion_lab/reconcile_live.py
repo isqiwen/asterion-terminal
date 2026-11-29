@@ -282,7 +282,7 @@ def decode_day_close(close: DayClose) -> dict | None:
 
 
 def read_live_day_accounts(trading_account: Path) -> list[dict]:
-    """Read daily account funds and positions from `journal.sqlite` and `latest_close.pb`."""
+    """Read journaled closing funds and positions after the counter advances its trading day."""
     by_day = {}
     journal_path = trading_account / "journal.sqlite"
     if journal_path.is_file():
@@ -295,13 +295,6 @@ def read_live_day_accounts(trading_account: Path) -> list[dict]:
                 decoded = decode_day_close(close)
                 if decoded is not None:
                     by_day[decoded["trading_day"]] = decoded
-    latest_path = trading_account / "ctp-flow" / "latest_close.pb"
-    if latest_path.is_file():
-        close = DayClose()
-        close.ParseFromString(latest_path.read_bytes())
-        decoded = decode_day_close(close)
-        if decoded is not None and decoded["trading_day"] not in by_day:
-            by_day[decoded["trading_day"]] = decoded
     return [by_day[d] for d in sorted(by_day)]
 
 

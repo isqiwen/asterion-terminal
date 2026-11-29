@@ -27,6 +27,7 @@ from asterion.strategy_pb2 import (  # noqa: E402
     SeriesContract,
 )
 from asterion_lab import backtest, package, post_close, reconcile_diff, repository  # noqa: E402
+from reconcile_fixture import closing_funds  # noqa: E402
 from warehouse_fixture import DAYS, warehouse  # noqa: E402
 from warehouse_writer import Warehouse  # noqa: E402
 
@@ -46,7 +47,7 @@ def _native_symbol(canonical: str) -> Instrument:
     return Instrument(exchange=ex, symbol=f"{prod}{suffix}")
 
 
-def _write_trading_account(account_dir: Path, instance: Instance, steps: list, orders: list, fills: list):
+def _write_trading_account(account_dir: Path, instance: Instance, steps: list, orders: list, fills: list, day_closes=()):
     strat_dir = account_dir / "strategies"
     (strat_dir / "runs").mkdir(parents=True, exist_ok=True)
     run_db = strat_dir / "runs" / f"{instance.id}.sqlite"
@@ -77,6 +78,10 @@ def _write_trading_account(account_dir: Path, instance: Instance, steps: list, o
             seq += 1
         if fills:
             conn.execute("INSERT INTO records VALUES (?, ?)", (seq, json.dumps({"trades_recorded": fills})))
+            seq += 1
+        for close in day_closes:
+            conn.execute("INSERT INTO records VALUES (?, ?)", (seq, json.dumps({"day_closed": close})))
+            seq += 1
 
 
 class _WebhookRecorder:
@@ -202,6 +207,8 @@ class PostCloseTest(unittest.TestCase):
             )
             if b["roll_ratio"] is not None:
                 wire_bar.roll_ratio.CopyFrom(_wdec(b["roll_ratio"]))
+            if b.get("far_close") is not None:
+                wire_bar.far_close.CopyFrom(_wdec(b["far_close"]))
             if b["roll_yield"] is not None:
                 wire_bar.roll_yield.CopyFrom(_wdec(b["roll_yield"]))
             if seq > 1 and b.get("near_return") is not None:
@@ -251,7 +258,7 @@ class PostCloseTest(unittest.TestCase):
         self._steps = steps
         self._orders = orders
         self._fills = fills
-        _write_trading_account(self.account_dir, instance, steps, orders, fills)
+        _write_trading_account(self.account_dir, instance, steps, orders, fills, closing_funds(replayed, cfg.deposit))
         raw_bars = reconcile_diff.warehouse_contract_bars(
             replayed["data"], {"SHFE/rb/2026-05", "SHFE/rb/2026-10"}, 0, cfg.begin_day, cfg.end_day
         )

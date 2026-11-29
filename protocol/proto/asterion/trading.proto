@@ -282,6 +282,8 @@ message GetDay {
   uint32 limit = 3;
   // Page the named day's recorded fills in append order for a stable export.
   bool oldest_first = 4;
+  // Only return a close recorded in the journal after the counter advances its day.
+  bool settled_only = 5;
 }
 
 message Day {

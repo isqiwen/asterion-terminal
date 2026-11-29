@@ -1,6 +1,7 @@
 """Live Trading <-> Lab backtest reconciliation orchestration, RPC and CLI."""
 
 import argparse
+import datetime
 from decimal import Decimal
 import hashlib
 import json
@@ -8,8 +9,10 @@ import os
 from pathlib import Path
 import sys
 
+import asterion_engine
 from asterion.strategy_pb2 import Instance
 from asterion_lab import backtest, reconcile_diff, reconcile_live, repository
+from asterion_lab.data import BEIJING
 from asterion_lab.runs import Runs
 from asterion_lab.warehouse_client import Dataset
 from asterion_lab.warmup import update_batch_digest
@@ -102,6 +105,7 @@ def _extract_live_window(
                     if bar.HasField("roll_yield")
                     else None
                 ),
+                "far_close": reconcile_live.wire_decimal(bar.far_close) if bar.HasField("far_close") else None,
                 "near_return": (
                     reconcile_live.wire_decimal(bar.near_return)
                     if bar.HasField("near_return")
@@ -530,24 +534,29 @@ def reconcile_records(
     fill_summary, fill_diffs = reconcile_diff.compare_fills(
         live_fills, bt_fills, fill_price_tol, tick_lookup=reconcile_diff.tick_lookup(replayed["contracts"])
     )
-    if window["warmup_only"]:
-        account_summary, account_diffs = reconcile_diff.compare_accounts(
-            {},
-            replayed["settlements"],
-            initial_deposit=config.deposit,
-            fill_begin_day=fill_window_begin,
-            end_day=window["end_day"],
-            account_tol=account_tol,
-        )
-    else:
-        account_summary, account_diffs = reconcile_diff.compare_accounts(
-            day_accounts,
-            replayed["settlements"],
-            initial_deposit=config.deposit,
-            fill_begin_day=fill_window_begin,
-            end_day=window["end_day"],
-            account_tol=account_tol,
-        )
+    now = datetime.datetime.now(BEIJING)
+    # An account snapshot during an open session is not its closing balance.
+    close_minute = max(
+        end for symbol in symbols
+        for start, end in asterion_engine.trading_sessions(*symbol.split("/")[:2]) if start < 18 * 60
+    )
+    closed_through = now.date()
+    if now.hour * 60 + now.minute < close_minute:
+        closed_through -= datetime.timedelta(days=1)
+    account_end = min(window["end_day"], last_step_day)
+    expected_days = set()
+    if not window["warmup_only"]:
+        data = replayed["data"]
+        for contract in replayed["contracts"]:
+            name = contract["symbol"]
+            exchange = name.split("/", 1)[0]
+            life = data.contract_life(exchange, name)
+            expected_days.update(data.contract_days(exchange, life, fill_window_begin, account_end))
+    account_summary, account_diffs = reconcile_diff.compare_accounts(
+        day_accounts, replayed["settlements"], initial_deposit=config.deposit,
+        fill_begin_day=fill_window_begin, end_day=account_end, closed_through=closed_through.isoformat(),
+        warmup_only=window["warmup_only"], expected_days=expected_days, account_tol=account_tol,
+    )
 
     overall_ok = (
         bar_summary["ok"]
@@ -760,9 +769,11 @@ def reconcile_rpc(lab_directory: Path, request, *, dataset=None) -> dict:
 def format_report(report: dict) -> str:
     meta = report["metadata"]
     summary = report["summary"]
+    status = "通过" if report["ok"] else "发现差异"
+    if report["ok"] and summary["account"]["pending_days"]:
+        status = "待结算"
     lines = [
-        f"实盘 ↔ 回测对账结果: {'通过' if report['ok'] else '发现差异'}"
-        + ("（仅预热）" if meta.get("warmup_only") else ""),
+        f"实盘 ↔ 回测对账结果: {status}" + ("（仅预热）" if meta.get("warmup_only") else ""),
         f"  实例: {meta['instance_id']} ({meta['package']})"
         + (f" | 回测: {meta['run_id']}" if meta["run_id"] else ""),
         f"  数据版本: {meta['dataset_version'][:12]} | 周期: {meta['period']} | "
@@ -801,10 +812,16 @@ def format_report(report: dict) -> str:
     if acct and acct.get("days", 0) > 0:
         lines.append(
             f"  [账户结算与费用] {'OK' if acct['ok'] else 'DIFF'} "
-            f"一致={acct['matched']}/{acct['days']}日 "
-            f"手续费差={acct['commission_diff']} 保证金差={acct['margin_diff']} "
-            f"净盈亏差={acct['net_pnl_diff']} 结算权益差={acct['balance_diff']}"
+            f"一致={acct['matched']}/{acct['days']}日"
+            + (f" 手续费差={acct['commission_diff']} 保证金差={acct['margin_diff']} "
+               f"净盈亏差={acct['net_pnl_diff']} 结算权益差={acct['balance_diff']}"
+               if acct["commission_diff"] is not None else "")
         )
+    if acct:
+        for field, label in (("matched_days", "已核交易日"), ("pending_days", "待结算"), ("missing_in_live", "缺柜台结算"),
+                             ("missing_in_backtest", "缺回测结算")):
+            if acct[field]:
+                lines.append(f"  {label}: " + ", ".join(acct[field]))
     for title, items in (
         ("策略输入 K 线差异", report["bar_diffs"]),
         ("bars.sqlite 差异", report["recorded_bar_diffs"]),

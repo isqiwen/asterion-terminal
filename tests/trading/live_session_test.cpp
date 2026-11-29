@@ -1392,6 +1392,7 @@ TEST_F(Live, QuotesAndReadsPreserveThePreviousCloseWhileJournalWritesArePending)
     LiveSession session(directory.path, ASTERION_TEST_CTP_TRADER, owners.path, manifest());
     ASSERT_EQ(ready(session).at("phase"), "ready");
     ASSERT_EQ(session.day("").close().trading_day(), "2026-09-28");
+    EXPECT_FALSE(session.day("2026-09-28", 0, 1, true, true).has_close());
     const auto state = session.wire_snapshot();
     std::future<void> pending;
     HeldCommit held;
@@ -1413,7 +1414,7 @@ TEST_F(Live, QuotesAndReadsPreserveThePreviousCloseWhileJournalWritesArePending)
     held.release();
     EXPECT_THROW(pending.get(), std::exception);
     wait_for(session, [&](const Json&) {
-        return session.day("2026-09-28").has_close();
+        return session.day("2026-09-28", 0, 1, true, true).has_close();
     });
     EXPECT_TRUE(session.day("2026-09-28").has_close());
 }

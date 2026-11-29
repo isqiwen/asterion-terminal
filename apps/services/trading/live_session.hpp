@@ -94,7 +94,8 @@ public:
         std::string trading_day,
         std::uint32_t offset,
         std::uint32_t limit,
-        bool oldest_first = false) const;
+        bool oldest_first = false,
+        bool settled_only = false) const;
 
     bool recovery_required() const noexcept;
     bool strategy_batch_active() const noexcept;

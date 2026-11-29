@@ -337,7 +337,8 @@ std::optional<::trading::DayClose> LiveAccountState::unclosed() const
     const std::string& trading_day,
     std::uint32_t offset,
     std::uint32_t limit,
-    bool oldest_first) const
+    bool oldest_first,
+    bool settled_only) const
 {
     ::trading::Day result;
     const auto active_day = observed([](const BrokerSnapshot& state) {
@@ -412,6 +413,8 @@ std::optional<::trading::DayClose> LiveAccountState::unclosed() const
             }
         }
     }
+    if (settled_only && !closes_.contains(trading_day))
+        result.clear_close();
     for (auto& trade : *result.mutable_trades()) {
         const auto origin = order_origins_.find(trade.order_id());
         trade.set_strategy_instance(

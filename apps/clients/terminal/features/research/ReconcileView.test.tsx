@@ -142,6 +142,7 @@ test("reconciles paginated live records, renders diffs, and applies slippage to 
             .slice(0, op.value.limit),
         }) as never;
       case "getDay":
+        expect(op.value.settledOnly).toBe(true);
         if (!op.value.limit || op.value.limit > 200)
           throw new Error("trade pages contain 1 to 200 records");
         if (op.value.tradingDay === "2026-01-02") {
@@ -247,7 +248,11 @@ test("reconciles paginated live records, renders diffs, and applies slippage to 
         ok: false,
       },
       account: {
-        days: 1,
+        days: 2,
+        matched_days: [],
+        pending_days: [],
+        missing_in_live: ["2026-01-06"],
+        missing_in_backtest: [],
         matched: 0,
         mismatched: 1,
         live_commission: "12.5",
@@ -265,7 +270,17 @@ test("reconciles paginated live records, renders diffs, and applies slippage to 
         ok: false,
       },
     },
-    bar_diffs: [],
+    bar_diffs: [
+      {
+        kind: "field_mismatch",
+        end_ms: Number(bar.endMs),
+        trading_day: bar.tradingDay,
+        symbol: "SHFE/rb",
+        contract: "SHFE/rb/2026-05",
+        far_contract: "SHFE/rb/2026-10",
+        fields: { far_close: { live: null, backtest: "3550" } },
+      },
+    ],
     recorded_bar_diffs: [],
     decision_diffs: [],
     fill_diffs: [
@@ -347,6 +362,9 @@ test("reconciles paginated live records, renders diffs, and applies slippage to 
   expect(screen.getByText("成交与滑点差异（1）")).toBeTruthy();
   expect(screen.getByText("账户结算与费用差异（1）")).toBeTruthy();
   expect(screen.getByText("费用差 2.5 · 权益差 -2.5")).toBeTruthy();
+  expect(screen.getByText("缺柜台结算 · 2026-01-06")).toBeTruthy();
+  expect(screen.getByText("远月 · SHFE/rb/2026-10")).toBeTruthy();
+  expect(screen.getByText("far_close: — / 3550")).toBeTruthy();
 
   fireEvent.click(screen.getByRole("button", { name: "应用实盘滑点到回测条件（2 跳）" }));
   await waitFor(() => expect(screen.getByText("已将回测条件滑点更新为 2 跳")).toBeTruthy());

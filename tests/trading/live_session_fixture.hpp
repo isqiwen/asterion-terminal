@@ -81,9 +81,10 @@ public:
         std::string day,
         std::uint32_t offset = 0,
         std::uint32_t limit = 200,
-        bool oldest_first = false) const
+        bool oldest_first = false,
+        bool settled_only = false) const
     {
-        return session_.day(std::move(day), offset, limit, oldest_first).get();
+        return session_.day(std::move(day), offset, limit, oldest_first, settled_only).get();
     }
 
     ::trading::Orders orders(std::uint32_t offset = 0, std::uint32_t limit = 200) const

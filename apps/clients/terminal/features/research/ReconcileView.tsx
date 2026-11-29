@@ -20,6 +20,7 @@ import { ActionError, useActionError } from "../../src/host/action-error";
 import { type MessageValues, listSeparator, translate } from "../../src/i18n";
 import { StatusBadge } from "../../src/ui/StatusBadge";
 import { CopySummaryButton } from "./LabParts";
+import { shortTime } from "./result-parts";
 import { defaultForm, readConditions, saveConditions, scopeOf } from "./research-lab";
 import { formatReconcileSummaryMarkdown } from "./research-markdown";
 
@@ -70,6 +71,8 @@ type BarDiff = {
   end_ms: number;
   trading_day: string;
   symbol: string;
+  contract: string;
+  far_contract?: string;
   fields?: Record<
     string,
     { live?: string | null; backtest?: string | null; delta?: string | null }
@@ -106,6 +109,10 @@ type FillDiff = {
 };
 
 type AccountSummary = {
+  matched_days: string[];
+  pending_days: string[];
+  missing_in_live: string[];
+  missing_in_backtest: string[];
   days: number;
   matched: number;
   mismatched: number;
@@ -334,15 +341,21 @@ async function fetchLiveAndReconcile(
   const liveFills: Array<Omit<ReconcileFill, "$typeName" | "$unknown">> = [];
   const dayAccountsByDay = new Map<string, MessageInitShape<typeof ReconcileDayAccountSchema>>();
   let accountDays: string[] = [];
-  for (const day of stepDays) {
+  const queryDays = new Set(stepDays);
+  for (const day of queryDays) {
     let offset = 0;
     while (true) {
       const page = await tradingCall(accountId, {
         case: "getDay",
-        value: { tradingDay: day, offset, limit: TRADE_PAGE, oldestFirst: true },
+        value: { tradingDay: day, offset, limit: TRADE_PAGE, oldestFirst: true, settledOnly: true },
       });
       if (offset === 0) {
-        if (page.tradingDays.length > accountDays.length) accountDays = page.tradingDays;
+        if (page.tradingDays.length > accountDays.length) {
+          accountDays = page.tradingDays;
+          for (const recorded of accountDays) {
+            if (recorded >= stepDays[0]! && recorded <= stepDays.at(-1)!) queryDays.add(recorded);
+          }
+        }
         const encoded = encodeDayAccount(day, page.close, tracked);
         if (encoded) dayAccountsByDay.set(day, encoded);
       }
@@ -374,7 +387,7 @@ async function fetchLiveAndReconcile(
     if (priorDay && !dayAccountsByDay.has(priorDay)) {
       const priorPage = await tradingCall(accountId, {
         case: "getDay",
-        value: { tradingDay: priorDay, offset: 0, limit: 1, oldestFirst: true },
+        value: { tradingDay: priorDay, offset: 0, limit: 1, oldestFirst: true, settledOnly: true },
       });
       const encoded = encodeDayAccount(priorDay, priorPage.close, tracked);
       if (encoded) dayAccountsByDay.set(priorDay, encoded);
@@ -503,6 +516,7 @@ export function ReconcileView({
   const recordedMetric = report ? matchRate(report.summary.recorded_bars) : null;
   const decisionsMetric = report ? matchRate(report.summary.decisions) : null;
 
+  const pendingSettlement = !!report?.summary.account?.pending_days?.length;
   return (
     <section className="lab-runs-view">
       <header className="lab-report-header">
@@ -511,8 +525,8 @@ export function ReconcileView({
         </button>
         <h2>{t("实盘对账")}</h2>
         {report && (
-          <StatusBadge tone={report.ok ? "ok" : "attention"}>
-            {t(report.ok ? "对账通过" : "发现差异")}
+          <StatusBadge tone={!report.ok ? "attention" : pendingSettlement ? "neutral" : "ok"}>
+            {t(!report.ok ? "发现差异" : pendingSettlement ? "待结算" : "对账通过")}
           </StatusBadge>
         )}
         {report?.metadata.warmup_only && <StatusBadge tone="neutral">{t("仅预热")}</StatusBadge>}
@@ -668,20 +682,45 @@ export function ReconcileView({
                 })}
               </dd>
             </div>
-            {report.summary.account && report.summary.account.days > 0 && (
-              <div>
-                <dt>{t("结算与费用一致")}</dt>
-                <dd className="numeric">
-                  {report.summary.account.matched} / {report.summary.account.days}
-                </dd>
-                <dd className="subtle numeric">
-                  {t("费用差 {fee} · 权益差 {balance}", {
-                    fee: report.summary.account.commission_diff ?? "0",
-                    balance: report.summary.account.balance_diff ?? "0",
-                  })}
-                </dd>
-              </div>
-            )}
+            {report.summary.account &&
+              (report.summary.account.days > 0 ||
+                !!report.summary.account.pending_days?.length) && (
+                <div>
+                  <dt>{t("结算与费用一致")}</dt>
+                  <dd className="numeric">
+                    {report.summary.account.matched} / {report.summary.account.days}
+                  </dd>
+                  {report.summary.account.commission_diff != null && (
+                    <dd className="subtle numeric">
+                      {t("费用差 {fee} · 权益差 {balance}", {
+                        fee: report.summary.account.commission_diff,
+                        balance: report.summary.account.balance_diff ?? "—",
+                      })}
+                    </dd>
+                  )}
+                  {(
+                    [
+                      ["pending_days", "待结算"],
+                      ["missing_in_live", "缺柜台结算"],
+                      ["missing_in_backtest", "缺回测结算"],
+                    ] as const
+                  ).map(([key, label]) =>
+                    report.summary.account?.[key]?.length ? (
+                      <dd key={key}>
+                        {t(label)} · {report.summary.account[key].join(", ")}
+                      </dd>
+                    ) : null,
+                  )}
+                  {!!report.summary.account.matched_days?.length && (
+                    <dd>
+                      <details>
+                        <summary>{t("已核交易日")}</summary>
+                        {report.summary.account.matched_days.join(", ")}
+                      </details>
+                    </dd>
+                  )}
+                </div>
+              )}
           </dl>
           {recommendedTicks !== null && (
             <div className="lab-toolbar">
@@ -702,7 +741,8 @@ export function ReconcileView({
                 <thead>
                   <tr>
                     <th scope="col">{t("交易日")}</th>
-                    <th scope="col">{t("品种")}</th>
+                    <th scope="col">{t("合约")}</th>
+                    <th scope="col">{t("K 线结束")}</th>
                     <th scope="col">{t("类型")}</th>
                     <th scope="col">{t("说明")}</th>
                   </tr>
@@ -711,7 +751,15 @@ export function ReconcileView({
                   {report.bar_diffs.slice(0, 50).map((diff, index) => (
                     <tr key={`${diff.end_ms}-${diff.symbol}-${index}`}>
                       <td>{diff.trading_day}</td>
-                      <td>{diff.symbol}</td>
+                      <td>
+                        {diff.contract}
+                        {diff.far_contract && (
+                          <div className="subtle">
+                            {t("远月")} · {diff.far_contract}
+                          </div>
+                        )}
+                      </td>
+                      <td>{shortTime(BigInt(diff.end_ms))}</td>
                       <td>{diffKindText(diff.kind)}</td>
                       <td className="subtle">
                         {diff.fields

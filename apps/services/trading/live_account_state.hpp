@@ -126,7 +126,8 @@ public:
         const std::string& trading_day,
         std::uint32_t offset,
         std::uint32_t limit,
-        bool oldest_first) const;
+        bool oldest_first,
+        bool settled_only) const;
     void poll_broker();
     bool storage_work_pending() const;
     AccountCommand advance_storage();

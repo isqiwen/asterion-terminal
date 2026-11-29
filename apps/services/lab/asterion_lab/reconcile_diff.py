@@ -149,6 +149,8 @@ def replay_backtest(
                     "open_interest": parse_decimal(bar.open_interest),
                     "roll_ratio": roll_ratio,
                     "roll_yield": parse_decimal(bar.roll_yield),
+                    "far_close": parse_decimal(bar.far_close),
+                    "far_contract": contracts[contract_index_by_name[bar.contract]].get("far_contracts", {}).get(day),
                     "near_return": parse_decimal(bar.near_return),
                     "far_return": parse_decimal(bar.far_return),
                     "receipt_volume": parse_decimal(bar.receipt_volume),
@@ -319,6 +321,7 @@ def compare_bar_maps(
                 "end_ms": end_ms,
                 "trading_day": bt["trading_day"],
                 "symbol": label,
+                "contract": bt.get("contract", label),
                 "backtest_close": format_decimal(bt["close"]),
             })
             continue
@@ -329,18 +332,19 @@ def compare_bar_maps(
                 "end_ms": end_ms,
                 "trading_day": live["trading_day"],
                 "symbol": label,
+                "contract": live.get("contract", label),
                 "live_close": format_decimal(live["close"]),
             })
             continue
         field_diffs = {}
         if include_series_fields and live.get("contract") != bt.get("contract"):
             field_diffs["contract"] = {"live": live.get("contract"), "backtest": bt.get("contract")}
-        for field in BAR_PRICE_FIELDS:
-            ok, delta = compare_decimal(live[field], bt[field], price_tol)
+        for field in ((*BAR_PRICE_FIELDS, "far_close") if include_series_fields else BAR_PRICE_FIELDS):
+            ok, delta = compare_decimal(live.get(field), bt.get(field), price_tol)
             if not ok:
                 field_diffs[field] = {
-                    "live": format_decimal(live[field]),
-                    "backtest": format_decimal(bt[field]),
+                    "live": format_decimal(live.get(field)),
+                    "backtest": format_decimal(bt.get(field)),
                     "delta": format_decimal(delta),
                 }
             if field == "close" and delta is not None and abs(delta) > max_close_diff:
@@ -395,6 +399,8 @@ def compare_bar_maps(
                 "end_ms": end_ms,
                 "trading_day": live["trading_day"],
                 "symbol": label,
+                "contract": live.get("contract", label),
+                **({"far_contract": bt["far_contract"]} if "far_close" in field_diffs and bt.get("far_contract") else {}),
                 "fields": field_diffs,
             })
         else:
@@ -613,6 +619,9 @@ def compare_accounts(
     initial_deposit: Decimal,
     fill_begin_day: str,
     end_day: str,
+    closed_through: str,
+    warmup_only: bool,
+    expected_days: set[str],
     account_tol: Decimal = Decimal("0.01"),
 ) -> tuple[dict, list]:
     """Compare daily live account commission, margin, net PnL, and settled balance vs backtest."""
@@ -640,12 +649,20 @@ def compare_accounts(
                 "net_pnl": daily_net_pnl,
             }
 
-    live_window = {
-        day: item for day, item in live_days.items() if fill_begin_day <= day <= end_day and day in bt_by_day
+    days = sorted(day for day in expected_days | bt_by_day.keys() | live_days.keys()
+                  if not warmup_only and fill_begin_day <= day <= end_day)
+    closed = [day for day in days if day <= closed_through]
+    coverage = {
+        "days": len(closed),
+        "matched_days": [],
+        "pending_days": [day for day in days if day > closed_through],
+        "missing_in_live": [day for day in closed if day not in live_days],
+        "missing_in_backtest": [day for day in closed if day not in bt_by_day],
     }
-    if not live_window:
+    complete = not coverage["missing_in_live"] and not coverage["missing_in_backtest"]
+    if not any(day in live_days and day in bt_by_day for day in closed):
         return {
-            "days": 0,
+            **coverage,
             "matched": 0,
             "mismatched": 0,
             "live_commission": None,
@@ -660,7 +677,7 @@ def compare_accounts(
             "latest_live_balance": None,
             "latest_backtest_balance": None,
             "balance_diff": None,
-            "ok": True,
+            "ok": complete,
         }, []
 
     diffs = []
@@ -673,12 +690,15 @@ def compare_accounts(
     latest_live_mgn = latest_bt_mgn = Decimal(0)
     latest_live_bal = latest_bt_bal = Decimal(0)
 
-    ordered_days = sorted(live_window)
-    for idx, day in enumerate(ordered_days):
-        live = live_window[day]
-        bt = bt_by_day[day]
-        if idx > 0:
+    for day in closed:
+        if day not in live_days:
+            continue
+        live = live_days[day]
+        if day != fill_begin_day:
             cum_extra_cashflow += live["deposit"] - live["withdraw"]
+        if day not in bt_by_day:
+            continue
+        bt = bt_by_day[day]
         expected_bt_bal = bt["balance"] + cum_extra_cashflow
         live_net_pnl = live["balance"] - live["pre_balance"] - live["deposit"] + live["withdraw"]
 
@@ -714,9 +734,10 @@ def compare_accounts(
             })
         else:
             matched += 1
+            coverage["matched_days"].append(day)
 
     summary = {
-        "days": len(ordered_days),
+        **coverage,
         "matched": matched,
         "mismatched": mismatched,
         "live_commission": format_decimal(total_live_comm),
@@ -731,6 +752,6 @@ def compare_accounts(
         "latest_live_balance": format_decimal(latest_live_bal),
         "latest_backtest_balance": format_decimal(latest_bt_bal),
         "balance_diff": format_decimal(latest_live_bal - latest_bt_bal),
-        "ok": mismatched == 0,
+        "ok": complete and mismatched == 0,
     }
     return summary, diffs

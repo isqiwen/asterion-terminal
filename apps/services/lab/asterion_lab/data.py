@@ -1074,6 +1074,7 @@ def series_input(data: Data, config, exchange: str, product: str, *, leading_onl
                 sub_prev[1:] = np.where(prev_idx >= 0, sub_cl[prev_idx], 0)
             sub_minute_arrays[sub_contract] = (sub_ts, sub_cl, sub_prev)
     contracts, rolls = [], []
+    far_contracts = {day: months[idx].contract for day, idx in plan.second.items()}
     inv_r = 1.0 / R
     for i, segment in enumerate(plan.segments):
         month = months[segment.month]
@@ -1090,6 +1091,7 @@ def series_input(data: Data, config, exchange: str, product: str, *, leading_onl
         contract_end = until if (leading_only and until) else config.end_day
         entry = contract_input(data, config, month.contract, begin, contract_end, until, minute_until)
         entry["roll_ratio"] = float(plan.ratios[i])
+        entry["far_contracts"] = far_contracts
         day_list, bar_day_idx, ts_ns, _op, _hi, _lo, close_raw, _vo = dict.__getitem__(entry, "bars_columns")
         n = int(ts_ns.size)
         ry_col = np.full(n, np.nan, dtype=np.float64)

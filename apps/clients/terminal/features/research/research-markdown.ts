@@ -184,6 +184,10 @@ export function formatReconcileSummaryMarkdown(report: {
       max_slippage_ticks: number | null;
     };
     account?: {
+      matched_days?: string[];
+      pending_days?: string[];
+      missing_in_live?: string[];
+      missing_in_backtest?: string[];
       days: number;
       matched: number;
       commission_diff: string | null;
@@ -204,7 +208,7 @@ export function formatReconcileSummaryMarkdown(report: {
     return total ? `${((x.matched / total) * 100).toFixed(2)}% (${x.matched}/${total})` : "—";
   };
   const lines = [
-    `## Live Reconciliation: ${m.package} (${report.ok ? "PASS" : "DIFF"}${m.warmup_only ? ", warmup only" : ""})`,
+    `## Live Reconciliation: ${m.package} (${report.ok ? (s.account?.pending_days?.length ? "PENDING" : "PASS") : "DIFF"}${m.warmup_only ? ", warmup only" : ""})`,
     `- Instance: ${m.instance_id} · Symbols: ${m.symbols.join(", ")} · ${m.window_begin_day} to ${m.window_end_day} (${m.period})`,
     `- Dataset: ${m.dataset_version.slice(0, 12)}`,
     `- Input Bars Match: ${ratio(s.bars)}`,
@@ -215,8 +219,16 @@ export function formatReconcileSummaryMarkdown(report: {
   ];
   if (s.account && s.account.days > 0) {
     lines.push(
-      `- Account Settlement: ${s.account.matched}/${s.account.days} days matched (fee diff ${s.account.commission_diff ?? "0"}, margin diff ${s.account.margin_diff ?? "0"}, balance diff ${s.account.balance_diff ?? "0"})`,
+      `- Account Settlement: ${s.account.matched}/${s.account.days} days matched (fee diff ${s.account.commission_diff ?? "—"}, margin diff ${s.account.margin_diff ?? "—"}, balance diff ${s.account.balance_diff ?? "—"})`,
     );
+  }
+  for (const [label, days] of [
+    ["Matched trading days", s.account?.matched_days],
+    ["Pending settlement", s.account?.pending_days],
+    ["Missing broker settlement", s.account?.missing_in_live],
+    ["Missing replay settlement", s.account?.missing_in_backtest],
+  ] as const) {
+    if (days?.length) lines.push(`- ${label}: ${days.join(", ")}`);
   }
   return lines.join("\n");
 }

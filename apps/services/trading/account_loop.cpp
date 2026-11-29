@@ -708,12 +708,13 @@ std::future<::trading::Day> LiveSession::day(
     std::string trading_day,
     std::uint32_t offset,
     std::uint32_t limit,
-    bool oldest_first) const
+    bool oldest_first,
+    bool settled_only) const
 {
     return loop_->call(
-        [trading_day = std::move(trading_day), offset, limit, oldest_first](
+        [trading_day = std::move(trading_day), offset, limit, oldest_first, settled_only](
             LiveAccountState& account) {
-            return account.day(trading_day, offset, limit, oldest_first);
+            return account.day(trading_day, offset, limit, oldest_first, settled_only);
         },
         {.allow_when_closing = true});
 }
