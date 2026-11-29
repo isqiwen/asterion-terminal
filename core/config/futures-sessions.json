@@ -114,6 +114,7 @@
     "GFEX": {
       "si": ["commodity", null],
       "lc": ["commodity", null],
+      "li": ["commodity", null],
       "ps": ["commodity", null],
       "pt": ["commodity", null],
       "pd": ["commodity", null]

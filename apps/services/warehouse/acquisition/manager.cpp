@@ -440,20 +440,22 @@ std::set<std::string> Manager::planned_keys(
     const auto first = whole.first, last = std::min(whole.last, today - std::chrono::days{1});
     if (last < first)
         return {};
+    const auto quarantine = warehouse::load_quarantine(directory_.parent_path());
     std::map<std::string, warehouse::Version> current_versions;
-    std::map<std::string, const warehouse::Version*> lead_versions;
+    std::map<std::string, std::vector<std::pair<std::string, const warehouse::Version*>>>
+        exchange_providers;
     for (const auto& provider : warehouse::sources_of(name)) {
         if (!sources_.contains(provider) || unavailable.contains(provider))
             continue;
         auto& current = source(active, provider);
         for (const auto& exchange : whole.exchanges)
-            if (!lead_versions.contains(exchange) && current.supports(name, exchange)) {
+            if (current.supports(name, exchange)) {
                 auto [it, _] =
                     current_versions.try_emplace(provider, stores_.at(provider)->current());
-                lead_versions[exchange] = &it->second;
+                exchange_providers[exchange].emplace_back(provider, &it->second);
             }
     }
-    if (lead_versions.empty())
+    if (exchange_providers.empty())
         return {};
     const auto answered =
         refetch ? std::set<std::string>{} : warehouse::empty_keys(directory_.parent_path(), name);
@@ -468,14 +470,19 @@ std::set<std::string> Manager::planned_keys(
     std::set<std::string> result;
     const auto consider =
         [&](const std::string& exchange, const std::string& day, const std::string& contract) {
-            const auto lead = lead_versions.find(exchange);
-            if (lead == lead_versions.end())
+            const auto providers = exchange_providers.find(exchange);
+            if (providers == exchange_providers.end())
                 return;
             auto key = name + "/" + exchange + "/" + day;
             if (!contract.empty())
                 key += "/" + contract.substr(exchange.size() + 1);
-            if (refetch || (!lead->second->partitions.contains(key) && !answered.contains(key)))
-                result.insert(std::move(key));
+            for (const auto& [provider, ver] : providers->second) {
+                if (quarantine.contains({provider, key}))
+                    continue;
+                if (refetch || (!ver->partitions.contains(key) && !answered.contains(key)))
+                    result.insert(std::move(key));
+                return;
+            }
         };
     if (name == "minutes") {
         for (const auto& [contract, from, to] : whole.contracts)
@@ -517,6 +524,7 @@ bool Manager::acquire_table(
                 last_provider[exchange] = provider;
     }
     // A source that fails leaves the next ones to fill what it lacks.
+    const auto quarantine = warehouse::load_quarantine(directory_.parent_path());
     std::set<std::string> covered, empty, counted;
     const auto answered = warehouse::empty_keys(directory_.parent_path(), name);
     bool offered = false;
@@ -552,6 +560,7 @@ bool Manager::acquire_table(
                         counted,
                         last_provider,
                         today,
+                        quarantine,
                         covered,
                         answered,
                         empty);
@@ -583,7 +592,8 @@ bool Manager::acquire_table(
                 }
         }
         for (const auto& [key, stored] : store.current().partitions)
-            covered.insert(key);
+            if (!quarantine.contains({provider, key}))
+                covered.insert(key);
     }
     // A day every source still answers empty after two more of its
     // exchange's trading days will not come later; a provider may publish
@@ -832,6 +842,7 @@ void Manager::run(
     std::set<std::string>& counted,
     const std::map<std::string, std::string>& last_provider,
     std::chrono::sys_days today,
+    const warehouse::Quarantine& quarantine,
     const std::set<std::string>& covered,
     const std::set<std::string>& answered,
     std::set<std::string>& empty)
@@ -950,9 +961,10 @@ void Manager::run(
             auto key = name + "/" + exchange + "/" + day;
             if (!contract.empty())
                 key += "/" + contract.substr(exchange.size() + 1);
-            const bool need_fetch = !covered.contains(key)
+            const bool is_quarantined = quarantine.contains({store.provider(), key});
+            const bool need_fetch = !is_quarantined && !covered.contains(key)
                 && (refetch || (!version.partitions.contains(key) && !answered.contains(key)));
-            bool resolved = !need_fetch;
+            bool resolved = !is_quarantined && !need_fetch;
             if (need_fetch) {
                 using warehouse::rows;
                 if (name == "price_ticks" && !verified_price_ticks_.empty()) {

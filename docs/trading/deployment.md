@@ -75,7 +75,7 @@ sudo asterion-trading
 ```text
 /usr/local/bin/asterion-trading               # 软链至 /opt/asterion/trading/bin/setup.sh
 /etc/systemd/system/asterion-trading@.service
-/etc/systemd/system/asterion-trading@<账户>.service.d/memory.conf   # 按账户 strategy_memory_limit_mb 同步的 cgroup MemoryMax
+/etc/systemd/system/asterion-trading@<账户>.service.d/memory.conf   # 按账户 strategy_memory_limit_mb + 512 MiB 宿主余量同步的 cgroup MemoryMax
 /etc/credstore.encrypted/asterion-trading-<账户>/
 ├── password
 └── auth_code

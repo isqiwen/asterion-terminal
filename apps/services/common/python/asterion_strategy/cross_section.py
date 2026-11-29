@@ -11,7 +11,7 @@ PRODUCT_SECTORS: dict[str, str] = {
     # Black / ferrous & coal
     **{p: "black" for p in ("rb", "hc", "wr", "ss", "i", "j", "jm", "sf", "sm", "zc", "tc")},
     # Nonferrous & battery metals
-    **{p: "nonferrous" for p in ("cu", "bc", "al", "ad", "ao", "zn", "pb", "ni", "sn", "si", "ps", "lc")},
+    **{p: "nonferrous" for p in ("cu", "bc", "al", "ad", "ao", "zn", "pb", "ni", "sn", "si", "ps", "lc", "li")},
     # Precious metals
     **{p: "precious" for p in ("au", "ag", "pt", "pd")},
     # Energy, chemicals, building materials & freight

@@ -105,7 +105,7 @@ write_memory_dropin() {
     dir=$UNITS/asterion-trading@$name.service.d
     mkdir -p "$dir"
     stage dropin "$dir/memory.conf"
-    printf '[Service]\nMemoryMax=%sM\n' "$limit_mb" >"$dropin"
+    printf '[Service]\nMemoryMax=%sM\n' "$((limit_mb + 512))" >"$dropin"
     chmod 0644 "$dropin"
     mv -f "$dropin" "$dir/memory.conf"
     systemctl daemon-reload
@@ -553,7 +553,7 @@ WatchdogSec=60
 NotifyAccess=main
 TimeoutStopSec=30
 MemoryAccounting=yes
-MemoryMax=2048M
+MemoryMax=2560M
 MemorySwapMax=0
 OOMPolicy=continue
 NoNewPrivileges=yes

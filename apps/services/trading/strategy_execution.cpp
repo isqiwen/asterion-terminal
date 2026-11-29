@@ -208,6 +208,7 @@ StrategyAuthorityPtr LiveAccountState::register_strategy(
         && (budget->gross < Decimal{} || budget->net < Decimal{}
             || budget->max_margin_ratio < Decimal{} || budget->min_rebalance_weight < Decimal{}))
         throw std::invalid_argument("strategy weight budgets must be nonnegative");
+    const auto session_day = trader_->snapshot().trading_day;
     std::set<InstrumentId> identities;
     std::set<std::string> symbol_set;
     std::vector<std::string> symbols;
@@ -216,17 +217,10 @@ StrategyAuthorityPtr LiveAccountState::register_strategy(
         if (!identities.insert(contract).second)
             throw std::invalid_argument("strategy execution contracts must be unique");
         const auto* terms = policy_->find(contract);
-        if (terms->delivery_month.empty()) {
-            const auto& sym = contract.symbol;
-            const auto suffix = sym.substr(terms->product.size());
-            const auto ym = contract.venue == "CZCE"
-                ? "202" + suffix.substr(0, 1) + "-" + suffix.substr(1, 2)
-                : "20" + suffix.substr(0, 2) + "-" + suffix.substr(2, 2);
-            symbols.push_back(HistoryIdentity{contract.venue, terms->product, ym}.key());
-        } else {
-            symbols.push_back(
-                HistoryIdentity{contract.venue, terms->product, terms->delivery_month}.key());
-        }
+        const auto ym = terms->delivery_month_for(
+            contract,
+            session_day.size() == 8 ? std::string_view(session_day) : "20260101");
+        symbols.push_back(HistoryIdentity{contract.venue, terms->product, ym}.key());
         if (!symbol_set.insert(symbols.back()).second)
             throw std::invalid_argument("strategy execution symbols must be unique");
     }

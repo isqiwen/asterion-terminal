@@ -103,6 +103,7 @@ private:
         std::set<std::string>& counted,
         const std::map<std::string, std::string>& last_provider,
         std::chrono::sys_days today,
+        const warehouse::Quarantine& quarantine,
         const std::set<std::string>& covered,
         const std::set<std::string>& answered,
         std::set<std::string>& empty);

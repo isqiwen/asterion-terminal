@@ -797,9 +797,11 @@ void LiveAccountState::check_delivery_month(
             return c >= '0' && c <= '9';
         }))
         throw Error(ErrorCode::unavailable, "opening orders require a valid broker trading day");
-    const auto trading_month =
-        std::string(trading_day.substr(0, 4)) + "-" + std::string(trading_day.substr(4, 2));
-    if (trading_month >= contract->delivery_month_for(id, trading_day))
+    if (natural_person_open_prohibited(
+            id.venue,
+            contract->product,
+            contract->delivery_month_for(id, trading_day),
+            trading_day))
         throw std::invalid_argument(
             "opening orders are prohibited in or after the delivery month for natural person accounts");
 }

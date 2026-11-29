@@ -1365,6 +1365,32 @@ TEST_F(Acquisition, ALaterSourceFillsOnlyWhatTheOneBeforeItLacksAndAFailureKeeps
     EXPECT_EQ(version.partitions.at("daily/SHFE/2026-01-05").source, "shfe");
     EXPECT_EQ(version.partitions.at("daily/SHFE/2026-01-06").source, "sina");
 
+    // Quarantining the primary partition causes Manager to fetch the fallback source.
+    replace_file_durably(root / "acquisition/quarantine.txt", "shfe daily/SHFE/2026-01-05\n");
+    std::vector<std::string> q_first, q_second;
+    ac::Manager quarantined_mgr(
+        root,
+        {{"shfe",
+             [&](auto) {
+                 return std::make_unique<Daily>(q_first, std::set<std::string>{"2026-01-05"});
+             }},
+            {"sina", [&](auto) {
+                 return std::make_unique<Daily>(
+                     q_second,
+                     std::set<std::string>{"2026-01-05", "2026-01-06"});
+             }}});
+    task.set_id("quarantine_backfill");
+    quarantined_mgr.submit(task);
+    const auto backfilled = finished(quarantined_mgr, "quarantine_backfill");
+    ASSERT_EQ(backfilled.state(), ac::wire::TASK_STATE_SUCCEEDED);
+    EXPECT_EQ(backfilled.items(), 2);
+    EXPECT_EQ(backfilled.items_done(), 2);
+    EXPECT_EQ(q_first, std::vector<std::string>{"2026-01-06"});
+    EXPECT_EQ(q_second, std::vector<std::string>{"2026-01-05"});
+    const auto clean = wh::compose(root, research, wh::source_versions(root));
+    EXPECT_EQ(clean.partitions.at("daily/SHFE/2026-01-05").source, "sina");
+    EXPECT_EQ(clean.partitions.at("daily/SHFE/2026-01-06").source, "sina");
+
     std::vector<std::string> ignored, kept;
     auto failed_sources = wh::source_versions(root / "broken");
     ac::Manager broken(

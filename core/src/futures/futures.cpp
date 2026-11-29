@@ -1,10 +1,24 @@
 #include <asterion/futures/futures.hpp>
 #include <algorithm>
 #include <array>
+#include <charconv>
+#include <chrono>
 #include <stdexcept>
 #include <string_view>
 
 namespace asterion {
+namespace {
+
+std::string ascii_upper(std::string_view text)
+{
+    std::string out(text);
+    for (char& c : out)
+        if (c >= 'a' && c <= 'z')
+            c = static_cast<char>(c - 'a' + 'A');
+    return out;
+}
+
+} // namespace
 
 bool is_dated_futures_symbol(
     std::string_view venue,
@@ -25,13 +39,63 @@ bool is_dated_futures_symbol(
 
 bool prohibits_natural_person_delivery_month(std::string_view venue, std::string_view product)
 {
-    if (venue != "CFFEX")
+    const auto upper = ascii_upper(product);
+    if (venue == "CFFEX")
+        return upper == "T" || upper == "TF" || upper == "TS" || upper == "TL";
+    if (venue == "INE")
+        return upper != "EC";
+    return true;
+}
+
+bool natural_person_open_prohibited(
+    std::string_view venue,
+    std::string_view product,
+    std::string_view delivery_month,
+    std::string_view trading_day)
+{
+    if (!prohibits_natural_person_delivery_month(venue, product))
+        return false;
+    std::string compact;
+    if (trading_day.size() == 10 && trading_day[4] == '-' && trading_day[7] == '-')
+        compact = std::string(trading_day.substr(0, 4)) + std::string(trading_day.substr(5, 2))
+            + std::string(trading_day.substr(8, 2));
+    else
+        compact = std::string(trading_day);
+    if (compact.size() != 8 || delivery_month.size() != 7 || delivery_month[4] != '-')
+        return false;
+    const auto trading_month = compact.substr(0, 4) + "-" + compact.substr(4, 2);
+    if (trading_month >= delivery_month)
         return true;
-    std::string upper(product);
-    for (char& c : upper)
-        if (c >= 'a' && c <= 'z')
-            c = static_cast<char>(c - 'a' + 'A');
-    return upper == "T" || upper == "TF" || upper == "TS" || upper == "TL";
+    const auto upper = ascii_upper(product);
+    if (venue == "INE" && (upper == "SC" || upper == "LU")) {
+        int dy = 0, dm = 0, ty = 0, tm = 0, td = 0;
+        std::from_chars(delivery_month.data(), delivery_month.data() + 4, dy);
+        std::from_chars(delivery_month.data() + 5, delivery_month.data() + 7, dm);
+        std::from_chars(compact.data(), compact.data() + 4, ty);
+        std::from_chars(compact.data() + 4, compact.data() + 6, tm);
+        std::from_chars(compact.data() + 6, compact.data() + 8, td);
+        const int prev_y = dm == 1 ? dy - 1 : dy;
+        const int prev_m = dm == 1 ? 12 : dm - 1;
+        if (ty == prev_y && tm == prev_m) {
+            const std::chrono::year_month_day ymd{
+                std::chrono::year{ty},
+                std::chrono::month{static_cast<unsigned>(tm)},
+                std::chrono::day{static_cast<unsigned>(td)}
+            };
+            if (!ymd.ok())
+                return false;
+            const auto month_end =
+                std::chrono::sys_days{ymd.year() / ymd.month() / std::chrono::last};
+            int remaining_weekdays = 0;
+            for (auto cur = std::chrono::sys_days{ymd} + std::chrono::days{1}; cur <= month_end;
+                cur += std::chrono::days{1}) {
+                if (std::chrono::weekday{cur}.iso_encoding() < 6)
+                    ++remaining_weekdays;
+            }
+            return remaining_weekdays <= 8;
+        }
+    }
+    return false;
 }
 
 void FuturesContract::validate() const
