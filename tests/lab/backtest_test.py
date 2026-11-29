@@ -2660,6 +2660,91 @@ class BacktestSweeps(BacktestCase):
         # Margin stays identical because fee_multiplier affects commissions only.
         self.assertEqual(list(base["positions"]["margin"]), list(scaled["positions"]["margin"]))
 
+        # margin_multiplier scales required margin while leaving commissions unchanged,
+        # and intraday ctx.weights excludes unsettled positive floating profit so openings never exceed available().
+        def run_margin(m_mult: Decimal):
+            config = backtest.Config(
+                repository=str(self.repository), strategy="hold.HoldOne", params={},
+                symbols=(contract,), begin_day=DAYS[0].isoformat(), end_day=DAYS[3].isoformat(),
+                deposit=Decimal(1000000), costs=None, slippage_ticks=0,
+                max_order_lots=Decimal(100), max_gross_lots=Decimal(500),
+                max_contract_lots=Decimal(200), max_working_orders=32,
+                margin_multiplier=m_mult, dataset_version=version,
+            )
+            data = lab_data.Data(Dataset(self.directory), config.begin_day, config.end_day, version=version)
+            contracts, series, first = lab_data.prepare(data, config)
+            r = lab_data.R
+            engine = asterion_engine.Replay(
+                lab_data.raw(config.deposit), contracts, series,
+                (100 * r, 500 * r, 32, 200 * r),
+            )
+            symbols = {engine.unit(index): symbol for symbol, index in first.items()}
+            backtest.replay(engine, HoldOne(), symbols, contracts, config)
+            return backtest.tables(engine, contracts)
+
+        scaled_mgn = run_margin(Decimal("1.5"))
+        self.assertEqual(sum(Decimal(v) for v in scaled_mgn["fills"]["fee"]), base_fee)
+        self.assertEqual(
+            [Decimal(v) for v in scaled_mgn["positions"]["margin"]],
+            [(Decimal(v) * Decimal("1.5")).quantize(Decimal("0.01")) for v in base["positions"]["margin"]],
+        )
+
+        # Intraday unrealized profit: rb jumps +25% intraday before adding cu; weights must size off usable equity.
+        r = lab_data.R
+        t0 = 1_767_574_800_000_000_000
+        rb_bars = [
+            ("2026-01-05", t0, 3000 * r, 3000 * r, 3000 * r, 3000 * r, 1000 * r),
+            ("2026-01-05", t0 + 60_000_000_000, 3000 * r, 3750 * r, 3000 * r, 3750 * r, 1000 * r),
+            ("2026-01-05", t0 + 120_000_000_000, 3750 * r, 3750 * r, 3750 * r, 3750 * r, 1000 * r),
+        ]
+        cu_bars = [
+            ("2026-01-05", t0, 5000 * r, 5000 * r, 5000 * r, 5000 * r, 1000 * r),
+            ("2026-01-05", t0 + 60_000_000_000, 5000 * r, 5000 * r, 5000 * r, 5000 * r, 1000 * r),
+            ("2026-01-05", t0 + 120_000_000_000, 5000 * r, 5000 * r, 5000 * r, 5000 * r, 1000 * r),
+        ]
+        zero_costs = [0, 0, 0, 0, int(Decimal("0.10") * r), 0, 0, 0, int(Decimal("0.10") * r)]
+        intraday_contracts = [
+            dict(
+                venue="SHFE", symbol="SHFE/rb/2026-05", price_increment=r, quantity_increment=r,
+                multiplier=10 * r, costs=[dict(effective_from="2026-01-05", source="test", values=zero_costs)],
+                increments=[], slippage_ticks=0, price_limits=[], bars=rb_bars,
+                settlements=[("2026-01-05", 3750 * r)], open_interest={b[1]: 5000.0 for b in rb_bars},
+            ),
+            dict(
+                venue="SHFE", symbol="SHFE/cu/2026-05", price_increment=r, quantity_increment=r,
+                multiplier=5 * r, costs=[dict(effective_from="2026-01-05", source="test", values=zero_costs)],
+                increments=[], slippage_ticks=0, price_limits=[], bars=cu_bars,
+                settlements=[("2026-01-05", 5000 * r)], open_interest={b[1]: 5000.0 for b in cu_bars},
+            ),
+        ]
+
+        class HighLeverageIntraday(Strategy):
+            def __init__(self):
+                self.step_no = 0
+
+            def ready(self, ctx):
+                return True
+
+            def on_bars(self, ctx, bars):
+                self.step_no += 1
+                if self.step_no == 1:
+                    ctx.weights({"SHFE/rb/2026-05": 5.0, "SHFE/cu/2026-05": 0.0})
+                elif self.step_no == 2:
+                    ctx.weights({"SHFE/rb/2026-05": 5.0, "SHFE/cu/2026-05": 4.0})
+
+        eng = asterion_engine.Replay(100_000 * r, intraday_contracts, [], (100 * r, 500 * r, 32, 200 * r))
+        w_cfg = backtest.Config(
+            repository=str(self.repository), strategy="hl.HighLeverageIntraday", params={},
+            symbols=("SHFE/rb/2026-05", "SHFE/cu/2026-05"), begin_day="2026-01-05", end_day="2026-01-05",
+            deposit=Decimal(100000), costs=None, slippage_ticks=0,
+            max_order_lots=Decimal(100), max_gross_lots=Decimal(500),
+            max_contract_lots=Decimal(200), max_working_orders=32,
+            max_gross_weight=Decimal(10), max_net_weight=Decimal(10),
+            max_margin_ratio=Decimal("0.95"), minutes=1,
+        )
+        backtest.replay(eng, HighLeverageIntraday(), {0: "SHFE/rb/2026-05", 1: "SHFE/cu/2026-05"}, intraday_contracts, w_cfg)
+        self.assertEqual(eng.rejections, [])
+
     def test_intraday_diagnostics_attribute_china_futures_sessions(self):
         import polars as pl
         from asterion_lab import chart, diagnostics

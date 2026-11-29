@@ -212,6 +212,7 @@ def _resolve_backtest_spec(
             costs=None,
             slippage_ticks=int(costs["slippage_ticks"]),
             fee_multiplier=Decimal(str(costs.get("fee_multiplier", "1"))),
+            margin_multiplier=Decimal(str(costs.get("margin_multiplier", "1"))),
             max_order_lots=Decimal(risk["max_order_lots"]),
             max_gross_lots=Decimal(risk["max_gross_lots"]),
             max_contract_lots=Decimal(risk["max_contract_lots"]),
@@ -220,6 +221,8 @@ def _resolve_backtest_spec(
             max_net_weight=Decimal(risk.get("max_net_weight", "0")),
             max_margin_ratio=Decimal(risk.get("max_margin_ratio", "0")),
             min_rebalance_weight=Decimal(risk.get("min_rebalance_weight", "0")),
+            max_price_deviation=Decimal(risk.get("max_price_deviation", "0")),
+            max_daily_cancels_per_contract=int(risk.get("max_daily_cancels_per_contract", 0)),
             minutes=run_minutes,
             dataset_version=version_id,
         )

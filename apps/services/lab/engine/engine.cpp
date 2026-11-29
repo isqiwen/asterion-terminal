@@ -325,11 +325,20 @@ public:
                 current.rolls.push_back(
                     {roll[py::int_(0)].cast<std::string>(), roll[py::int_(1)].cast<std::size_t>()});
         }
-        if (limits.size() != 4)
+        if (limits.size() != 4 && limits.size() != 6)
             throw std::invalid_argument(
-                "limits are order lots, gross lots, working orders and contract lots");
-        OrderLimitsConfig
-            config{raw(limits[0]), raw(limits[1]), limits[2].cast<std::size_t>(), raw(limits[3])};
+                "limits are order lots, gross lots, working orders and contract lots (plus optional daily cancels and max price deviation)");
+        OrderLimitsConfig config{
+            raw(limits[0]),
+            raw(limits[1]),
+            limits[2].cast<std::size_t>(),
+            raw(limits[3]),
+            Decimal{},
+            Decimal{},
+            Decimal{},
+            limits.size() == 6 ? limits[4].cast<std::uint32_t>() : 0U,
+            limits.size() == 6 ? raw(limits[5]) : Decimal{}
+        };
         std::map<std::string, Decimal> revalued;
         for (const auto& [day, rate] : margins)
             revalued.emplace(day.cast<std::string>(), raw(rate));
@@ -448,8 +457,10 @@ public:
                     net_held});
             units.push_back(unit);
         }
+        const auto usable_equity =
+            std::min(account.balance(), account.balance() + account.unrealized());
         const auto targets = fixed_weight_targets(
-            account.balance() + account.unrealized(),
+            usable_equity,
             members,
             Decimal::from_raw(gross),
             Decimal::from_raw(net),

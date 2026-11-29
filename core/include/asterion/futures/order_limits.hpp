@@ -55,7 +55,9 @@ enum class RiskReason
     daily_loss,
     drawdown,
     margin_ratio,
-    daily_cancels
+    daily_cancels,
+    delivery_month,
+    price_deviation
 };
 
 constexpr std::string_view risk_reason_name(RiskReason reason) noexcept
@@ -81,6 +83,10 @@ constexpr std::string_view risk_reason_name(RiskReason reason) noexcept
             return "margin_ratio";
         case RiskReason::daily_cancels:
             return "daily_cancels";
+        case RiskReason::delivery_month:
+            return "delivery_month";
+        case RiskReason::price_deviation:
+            return "price_deviation";
     }
     return "invalid_context";
 }
@@ -107,6 +113,7 @@ struct OrderLimitsConfig
     Decimal max_drawdown = {};
     Decimal max_margin_ratio = {};
     std::uint32_t max_daily_cancels_per_contract = 0;
+    Decimal max_price_deviation = {};
 };
 
 Json encode_order_limits(const OrderLimitsConfig& config);
@@ -120,6 +127,11 @@ public:
     explicit OrderLimits(OrderLimitsConfig config);
     RiskDecision evaluate(const PreTradeRiskContext& context) const;
 
+    const OrderLimitsConfig& config() const noexcept
+    {
+        return config_;
+    }
+
 private:
     OrderLimitsConfig config_;
 };
@@ -128,6 +140,7 @@ RiskDecision assess_order(
     const OrderLimits& risk,
     const FuturesAccount& account,
     const LimitOrder& order,
-    Offset offset);
+    Offset offset,
+    std::uint32_t contract_daily_cancels = 0);
 
 } // namespace asterion

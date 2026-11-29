@@ -611,7 +611,10 @@ AccountCommand LiveAccountState::advance_strategy_target(
             if (!state.funds || state.funds_completed_at < strategy_->weights_accepted_at
                 || !state.positions_reconciled)
                 co_return;
-            if (state.funds->balance <= Decimal{})
+            const auto usable_equity = state.funds->position_profit > Decimal{}
+                ? state.funds->balance - state.funds->position_profit
+                : state.funds->balance;
+            if (usable_equity <= Decimal{})
                 throw std::invalid_argument("fixed-weight targets require positive equity");
             if (strategy_->budget->max_margin_ratio > Decimal{}) {
                 for (const auto& [id, weight] : strategy_->raw_weights) {
@@ -642,9 +645,9 @@ AccountCommand LiveAccountState::advance_strategy_target(
                     strategy_->budget->max_margin_ratio,
                     implied_margin,
                     Rounding::toward_zero);
-            // CTP Balance already includes position profit. Freeze this response
-            // once for the batch; fills and later funds reports cannot resize it.
-            strategy_->frozen_equity = state.funds->balance;
+            // Exclude unsettled positive position profit, matching CTP available funds.
+            // Freeze once for the batch; fills and later funds reports cannot resize it.
+            strategy_->frozen_equity = usable_equity;
             strategy_->frozen_margin_scale = scale;
         }
         const auto now = steady_now(*clock_);

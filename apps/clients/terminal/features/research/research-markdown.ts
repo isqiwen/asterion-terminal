@@ -16,7 +16,12 @@ export function formatRunSummaryMarkdown(
   const rec = record as {
     strategy?: { id?: string; commit?: string };
     params?: Record<string, unknown>;
-    costs?: { deposit?: string; slippage_ticks?: number; fee_multiplier?: string | number };
+    costs?: {
+      deposit?: string;
+      slippage_ticks?: number;
+      fee_multiplier?: string | number;
+      margin_multiplier?: string | number;
+    };
     data?: {
       dataset_version?: string;
       symbols?: string[];

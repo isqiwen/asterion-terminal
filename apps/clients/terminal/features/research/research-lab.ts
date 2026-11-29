@@ -46,6 +46,7 @@ export type RunForm = {
   deposit: string;
   slippage: string;
   feeMultiplier: string;
+  marginMultiplier: string;
   maxOrderLots: string;
   maxContractLots: string;
   maxGrossLots: string;
@@ -79,6 +80,7 @@ export function defaultForm(): RunForm {
     deposit: "1000000",
     slippage: "1",
     feeMultiplier: "1",
+    marginMultiplier: "1",
     maxOrderLots: "100",
     maxContractLots: "500",
     maxGrossLots: "2000",
@@ -110,6 +112,7 @@ const scopeFields = [
   "deposit",
   "slippage",
   "feeMultiplier",
+  "marginMultiplier",
   "maxOrderLots",
   "maxContractLots",
   "maxGrossLots",
@@ -150,6 +153,8 @@ export function sameScope(a: ScopeFields, b: ScopeFields) {
     if (field === "symbols") return sameSymbolList(a.symbols, b.symbols);
     if (field === "feeMultiplier")
       return Number(a.feeMultiplier || 1) === Number(b.feeMultiplier || 1);
+    if (field === "marginMultiplier")
+      return Number(a.marginMultiplier || 1) === Number(b.marginMultiplier || 1);
     const [x, y] = [a[field], b[field]];
     return (
       x === y ||
@@ -179,6 +184,7 @@ export function onScope(form: RunForm, run: RunSummary, begin: string, end: stri
     same(form.deposit, settings.deposit) &&
     Number(form.slippage) === settings.slippageTicks &&
     Number(form.feeMultiplier || 1) === Number(settings.feeMultiplier?.text || 1) &&
+    Number(form.marginMultiplier || 1) === Number(settings.marginMultiplier?.text || 1) &&
     same(form.maxOrderLots, settings.limits?.maxOrderLots) &&
     same(form.maxContractLots, settings.limits?.maxContractLots) &&
     same(form.maxGrossLots, settings.limits?.maxGrossLots) &&
@@ -243,7 +249,12 @@ export function slippageStressBase(detail: RunDetail, fallbackRepository: string
     strategy?: { id?: string; repository?: string };
     params?: Record<string, unknown>;
     data?: { symbols?: string[]; begin_day?: string; end_day?: string; bars?: { period?: string } };
-    costs?: { deposit?: string; slippage_ticks?: number; fee_multiplier?: string | number };
+    costs?: {
+      deposit?: string;
+      slippage_ticks?: number;
+      fee_multiplier?: string | number;
+      margin_multiplier?: string | number;
+    };
     risk?: Record<string, string | number>;
     statistics?: {
       annual_periods?: number | null;
@@ -276,6 +287,7 @@ export function slippageStressBase(detail: RunDetail, fallbackRepository: string
     deposit: decimal(String(rec.costs?.deposit ?? "1000000")),
     slippageTicks: Number(rec.costs?.slippage_ticks ?? 0),
     feeMultiplier: decimal(String(rec.costs?.fee_multiplier ?? "1")),
+    marginMultiplier: decimal(String(rec.costs?.margin_multiplier ?? "1")),
     limits: {
       maxOrderLots: decimal(String(risk.max_order_lots ?? "100")),
       maxContractLots: decimal(String(risk.max_contract_lots ?? "500")),
@@ -340,6 +352,7 @@ export function formFromRun(detail: RunDetail): { strategy: string; form: RunFor
       deposit: String(record.costs?.deposit ?? base.deposit),
       slippage: String(record.costs?.slippage_ticks ?? base.slippage),
       feeMultiplier: String(record.costs?.fee_multiplier ?? base.feeMultiplier),
+      marginMultiplier: String(record.costs?.margin_multiplier ?? base.marginMultiplier),
       maxOrderLots: lots(record.risk?.max_order_lots),
       maxContractLots: lots(record.risk?.max_contract_lots),
       maxGrossLots: lots(record.risk?.max_gross_lots),
@@ -404,6 +417,7 @@ export function runRequest(
     deposit: decimal(form.deposit),
     slippageTicks: Number(form.slippage),
     feeMultiplier: form.feeMultiplier.trim() ? decimal(form.feeMultiplier) : decimal("1"),
+    marginMultiplier: form.marginMultiplier.trim() ? decimal(form.marginMultiplier) : decimal("1"),
     limits: {
       maxOrderLots: decimal(form.maxOrderLots),
       maxGrossLots: decimal(form.maxGrossLots),

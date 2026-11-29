@@ -244,6 +244,7 @@ void Replay::issue(const Bar& bar)
         pending_[bar.contract] = PaperExecution::Target{
             "strategy." + std::to_string(bar.index),
             *quantity,
+            bar.bar.close,
             bar.bar.close
         };
 }

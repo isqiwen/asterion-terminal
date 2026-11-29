@@ -2,6 +2,7 @@
 #include <asterion/futures/account.hpp>
 #include <asterion/futures/order_limits.hpp>
 #include <functional>
+#include <map>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -89,6 +90,7 @@ public:
     {
         std::string order_id;
         Decimal quantity, limit_price;
+        std::optional<Decimal> reference_price = {};
     };
 
     // One price per contract, ordered as account().contracts(); a contract
@@ -239,6 +241,10 @@ private:
     std::string last_settled_day_;
     std::uint64_t revision_ = 0;
     bool running_ = false;
+    std::string cancel_day_;
+    std::map<InstrumentId, std::uint32_t> daily_cancels_;
+    std::optional<Decimal> submit_reference_price_;
+    std::optional<Decimal> submit_bar_open_;
 };
 
 // The single event order of a portfolio replay: bar time, then contract order.

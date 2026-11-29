@@ -72,11 +72,19 @@ def run_settings(item, settings: dict):
     item.deposit.text = costs["deposit"]
     item.slippage_ticks = costs["slippage_ticks"]
     item.fee_multiplier.text = str(costs.get("fee_multiplier", "1"))
+    item.margin_multiplier.text = str(costs.get("margin_multiplier", "1"))
     for name in ("max_order_lots", "max_gross_lots", "max_contract_lots"):
         getattr(item.limits, name).text = risk[name]
     item.limits.max_working_orders = risk["max_working_orders"]
-    for name in ("max_gross_weight", "max_net_weight", "max_margin_ratio", "min_rebalance_weight"):
+    for name in (
+        "max_gross_weight",
+        "max_net_weight",
+        "max_margin_ratio",
+        "min_rebalance_weight",
+        "max_price_deviation",
+    ):
         getattr(item, name).text = risk.get(name, "0")
+    item.max_daily_cancels_per_contract = int(risk.get("max_daily_cancels_per_contract", 0))
     item.periods_per_year = statistics["annual_periods"] or 0
     item.zero_risk_free_rate = statistics["zero_risk_free"]
     item.holdout_day = statistics["holdout_day"]

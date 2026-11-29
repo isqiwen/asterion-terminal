@@ -638,13 +638,24 @@ test("experiment annotations, verdicts, drawdowns, histogram, deltas, and AI sum
 });
 
 test("feeMultiplier round-trips through runRequest, formFromRun, sameScope, and onScope", () => {
-  const form = { ...defaultForm(), symbols: "SHFE/rb", feeMultiplier: "1.5" };
+  const form = {
+    ...defaultForm(),
+    symbols: "SHFE/rb",
+    feeMultiplier: "1.5",
+    marginMultiplier: "1.2",
+  };
   const { run } = runRequest(form, "/repo", "ma_cross.MaCross", [], "r-fee");
   expect(run.feeMultiplier?.text).toBe("1.5");
+  expect(run.marginMultiplier?.text).toBe("1.2");
   expect(sameScope(scopeOf(form), scopeOf({ ...form, feeMultiplier: "1.50" }))).toBe(true);
+  expect(sameScope(scopeOf(form), scopeOf({ ...form, marginMultiplier: "1.20" }))).toBe(true);
   expect(sameScope(scopeOf(form), scopeOf({ ...form, feeMultiplier: "1" }))).toBe(false);
+  expect(sameScope(scopeOf(form), scopeOf({ ...form, marginMultiplier: "1" }))).toBe(false);
   expect(
-    sameScope(scopeOf({ ...form, feeMultiplier: "" }), scopeOf({ ...form, feeMultiplier: "1" })),
+    sameScope(
+      scopeOf({ ...form, feeMultiplier: "", marginMultiplier: "" }),
+      scopeOf({ ...form, feeMultiplier: "1", marginMultiplier: "1" }),
+    ),
   ).toBe(true);
 
   const detail = create(RunDetailSchema, {
@@ -659,6 +670,7 @@ test("feeMultiplier round-trips through runRequest, formFromRun, sameScope, and 
         deposit: { text: "1000000" },
         slippageTicks: 1,
         feeMultiplier: { text: "1.5" },
+        marginMultiplier: { text: "1.2" },
         limits: {
           maxOrderLots: { text: "100" },
           maxContractLots: { text: "500" },
@@ -680,7 +692,12 @@ test("feeMultiplier round-trips through runRequest, formFromRun, sameScope, and 
         end_day: "2026-01-31",
         bars: { period: "day" },
       },
-      costs: { deposit: "1000000", slippage_ticks: 1, fee_multiplier: "1.5" },
+      costs: {
+        deposit: "1000000",
+        slippage_ticks: 1,
+        fee_multiplier: "1.5",
+        margin_multiplier: "1.2",
+      },
       risk: {
         max_order_lots: "100",
         max_contract_lots: "500",
@@ -694,5 +711,9 @@ test("feeMultiplier round-trips through runRequest, formFromRun, sameScope, and 
   expect(
     onScope({ ...form, feeMultiplier: "2" }, detail.summary!, "2026-01-01", "2026-01-31"),
   ).toBe(false);
+  expect(
+    onScope({ ...form, marginMultiplier: "1.5" }, detail.summary!, "2026-01-01", "2026-01-31"),
+  ).toBe(false);
   expect(formFromRun(detail).form.feeMultiplier).toBe("1.5");
+  expect(formFromRun(detail).form.marginMultiplier).toBe("1.2");
 });

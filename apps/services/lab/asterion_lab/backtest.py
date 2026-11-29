@@ -87,8 +87,11 @@ class Config:
     max_net_weight: Decimal = Decimal(0)
     max_margin_ratio: Decimal = Decimal(0)
     min_rebalance_weight: Decimal = Decimal(0)
-    # Multiplier applied to exchange commission fees (margins unchanged).
+    # Multipliers applied to exchange commission fees and margin rates.
     fee_multiplier: Decimal = Decimal(1)
+    margin_multiplier: Decimal = Decimal(1)
+    max_price_deviation: Decimal = Decimal(0)
+    max_daily_cancels_per_contract: int = 0
     # Statistics: periods in a year, and an explicitly zero risk-free rate;
     # without them the annual figures and the Sharpe ratio stay absent.
     annual_periods: float | None = None
@@ -475,6 +478,7 @@ def costs_record(config: Config) -> dict:
     return {
         "fees": "exchange settlement parameters of each trading day",
         "fee_multiplier": format(config.fee_multiplier.normalize(), "f"),
+        "margin_multiplier": format(config.margin_multiplier.normalize(), "f"),
         "slippage_ticks": config.slippage_ticks,
         "deposit": str(config.deposit),
     }
@@ -490,6 +494,8 @@ def risk_record(config: Config) -> dict:
         "max_gross_lots": str(config.max_gross_lots),
         "max_contract_lots": str(config.max_contract_lots),
         "max_working_orders": config.max_working_orders,
+        "max_price_deviation": str(config.max_price_deviation),
+        "max_daily_cancels_per_contract": config.max_daily_cancels_per_contract,
     }
 
 
@@ -654,6 +660,7 @@ def run(directory: Path, identity: str, config: Config, started=lambda: None, *,
             config.end_day,
             config.minutes,
             config.fee_multiplier,
+            config.margin_multiplier,
             config.costs,
         )
         if cache is not None and cache.get("prep_key") == prep_key:
@@ -677,6 +684,8 @@ def run(directory: Path, identity: str, config: Config, started=lambda: None, *,
                 raw(config.max_gross_lots),
                 config.max_working_orders,
                 raw(config.max_contract_lots),
+                config.max_daily_cancels_per_contract,
+                raw(config.max_price_deviation),
             ),
         )
         symbols = {engine.unit(index): symbol for symbol, index in first.items()}
@@ -765,6 +774,12 @@ def config_of(admitted) -> Config:
     fee_multiplier = number("fee_multiplier", request.fee_multiplier.text or "1")
     if fee_multiplier < 0:
         raise ValueError("fee_multiplier must be nonnegative")
+    margin_multiplier = number("margin_multiplier", request.margin_multiplier.text or "1")
+    if margin_multiplier <= 0:
+        raise ValueError("margin_multiplier must be positive")
+    max_price_deviation = number("max_price_deviation", request.max_price_deviation.text or "0")
+    if max_price_deviation < 0 or max_price_deviation >= 1:
+        raise ValueError("max_price_deviation must be in [0, 1)")
     return Config(
         repository=request.repository,
         strategy=request.strategy,
@@ -784,6 +799,9 @@ def config_of(admitted) -> Config:
         max_margin_ratio=number("max_margin_ratio", request.max_margin_ratio.text or "0"),
         min_rebalance_weight=number("min_rebalance_weight", request.min_rebalance_weight.text or "0"),
         fee_multiplier=fee_multiplier,
+        margin_multiplier=margin_multiplier,
+        max_price_deviation=max_price_deviation,
+        max_daily_cancels_per_contract=request.max_daily_cancels_per_contract,
         annual_periods=request.periods_per_year or None,
         zero_risk_free=request.zero_risk_free_rate,
         holdout_day=request.holdout_day,

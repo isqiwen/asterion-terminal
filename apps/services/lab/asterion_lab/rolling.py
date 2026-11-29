@@ -280,9 +280,18 @@ def run(
                                       {**config.params, **row["params"]}) for row in members]
         contracts, series, first = lab_data.prepare(data, config)
         engine = asterion_engine.Replay(
-            raw(config.deposit), contracts, series,
-            (raw(config.max_order_lots), raw(config.max_gross_lots), config.max_working_orders,
-             raw(config.max_contract_lots)))
+            raw(config.deposit),
+            contracts,
+            series,
+            (
+                raw(config.max_order_lots),
+                raw(config.max_gross_lots),
+                config.max_working_orders,
+                raw(config.max_contract_lots),
+                config.max_daily_cancels_per_contract,
+                raw(config.max_price_deviation),
+            ),
+        )
         symbols = {engine.unit(index): symbol for symbol, index in first.items()}
         follow(engine, strategies, symbols, contracts, followed, config)
         backtest.held_without_prices(engine, contracts)

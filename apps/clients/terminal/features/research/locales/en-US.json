@@ -531,6 +531,8 @@
   "无留出衰减、成本过载、拒单或实盘流缺口警示": "No holdout decay, cost drag, rejection, or live-feed warnings",
   "佣金倍率": "Fee multiplier",
   "佣金 ×{mult}": "Fees ×{mult}",
+  "保证金倍率": "Margin multiplier",
+  "保证金 ×{mult}": "Margin ×{mult}",
   "统计显著性与稳健性": "Statistical significance & robustness",
   "PSR 置信度": "PSR confidence",
   "Newey-West t": "Newey-West t",

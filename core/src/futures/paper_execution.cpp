@@ -1,12 +1,33 @@
+#include <asterion/futures/futures.hpp>
 #include <asterion/futures/paper_execution.hpp>
 #include <asterion/futures/position_target.hpp>
 #include <asterion/futures/trading_days.hpp>
 #include <algorithm>
 #include <queue>
 #include <stdexcept>
+#include <utility>
 
 namespace asterion {
 namespace {
+
+std::pair<std::string, std::string>
+product_and_delivery(const Instrument& inst, std::string_view trading_day)
+{
+    const auto& sym = inst.id.symbol;
+    const auto first = sym.find('/'), second = sym.rfind('/');
+    if (first != std::string::npos && second != first)
+        return {sym.substr(first + 1, second - first - 1), sym.substr(second + 1)};
+    const auto digits_at = sym.find_first_of("0123456789");
+    if (digits_at != std::string::npos && digits_at > 0 && trading_day.size() >= 4) {
+        const auto product = sym.substr(0, digits_at);
+        if (is_dated_futures_symbol(inst.id.venue, product, sym))
+            return {
+                product,
+                FuturesContract{inst, product, {}}.delivery_month_for(inst.id, trading_day)
+            };
+    }
+    return {};
+}
 
 template <class Data>
 const MarketBar& bar_of(const Data& data, const PaperExecution::Event& event)
@@ -168,7 +189,39 @@ void PaperExecution::submit(LimitOrder order, Offset offset)
     require_running();
     if (cursor_ == size())
         throw std::invalid_argument("replay has finished; no new orders accepted");
-    const auto decision = assess_order(risk_, account_, order, offset);
+    const auto& active_day = bar(event(cursor_)).trading_day;
+    if (active_day != cancel_day_) {
+        cancel_day_ = active_day;
+        daily_cancels_.clear();
+    }
+    const auto c_idx = account_.contract_index(order.instrument);
+    const auto& inst = account_.contracts()[c_idx].instrument;
+    if (offset == Offset::open) {
+        const auto [product, delivery_month] = product_and_delivery(inst, active_day);
+        if (!product.empty() && !delivery_month.empty()
+            && natural_person_open_prohibited(
+                order.instrument.venue,
+                product,
+                delivery_month,
+                active_day))
+            throw PaperRiskRejected(RiskReason::delivery_month);
+    }
+    if (risk_.config().max_price_deviation > Decimal{}) {
+        const auto ref = (offset == Offset::open && submit_reference_price_)
+            ? submit_reference_price_
+            : submit_bar_open_;
+        if (ref && *ref > Decimal{}) {
+            const auto distance =
+                order.limit_price > *ref ? order.limit_price - *ref : *ref - order.limit_price;
+            const auto bound =
+                multiply(*ref, risk_.config().max_price_deviation, Rounding::toward_zero);
+            if (distance > bound)
+                throw PaperRiskRejected(RiskReason::price_deviation);
+        }
+    }
+    const auto cancels_it = daily_cancels_.find(order.instrument);
+    const auto cancels = cancels_it == daily_cancels_.end() ? 0U : cancels_it->second;
+    const auto decision = assess_order(risk_, account_, order, offset, cancels);
     if (!decision.allowed())
         throw PaperRiskRejected(decision.reason);
     try {
@@ -182,7 +235,17 @@ void PaperExecution::submit(LimitOrder order, Offset offset)
 void PaperExecution::cancel(const std::string& id)
 {
     require_running();
+    std::optional<InstrumentId> target_id;
+    for (const auto index : account_.working_orders()) {
+        const auto& item = account_.orders()[index];
+        if (item.order.request().id == id) {
+            target_id = item.order.request().instrument;
+            break;
+        }
+    }
     account_.cancel(id);
+    if (target_id)
+        ++daily_cancels_[*target_id];
     ++revision_;
 }
 
@@ -259,9 +322,15 @@ RiskDecision PaperExecution::advance(const std::optional<Target>& target)
     }
     RiskDecision result{RiskReason::allowed};
     const auto previous_revision = revision_;
+    const auto prev_cancel_day = cancel_day_;
+    const auto prev_cancels = daily_cancels_;
     auto batch = account_.transaction();
     try {
         auto& next = account_;
+        if (bar.trading_day != cancel_day_) {
+            cancel_day_ = bar.trading_day;
+            daily_cancels_.clear();
+        }
         if (new_terms)
             enter_day(bar.trading_day);
         // All simultaneous opens are known before any target trades. Closes arrive after all fills.
@@ -287,6 +356,8 @@ RiskDecision PaperExecution::advance(const std::optional<Target>& target)
         ++revision_;
     } catch (...) {
         revision_ = previous_revision;
+        cancel_day_ = prev_cancel_day;
+        daily_cancels_ = prev_cancels;
         throw;
     }
     return result;
@@ -331,6 +402,7 @@ RiskDecision PaperExecution::match(
             const auto id = item.order.request().id;
             if (item.offset == Offset::open && next.available() < Decimal{}) {
                 next.cancel(id);
+                ++daily_cancels_[instrument];
                 continue;
             }
             const auto quantity = std::min(liquidity, item.order.remaining_quantity());
@@ -339,6 +411,19 @@ RiskDecision PaperExecution::match(
         }
     };
     if (target) {
+        struct ScopedReference
+        {
+            PaperExecution& self;
+
+            ~ScopedReference()
+            {
+                self.submit_reference_price_.reset();
+                self.submit_bar_open_.reset();
+            }
+        } scoped{*this};
+
+        submit_reference_price_ = target->reference_price;
+        submit_bar_open_ = bar.open;
         auto quantity = target->quantity;
         if (reduce_only) {
             const auto held = held_quantity(instrument);
@@ -357,6 +442,9 @@ RiskDecision PaperExecution::match(
                     case RiskReason::gross_quantity:
                     case RiskReason::working_orders:
                     case RiskReason::insufficient_funds:
+                    case RiskReason::daily_cancels:
+                    case RiskReason::delivery_month:
+                    case RiskReason::price_deviation:
                         result.reason = rejection.reason();
                         break;
                     default:
@@ -425,8 +513,14 @@ std::vector<RiskDecision> PaperExecution::advance_targets(
         return decisions;
     }
     const auto previous_revision = revision_;
+    const auto prev_cancel_day = cancel_day_;
+    const auto prev_cancels = daily_cancels_;
     auto batch = account_.transaction();
     try {
+        if (day != cancel_day_) {
+            cancel_day_ = day;
+            daily_cancels_.clear();
+        }
         if (new_terms)
             enter_day(day);
         std::vector<Decimal> liquidity;
@@ -474,6 +568,8 @@ std::vector<RiskDecision> PaperExecution::advance_targets(
         ++revision_;
     } catch (...) {
         revision_ = previous_revision;
+        cancel_day_ = prev_cancel_day;
+        daily_cancels_ = prev_cancels;
         throw;
     }
     return decisions;
@@ -559,7 +655,10 @@ void PaperExecution::cancel_open_orders()
     require_running();
     // Cancelling a working order cannot fail, so the loop is all-or-nothing.
     while (!account_.working_orders().empty()) {
-        account_.cancel(account_.orders()[*account_.working_orders().begin()].order.request().id);
+        const auto& req = account_.orders()[*account_.working_orders().begin()].order.request();
+        const auto inst = req.instrument;
+        account_.cancel(req.id);
+        ++daily_cancels_[inst];
         ++revision_;
     }
 }
@@ -573,6 +672,7 @@ void PaperExecution::cancel_open_orders(const InstrumentId& instrument)
         const auto& item = account_.orders()[*pending++];
         if (item.order.request().instrument == instrument) {
             account_.cancel(item.order.request().id);
+            ++daily_cancels_[instrument];
             ++revision_;
         }
     }
@@ -616,27 +716,39 @@ void PaperExecution::reconcile_target(
     // copying the completed order/fill history. Risk checks keep the same order.
     auto batch = account_.transaction();
     const auto previous_revision = revision_;
+    const auto prev_cancels = daily_cancels_;
+    const DayPriceLimits* day_limits = cursor_ < size()
+        ? price_limits_on(data_->contracts[index], bar(event(cursor_)).trading_day)
+        : nullptr;
     try {
         for (auto pending = account_.working_orders().begin();
             pending != account_.working_orders().end();) {
-            const auto index = *pending++;
-            const auto& item = account_.orders()[index];
-            if (item.order.request().instrument == instrument)
+            const auto w_idx = *pending++;
+            const auto& item = account_.orders()[w_idx];
+            if (item.order.request().instrument == instrument) {
                 account_.cancel(item.order.request().id);
+                ++daily_cancels_[instrument];
+            }
         }
-        for (const auto& order : orders)
-            // The limit lies the slippage beyond the price a bar must reach.
+        for (const auto& order : orders) {
+            // The limit lies the slippage beyond the price a bar must reach, clamped to daily limits.
+            auto limit_price = order.side == Side::buy
+                ? quantize(price, increment, Rounding::ceiling) + slippage
+                : quantize(price, increment, Rounding::floor) - slippage;
+            if (day_limits)
+                limit_price =
+                    std::clamp(limit_price, day_limits->lower_limit, day_limits->upper_limit);
             submit(
                 {order_id + std::string(order.suffix),
                     instrument,
                     order.side,
                     std::min(order.quantity, leg),
-                    order.side == Side::buy
-                        ? quantize(price, increment, Rounding::ceiling) + slippage
-                        : quantize(price, increment, Rounding::floor) - slippage},
+                    limit_price},
                 order.offset);
+        }
     } catch (...) {
         revision_ = previous_revision;
+        daily_cancels_ = prev_cancels;
         throw;
     }
     batch.commit();

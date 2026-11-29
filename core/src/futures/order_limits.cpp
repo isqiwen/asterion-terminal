@@ -13,9 +13,10 @@ void OrderLimitsConfig::validate() const
     if (max_contract_quantity > max_gross_quantity)
         throw std::invalid_argument("contract risk limit cannot exceed account gross limit");
     if (max_daily_loss < Decimal{} || max_drawdown < Decimal{} || max_margin_ratio < Decimal{}
-        || max_margin_ratio > Decimal::parse("1"))
+        || max_margin_ratio > Decimal::parse("1") || max_price_deviation < Decimal{}
+        || max_price_deviation >= Decimal::parse("1"))
         throw std::invalid_argument(
-            "account loss, drawdown and margin ratio limits must be nonnegative and margin ratio at most 1");
+            "account loss, drawdown, margin ratio and price deviation limits must be nonnegative and within bounds");
 }
 
 Json encode_order_limits(const OrderLimitsConfig& config)
@@ -209,7 +210,8 @@ RiskDecision assess_order(
     const OrderLimits& risk,
     const FuturesAccount& account,
     const LimitOrder& order,
-    Offset offset)
+    Offset offset,
+    std::uint32_t contract_daily_cancels)
 {
     const auto& instrument =
         account.contracts()[account.contract_index(order.instrument)].instrument;
@@ -224,7 +226,9 @@ RiskDecision assess_order(
             item.offset,
             item.order.remaining_quantity());
     }
-    return risk.evaluate(exposure.context(instrument, order, offset));
+    auto ctx = exposure.context(instrument, order, offset);
+    ctx.contract_daily_cancels = contract_daily_cancels;
+    return risk.evaluate(ctx);
 }
 
 } // namespace asterion

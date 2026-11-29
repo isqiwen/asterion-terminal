@@ -385,8 +385,12 @@ message Backtest {
   string holdout_day = 17;
   common.Decimal max_margin_ratio = 18;
   common.Decimal min_rebalance_weight = 19;
-  // Multiplier applied to exchange commission fees; empty defaults to 1 (margins unchanged).
+  // Multiplier applied to exchange commission fees; empty defaults to 1.
   common.Decimal fee_multiplier = 20;
+  // Multiplier applied to exchange margin rates; empty defaults to 1.
+  common.Decimal margin_multiplier = 21;
+  common.Decimal max_price_deviation = 22;
+  uint32 max_daily_cancels_per_contract = 23;
 }
 
 message RunId {
@@ -437,6 +441,9 @@ message RunSettings {
   bool zero_risk_free_rate = 9;
   string holdout_day = 10;
   common.Decimal fee_multiplier = 11;
+  common.Decimal margin_multiplier = 12;
+  common.Decimal max_price_deviation = 13;
+  uint32 max_daily_cancels_per_contract = 14;
 }
 
 message RunSummary {

@@ -701,3 +701,106 @@ TEST(Replay, ThinTradedBarAllowsSingleLotReductionInsteadOfDeadlockingRollAndPor
     EXPECT_EQ(positions[1].instrument.symbol, "cu2605");
     EXPECT_EQ(positions[1].quantity, d("2"));
 }
+
+TEST(Replay, DeliveryMonthDailyCancelsAndGapPriceDeviationEnforceLiveParity)
+{
+    // 1) Natural-person delivery-month open ban blocks SHFE/rb2601 on 2026-01-05 while allowing cash-settled INE/ec2601.
+    auto physical = contract("rb2601", {100, 102});
+    auto cash_settled = contract("ec2601", {100, 102});
+    cash_settled.terms.instrument.id.venue = "INE";
+    {
+        Replay replay(
+            d("1000000"),
+            {physical, cash_settled},
+            {settled(physical), settled(cash_settled)},
+            {},
+            limits());
+        Seen seen;
+        replay.next(seen);
+        replay.want(0, d("1"));
+        replay.want(1, d("1"));
+        replay.decide();
+        replay.settle(seen);
+        seen.decisions.clear();
+        replay.next(seen);
+        ASSERT_EQ(seen.decisions.size(), 2U);
+        EXPECT_EQ(seen.decisions[0].reason, RiskReason::delivery_month);
+        EXPECT_TRUE(seen.decisions[1].allowed());
+        ASSERT_EQ(replay.execution().account().positions().size(), 1U);
+        EXPECT_EQ(replay.execution().account().positions()[0].instrument.symbol, "ec2601");
+    }
+
+    // 2) Daily cancel limit blocks repeated intraday openings after an unfilled bar cancel and resets next day.
+    {
+        auto intraday = contract("rb2605", {100});
+        const auto t0 = intraday.bars[0].timestamp_ns - 180'000'000'000LL;
+        intraday.bars = {
+            {days[0], t0, d("100"), d("101"), d("99"), d("100"), d("1000")},
+            {days[0], t0 + 60'000'000'000LL, d("100"), d("100"), d("100"), d("100"), d("0")},
+            {days[0], t0 + 120'000'000'000LL, d("100"), d("101"), d("99"), d("100"), d("1000")},
+            {days[1],
+                trading_day_close_ns(days[1]),
+                d("100"),
+                d("101"),
+                d("99"),
+                d("100"),
+                d("1000")}
+        };
+        OrderLimitsConfig cancel_limits{d("10"), d("10"), 10, d("10"), {}, {}, {}, 1U};
+        Replay replay(
+            d("1000000"),
+            {intraday},
+            {{{days[0], d("100")}, {days[1], d("100")}}},
+            {},
+            cancel_limits);
+        Seen seen;
+        replay.next(seen); // bar 0
+        replay.want(0, d("1"));
+        replay.decide();
+        replay.next(
+            seen); // bar 1 (volume 0 -> unfilled working order cancelled at end of bar -> cancels = 1)
+        replay.decide();
+        seen.decisions.clear();
+        replay.next(seen); // bar 2 (same day -> blocked by daily_cancels == 1)
+        ASSERT_EQ(seen.decisions.size(), 1U);
+        EXPECT_EQ(seen.decisions[0].reason, RiskReason::daily_cancels);
+        EXPECT_TRUE(replay.execution().account().positions().empty());
+        replay.decide();
+        replay.settle(seen);
+        seen.decisions.clear();
+        replay.next(seen); // next trading_day -> daily_cancels reset -> fills!
+        ASSERT_EQ(seen.decisions.size(), 1U);
+        EXPECT_TRUE(seen.decisions[0].allowed());
+        EXPECT_EQ(replay.execution().account().positions().size(), 1U);
+    }
+
+    // 3) Gap max_price_deviation rejects opening into an adverse >5% overnight gap while allowing closing exits.
+    {
+        auto gapping = contract("rb2605", {100, 108, 108, 95});
+        OrderLimitsConfig dev_limits{d("10"), d("10"), 10, d("10"), {}, {}, {}, 0U, d("0.05")};
+        Replay replay(d("1000000"), {gapping}, {settled(gapping)}, {}, dev_limits);
+        Seen seen;
+        replay.next(seen); // close 100
+        replay.want(0, d("1"));
+        replay.decide();
+        replay.settle(seen);
+        seen.decisions.clear();
+        replay.next(seen); // open 108 (+8% > 5%) -> opening rejected!
+        ASSERT_EQ(seen.decisions.size(), 1U);
+        EXPECT_EQ(seen.decisions[0].reason, RiskReason::price_deviation);
+        EXPECT_TRUE(replay.execution().account().positions().empty());
+        // Decide at 108 -> next day opens at 108 (0% gap) -> opens +1; then want 0 -> day 3 gaps -12% to 95 -> close still fills!
+        replay.decide();
+        replay.settle(seen);
+        replay.next(seen);
+        ASSERT_EQ(replay.execution().account().positions().size(), 1U);
+        replay.want(0, d("0"));
+        replay.decide();
+        replay.settle(seen);
+        seen.decisions.clear();
+        replay.next(seen);
+        ASSERT_EQ(seen.decisions.size(), 1U);
+        EXPECT_TRUE(seen.decisions[0].allowed());
+        EXPECT_TRUE(replay.execution().account().positions().empty());
+    }
+}

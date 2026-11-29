@@ -83,6 +83,12 @@ def _scale_fee_raw(value_raw: int, multiplier: Decimal) -> int:
     return scale_fee(Decimal(value_raw).scaleb(-8), multiplier)
 
 
+def _scale_margin_raw(value_raw: int, multiplier: Decimal) -> int:
+    if multiplier == 1:
+        return value_raw
+    return min(R, scale_fee(Decimal(value_raw).scaleb(-8), multiplier))
+
+
 def _limit_units_raw(units: int, tick: int) -> int:
     above = units + R // 1000
     return above if above % tick == 0 and units % tick else units
@@ -560,6 +566,7 @@ class Data:
         contract: str,
         days: list,
         fee_multiplier: Decimal = Decimal(1),
+        margin_multiplier: Decimal = Decimal(1),
     ) -> list:
         """The contract's exchange margin and fees on each of `days` (ascending), from the
         version's settlement parameters, as the engine's dated costs. A fee the exchange
@@ -614,7 +621,7 @@ class Data:
             has_today = today_rate_r is not None and today_per_lot_r is not None
             # As COSTS names them, plus short_margin_rate: closing yesterday costs what opening does;
             # missing close-today fees stay None and fail only if a close-today trade occurs.
-            # fee_multiplier scales commission fees only; margin rates stay exact exchange rates.
+            # fee_multiplier scales commission fees; margin_multiplier scales margin rates (capped at 1).
             fee_per = _scale_fee_raw(per_lot_r, fee_multiplier)
             fee_rate = _scale_fee_raw(rate_r, fee_multiplier)
             costs = [
@@ -622,11 +629,11 @@ class Data:
                 fee_per,
                 _scale_fee_raw(today_per_lot_r, fee_multiplier) if has_today else None,
                 fee_per,
-                long_r,
+                _scale_margin_raw(long_r, margin_multiplier),
                 fee_rate,
                 _scale_fee_raw(today_rate_r, fee_multiplier) if has_today else None,
                 fee_rate,
-                short_r,
+                _scale_margin_raw(short_r, margin_multiplier),
             ]
             if not schedule or schedule[-1]["values"] != costs:
                 schedule.append(dict(effective_from=day, source="warehouse", values=costs))
@@ -782,7 +789,13 @@ def contract_input(
             if increments[day] != current:
                 current = increments[day]
                 changes.append((day, current))
-        costs = data.costs(exchange, contract, tick_days, config.fee_multiplier)
+        costs = data.costs(
+            exchange,
+            contract,
+            tick_days,
+            config.fee_multiplier,
+            getattr(config, "margin_multiplier", Decimal(1)),
+        )
     else:
         # A replay that trades nothing prices every contract from its first day on.
         initial, changes = 1, []

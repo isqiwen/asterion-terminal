@@ -33,6 +33,7 @@ const costFields = [
   ["初始资金", "deposit", ""],
   ["滑点（跳）", "slippage", ""],
   ["佣金倍率", "feeMultiplier", "1"],
+  ["保证金倍率", "marginMultiplier", "1"],
 ] as const;
 
 const riskLimitFields = [
@@ -64,6 +65,7 @@ const store: ConditionStore<ScopeFields> = {
 function summary(form: RunForm, begin: string, end: string) {
   const deposit = Number(form.deposit);
   const feeMult = form.feeMultiplier.trim();
+  const marginMult = form.marginMultiplier.trim();
   return [
     dayRange(form.begin, form.end, begin, end),
     Number.isFinite(deposit)
@@ -71,6 +73,7 @@ function summary(form: RunForm, begin: string, end: string) {
       : form.deposit,
     t("滑点 {count} 跳", { count: form.slippage }),
     ...(feeMult && Number(feeMult) !== 1 ? [t("佣金 ×{mult}", { mult: feeMult })] : []),
+    ...(marginMult && Number(marginMult) !== 1 ? [t("保证金 ×{mult}", { mult: marginMult })] : []),
     ...(form.holdoutDay ? [t("留出 {day}", { day: form.holdoutDay })] : []),
   ].join(" · ");
 }
