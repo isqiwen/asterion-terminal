@@ -327,3 +327,26 @@ TEST(StrategyValidation, PackageAndStartupEnforceDeclaredRequiredFields)
     pit_manifest.add_required_fields("receipt_volume");
     EXPECT_THROW(validate_strategy_inputs(pit_manifest, series_only), std::invalid_argument);
 }
+
+// vn.py hedged-position boundary: locked long+short holdings on SHFE with both yesterday and today
+// buckets unwind the unwanted side yesterday-first before adjusting the desired side.
+TEST_F(StrategyOrders, LockedShfeYesterdayAndTodayUnwindsOppositeSideBeforeSizingDesiredSide)
+{
+    account.positions = {
+        {allowed[0].instrument.id, Side::buy, lots(1), lots(2)},
+        {allowed[0].instrument.id, Side::sell, lots(2), lots(1)},
+    };
+    const auto step1 = plan(2);
+    ASSERT_EQ(step1.state, StrategyPlanState::reducing);
+    ASSERT_EQ(step1.orders.size(), 3U);
+    // Reduce excess long (1 lot from yesterday) AND unwind short (1 yesterday + 2 today).
+    EXPECT_EQ(step1.orders[0].side, Side::sell);
+    EXPECT_EQ(step1.orders[0].offset, Offset::close_yesterday);
+    EXPECT_EQ(step1.orders[0].quantity, lots(1));
+    EXPECT_EQ(step1.orders[1].side, Side::buy);
+    EXPECT_EQ(step1.orders[1].offset, Offset::close_yesterday);
+    EXPECT_EQ(step1.orders[1].quantity, lots(1));
+    EXPECT_EQ(step1.orders[2].side, Side::buy);
+    EXPECT_EQ(step1.orders[2].offset, Offset::close_today);
+    EXPECT_EQ(step1.orders[2].quantity, lots(2));
+}

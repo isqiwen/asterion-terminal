@@ -2191,3 +2191,126 @@ TEST_F(Live, DeliveryMonthBlocksPhysicalOpensWhileAllowingClosesAndCashIndexFutu
     idx_open["venue"] = "CFFEX";
     EXPECT_NO_THROW(act(session, idx_open));
 }
+
+// vn.py converter.py boundary: SHFE explicit yesterday/today pools freeze independently,
+// track partial fills while positions are unreconciled, and release only the unfilled remainder on cancel.
+TEST_F(Live, ShfeCloseYesterdayAndCloseTodayFreezeIndependentlyAcrossPartialFillAndCancel)
+{
+    LiveSession session(directory.path, ASTERION_TEST_CTP_TRADER, owners.path, manifest(10));
+    ASSERT_EQ(ready(session).at("phase"), "ready");
+    act(session, authorize());
+
+    // Open 3 lots on day 1 (wait for position reconciliation between opens).
+    act(session, submit("day1.a", "2", "3500"));
+    wait_for(session, [](const Json& s) {
+        return s.at("positions_reconciled") == true && s.at("trades").size() == 1;
+    });
+    act(session, submit("day1.b", "1", "3500"));
+    wait_for(session, [](const Json& s) {
+        return s.at("positions_reconciled") == true && s.at("trades").size() == 2;
+    });
+
+    // Roll to next trading day so those 3 lots become yesterday position, then open 2 today lots.
+    exchange.call<void (*)(const char*)>("asterion_fake_trader_next_day", "20260929");
+    wait_for(session, [](const Json& s) {
+        return s.at("phase") == "ready" && s.at("trading_day") == "2026-09-29"
+            && s.at("positions_reconciled") == true && !s.at("positions").empty()
+            && s.at("positions")[0].at("yesterday") == "3";
+    });
+    act(session, submit("day2.open", "2", "3500"));
+    wait_for(session, [](const Json& s) {
+        return s.at("positions_reconciled") == true && !s.at("positions").empty()
+            && s.at("positions")[0].at("yesterday") == "3"
+            && s.at("positions")[0].at("today") == "2";
+    });
+
+    const auto close_order = [](const char* id, const char* qty, const char* offset) {
+        auto req = submit(id, qty, "3500");
+        req["side"] = "sell";
+        req["offset"] = offset;
+        return req;
+    };
+
+    // Resting close_yesterday 3 (qty >= 3 rests in fake trader) freezes the entire yesterday bucket
+    // without touching the independent close_today bucket (2 lots).
+    act(session, close_order("close.yd.rest", "3", "close_yesterday"));
+    wait_for(session, [](const Json& s) {
+        return order_has_status(s, "close.yd.rest", "accepted");
+    });
+    EXPECT_THROW(
+        act(session, close_order("over.yd", "1", "close_yesterday")),
+        std::invalid_argument);
+    EXPECT_THROW(act(session, close_order("over.plain", "1", "close")), std::invalid_argument);
+    EXPECT_THROW(act(session, close_order("over.td", "3", "close_today")), std::invalid_argument);
+
+    // Closing today (1 lot) still succeeds while yesterday is fully frozen.
+    act(session, close_order("close.td.ok", "1", "close_today"));
+    wait_for(session, [](const Json& s) {
+        return order_has_status(s, "close.td.ok", "filled") && s.at("positions_reconciled") == true;
+    });
+
+    // Partially fill 1 lot of the resting close_yesterday 3 while holding position refresh, then cancel
+    // the remaining 2 lots: only the unfilled 2 lots return to the yesterday closable pool.
+    exchange.call<void (*)(int)>("asterion_fake_trader_hold_positions", 1);
+    const int yd_index = [&] {
+        const auto orders = session.snapshot().at("orders");
+        for (std::size_t i = 0; i < orders.size(); ++i)
+            if (orders[i].at("id") == "close.yd.rest")
+                return static_cast<int>(i);
+        return -1;
+    }();
+    ASSERT_GE(yd_index, 0);
+    exchange.call<void (*)(int, int)>("asterion_fake_trader_fill", yd_index, 1);
+    wait_for(session, [](const Json& s) {
+        return order_has_status(s, "close.yd.rest", "partially_filled");
+    });
+    act(session,
+        {{"request_id", "cancel.yd.rest"}, {"action", "cancel"}, {"order_id", "close.yd.rest"}});
+    wait_for(session, [](const Json& s) {
+        return order_has_status(s, "close.yd.rest", "cancelled");
+    });
+    clock->advance(11s);
+    // 3 yesterday - 1 unreconciled partial fill = 2 closable yesterday lots.
+    EXPECT_THROW(
+        act(session, close_order("over.yd.after.cancel", "3", "close_yesterday")),
+        std::invalid_argument);
+    EXPECT_NO_THROW(act(session, close_order("exact.yd.after.cancel", "2", "close_yesterday")));
+    exchange.call<void (*)(int)>("asterion_fake_trader_hold_positions", 0);
+    wait_for(session, [](const Json& s) {
+        return order_has_status(s, "exact.yd.after.cancel", "filled")
+            && s.at("positions_reconciled") == true && !s.at("positions").empty()
+            && s.at("positions")[0].at("yesterday") == "0"
+            && s.at("positions")[0].at("today") == "1";
+    });
+}
+
+// NautilusTrader live-vs-backtest boundary: a held trade callback + disconnect + reconnect
+// preserves recorded order attribution without resending, and an already-filled order settles cleanly.
+TEST_F(Live, ReconnectAfterPartialFillWithHeldTradeReconcilesWithoutResending)
+{
+    LiveSession session(directory.path, ASTERION_TEST_CTP_TRADER, owners.path, manifest(10));
+    ASSERT_EQ(ready(session).at("phase"), "ready");
+    act(session, authorize());
+
+    act(session, submit("rest.3", "3", "3500"));
+    wait_for(session, [](const Json& s) {
+        return order_has_status(s, "rest.3", "accepted");
+    });
+
+    // Hold trade callbacks while the broker fills all 3 lots, then drop and reconnect the session.
+    exchange.call<void (*)(int)>("asterion_fake_trader_hold_trades", 1);
+    exchange.call<void (*)(int, int)>("asterion_fake_trader_fill", 0, 3);
+    wait_for(session, [](const Json& s) {
+        return order_has_status(s, "rest.3", "filled");
+    });
+    exchange.call<void (*)(int)>("asterion_fake_trader_hold_trades", 0);
+    exchange.call<void (*)()>("asterion_fake_trader_reconnect");
+    const auto after = wait_for(session, [](const Json& s) {
+        return s.at("phase") == "ready" && s.at("positions_reconciled") == true
+            && !s.at("positions").empty() && s.at("positions")[0].at("today") == "3";
+    });
+    EXPECT_TRUE(after.at("unconfirmed").empty());
+    EXPECT_EQ(after.at("orders").size(), 1U);
+    EXPECT_EQ(find_order(after, "rest.3").at("status"), "filled");
+    EXPECT_EQ(after.at("trades").size(), 1U);
+}
