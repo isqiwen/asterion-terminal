@@ -2854,6 +2854,7 @@ class BacktestSearch(BacktestCase):
                 req_lhs.start_sweep.walk_forward.validation_days = 4
                 req_lhs.start_sweep.walk_forward.embargo_days = 2
                 req_lhs.start_sweep.walk_forward.objective = "dsr"
+                req_lhs.start_sweep.walk_forward.anchored = True
                 reply = await service.reply(req_lhs)
                 self.assertEqual(reply.WhichOneof("result"), "start_sweep", reply.error.message)
                 deadline = time.monotonic() + 60
@@ -2869,9 +2870,15 @@ class BacktestSearch(BacktestCase):
                 roll_rec = service.runs.record("lhs-1-rolling")["statistics"]["rolling"]
                 self.assertEqual(roll_rec["embargo_days"], 2)
                 self.assertEqual(roll_rec["objective"], "dsr")
+                self.assertTrue(roll_rec["anchored"])
                 first_round = roll_rec["rounds"][0]
+                second_round = roll_rec["rounds"][1]
+                self.assertEqual(first_round["training_first_day"], DAYS[0].isoformat())
                 self.assertEqual(first_round["training_last_day"], DAYS[19].isoformat())
                 self.assertEqual(first_round["first_day"], DAYS[22].isoformat())
+                # Anchored window keeps training_first_day pinned at DAYS[0] while expanding training_last_day!
+                self.assertEqual(second_round["training_first_day"], DAYS[0].isoformat())
+                self.assertEqual(second_round["training_last_day"], DAYS[23].isoformat())
 
                 req_bo = self.sweep_request("bo-1", [2, 3, 4], [5, 6, 7], 2)
                 req_bo.start_sweep.base.holdout_day = ""
@@ -2898,6 +2905,63 @@ class BacktestSearch(BacktestCase):
                 self.assertFalse(poll_bo.HasField("rolling"))
 
         asyncio.run(exercise())
+
+    def test_dominant_roll_merges_round_trip_and_trials_count_failures_with_capacity(self):
+        import asterion_engine
+        from asterion_lab import diagnostics
+
+        class HoldAcrossRoll(Strategy):
+            def ready(self, ctx):
+                return True
+
+            def on_bar(self, ctx, bar):
+                if bar.time.date() == DAYS[2]:
+                    ctx.target(bar.symbol, 2)
+                elif bar.time.date() == DAYS[24]:
+                    ctx.target(bar.symbol, 0)
+
+        cfg = self.config(("SHFE/rb",), annual_periods=252.0, zero_risk_free=True)
+        contracts, series, first = lab_data.prepare(lab_data.open_data(self.directory, cfg), cfg)
+        engine = asterion_engine.Replay(
+            lab_data.raw(cfg.deposit),
+            contracts,
+            series,
+            (10 * lab_data.R, 10 * lab_data.R, 10, 10 * lab_data.R),
+        )
+        backtest.replay(
+            engine,
+            HoldAcrossRoll(),
+            {engine.unit(i): s for s, i in first.items()},
+            contracts,
+            cfg,
+        )
+        run_tables = backtest.tables(engine, contracts)
+        # Fills contain 4 legs (open 2605, roll-close 2605, roll-open 2610, close 2610),
+        # which merge into ONE logical round-trip held from DAYS[3] to DAYS[25]!
+        self.assertEqual(run_tables["fills"].height, 4)
+        runs_store = Runs(self.directory)
+        runs_store.fail_start("failed-1", backtest.plan(cfg, cfg.dataset_version), "boom", "failed")
+        runs_store.fail_start("cancelled-1", backtest.plan(cfg, cfg.dataset_version), "stop", "interrupted")
+        trials = runs_store.strategy_trials(cfg.strategy)
+        # Failed trials count toward selection bias; interrupted/cancelled runs do not!
+        self.assertEqual(trials["strategy_runs"], 2)
+        diag = diagnostics.compute(
+            cfg,
+            contracts,
+            run_tables,
+            series=series,
+            trials={**trials, "sharpes": [0.4, 1.2]},
+        )
+        self.assertEqual(diag["trades"]["count"], 1)
+        self.assertEqual(diag["trades"]["avg_holding_days"], float((DAYS[25] - DAYS[3]).days))
+        self.assertAlmostEqual(
+            diag["costs"]["net_pnl"],
+            float(run_tables["settlements"]["equity"][-1] - cfg.deposit),
+            places=4,
+        )
+        self.assertGreater(diag["capacity"]["active_bars"], 0)
+        self.assertIsNotNone(diag["capacity"]["cap_hit_rate"])
+        self.assertIsNotNone(diag["significance"]["sr_variance"])
 
 
 if __name__ == "__main__":

@@ -533,6 +533,98 @@ def factor_correlations(frames: list) -> list:
     return matrix
 
 
+def _attach_forward_returns(
+    frame: pl.DataFrame,
+    horizons: list[int],
+    return_mode: str,
+    day_to_idx: dict[str, int],
+    is_intraday: bool,
+) -> pl.DataFrame:
+    """Attach `ahead{h}` and `_exit{h}` columns aligned across daily or cross-session intraday bars."""
+    ordered = frame.sort("symbol", "day").with_columns(
+        pl.col("day").replace_strict(day_to_idx, return_dtype=pl.Int32).alias("day_index")
+    )
+    if is_intraday:
+        cal_dates = sorted({d[:10] for d in day_to_idx})
+        cal_map = {d: i for i, d in enumerate(cal_dates)}
+        ordered = ordered.with_columns(
+            pl.col("day").str.slice(0, 10).replace_strict(cal_map, return_dtype=pl.Int32).alias("_cal_idx")
+        )
+        if return_mode == "open":
+            if "open" not in ordered.columns:
+                raise ValueError("open-to-open return evaluation requires open prices")
+            entry_open = pl.col("open").shift(-1).over("symbol")
+            entry_cal = pl.col("_cal_idx").shift(-1).over("symbol")
+            entry_ok = (entry_open > 0) & entry_open.is_finite() & ((entry_cal - pl.col("_cal_idx")) <= 1)
+            exprs = []
+            for h in horizons:
+                exit_open = pl.col("open").shift(-(h + 1)).over("symbol")
+                exit_cal = pl.col("_cal_idx").shift(-(h + 1)).over("symbol")
+                exit_d = pl.col("day_index").shift(-(h + 1)).over("symbol")
+                ok = entry_ok & exit_open.is_finite() & ((exit_cal - entry_cal) <= h)
+                exprs.extend([
+                    pl.when(ok).then(exit_open / entry_open - 1).otherwise(None).alias(f"ahead{h}"),
+                    pl.when(ok).then(exit_d).otherwise(None).alias(f"_exit{h}"),
+                ])
+            return ordered.with_columns(exprs)
+        exprs = []
+        for h in horizons:
+            fut_close = pl.col("close").shift(-h).over("symbol")
+            exit_cal = pl.col("_cal_idx").shift(-h).over("symbol")
+            exit_d = pl.col("day_index").shift(-h).over("symbol")
+            ok = fut_close.is_finite() & (pl.col("close") > 0) & ((exit_cal - pl.col("_cal_idx")) <= h)
+            exprs.extend([
+                pl.when(ok).then(fut_close / pl.col("close") - 1).otherwise(None).alias(f"ahead{h}"),
+                pl.when(ok).then(exit_d).otherwise(None).alias(f"_exit{h}"),
+            ])
+        return ordered.with_columns(exprs)
+
+    if return_mode == "open":
+        if "open" not in ordered.columns:
+            raise ValueError("open-to-open return evaluation requires open prices")
+        opens = ordered.select("symbol", "day_index", pl.col("open").alias("ref_open"))
+        ordered = ordered.join(
+            opens.with_columns((pl.col("day_index") - 1).alias("day_index")).rename({"ref_open": "entry_open"}),
+            on=["symbol", "day_index"],
+            how="left",
+        )
+        for h in horizons:
+            ordered = (
+                ordered.join(
+                    opens.with_columns((pl.col("day_index") - h - 1).alias("day_index")).rename(
+                        {"ref_open": "exit_open"}
+                    ),
+                    on=["symbol", "day_index"],
+                    how="left",
+                )
+                .with_columns(
+                    pl.when((pl.col("entry_open") > 0) & pl.col("exit_open").is_finite())
+                    .then(pl.col("exit_open") / pl.col("entry_open") - 1)
+                    .otherwise(None)
+                    .alias(f"ahead{h}"),
+                    (pl.col("day_index") + h + 1).alias(f"_exit{h}"),
+                )
+                .drop("exit_open")
+            )
+        return ordered.drop("entry_open")
+
+    future = ordered.select("symbol", "day_index", pl.col("close").alias("future_close"))
+    for h in horizons:
+        ordered = (
+            ordered.join(
+                future.with_columns((pl.col("day_index") - h).alias("day_index")),
+                on=["symbol", "day_index"],
+                how="left",
+            )
+            .with_columns(
+                (pl.col("future_close") / pl.col("close") - 1).alias(f"ahead{h}"),
+                (pl.col("day_index") + h).alias(f"_exit{h}"),
+            )
+            .drop("future_close")
+        )
+    return ordered
+
+
 def combine_factors(frames: list, method: str, horizon: int, standardize: str = "",
                     return_mode: str = "") -> pl.DataFrame:
     """Combine multiple factor frames by 'equal' or trailing 'ic_weighted' weights."""
@@ -561,59 +653,46 @@ def combine_factors(frames: list, method: str, horizon: int, standardize: str = 
             .select(*meta_cols, "value")
             .with_columns(pl.when(pl.col("value").is_finite()).then(pl.col("value")).otherwise(None))
         )
-    # Trailing IC-weighted combination: day t uses only forward returns fully realized by bar t.
-    indexed = base.with_columns(pl.col("day").replace_strict(day_to_idx).alias("day_index"))
-    if return_mode == "open" and "open" in base.columns:
-        entry = indexed.select("symbol", (pl.col("day_index") - 1).alias("day_index"),
-                               pl.col("open").alias("entry_open"))
-        exit_ = indexed.select("symbol", (pl.col("day_index") - horizon - 1).alias("day_index"),
-                               pl.col("open").alias("exit_open"))
-        indexed = (
-            indexed.join(entry, on=["symbol", "day_index"], how="left")
-            .join(exit_, on=["symbol", "day_index"], how="left")
-            .with_columns(
-                pl.when(pl.col("entry_open") > 0)
-                .then(pl.col("exit_open") / pl.col("entry_open") - 1)
-                .otherwise(None)
-                .alias("ahead")
-            )
-            .drop("entry_open", "exit_open")
-        )
-        realized_lag = horizon + 1
-    else:
-        future = indexed.select("symbol", (pl.col("day_index") - horizon).alias("day_index"),
-                                pl.col("close").alias("future_close"))
-        indexed = (
-            indexed.join(future, on=["symbol", "day_index"], how="left")
-            .with_columns((pl.col("future_close") / pl.col("close") - 1).alias("ahead"))
-            .drop("future_close")
-        )
-        realized_lag = horizon
-    daily_ics = [{} for _ in range(k)]
-    for idx in range(k):
-        valid = indexed.filter(pl.col(f"v{idx}").is_not_null() & pl.col("ahead").is_finite())
-        agg = (
-            valid.group_by("day_index")
-            .agg(pl.len().alias("count"), pl.corr(f"v{idx}", "ahead", method="spearman").alias("ic"))
-            .filter((pl.col("count") >= MINIMUM) & pl.col("ic").is_finite())
-        )
-        for d_idx, ic_val in zip(agg["day_index"].to_list(), agg["ic"].to_list()):
-            daily_ics[idx][int(d_idx)] = float(ic_val)
     if base.is_empty():
         return base.select(*meta_cols).with_columns(
             pl.lit(None, dtype=pl.Float64).alias("value")
         )
+    # Trailing IC-weighted combination: bar t uses only cross-sectional ICs whose exits completed <= t.
+    is_intraday = bool(days and " " in days[0])
+    indexed = _attach_forward_returns(
+        base, [horizon], return_mode if (return_mode != "open" or "open" in base.columns) else "close",
+        day_to_idx, is_intraday,
+    )
+    ahead_col = f"ahead{horizon}"
+    exit_col = f"_exit{horizon}"
+    daily_ics = [{} for _ in range(k)]
+    realized_at = [{} for _ in range(k)]
+    for idx in range(k):
+        valid = indexed.filter(
+            pl.col(f"v{idx}").is_not_null() & pl.col(ahead_col).is_finite() & pl.col(exit_col).is_not_null()
+        )
+        agg = (
+            valid.group_by("day_index")
+            .agg(
+                pl.len().alias("count"),
+                pl.corr(f"v{idx}", ahead_col, method="spearman").alias("ic"),
+                pl.col(exit_col).max().alias("max_exit"),
+            )
+            .filter((pl.col("count") >= MINIMUM) & pl.col("ic").is_finite())
+        )
+        for d_idx, ic_val, max_ex in zip(
+            agg["day_index"].to_list(), agg["ic"].to_list(), agg["max_exit"].to_list()
+        ):
+            daily_ics[idx][int(d_idx)] = float(ic_val)
+            realized_at[idx].setdefault(int(max_ex), []).append(int(d_idx))
     sum_ic = [0.0] * k
-    cnt_ic = [0] * k
+    cnt_ic = [0.0] * k
     weight_rows = np.empty((len(days), k), dtype=float)
     for t in range(len(days)):
-        realized = t - realized_lag
-        if realized >= 0:
-            for idx in range(k):
-                ic_val = daily_ics[idx].get(realized)
-                if ic_val is not None:
-                    sum_ic[idx] += ic_val
-                    cnt_ic[idx] += 1
+        for idx in range(k):
+            for completed_d in realized_at[idx].get(t, ()):
+                sum_ic[idx] += daily_ics[idx][completed_d]
+                cnt_ic[idx] += 1.0
         trailing = [sum_ic[idx] / cnt_ic[idx] if cnt_ic[idx] else 0.0 for idx in range(k)]
         denom = sum(abs(w) for w in trailing)
         weight_rows[t] = [w / denom for w in trailing] if denom > 0 else [1.0 / k] * k
@@ -647,41 +726,9 @@ def evaluate(frame: pl.DataFrame, horizons: list, groups: int, holdout_day: str 
         if not 0 < split < len(days):
             raise ValueError("the holdout day leaves no days before it or after it")
     index = {day: i for i, day in enumerate(days)}
-    frame = frame.sort("symbol", "day").with_columns(
-        pl.col("day").replace_strict(index).alias("day_index"))
+    is_intraday = bool(days and " " in days[0])
     all_horizons = sorted({1, *horizons})
-    if return_mode == "open":
-        if "open" not in frame.columns:
-            raise ValueError("open-to-open return evaluation requires open prices")
-        opens = frame.select("symbol", "day_index", pl.col("open").alias("ref_open"))
-        frame = frame.join(
-            opens.with_columns((pl.col("day_index") - 1).alias("day_index"))
-            .rename({"ref_open": "entry_open"}),
-            on=["symbol", "day_index"], how="left",
-        )
-        for h in all_horizons:
-            frame = (
-                frame.join(
-                    opens.with_columns((pl.col("day_index") - h - 1).alias("day_index"))
-                    .rename({"ref_open": "exit_open"}),
-                    on=["symbol", "day_index"], how="left",
-                )
-                .with_columns(
-                    pl.when((pl.col("entry_open") > 0) & pl.col("exit_open").is_finite())
-                    .then(pl.col("exit_open") / pl.col("entry_open") - 1)
-                    .otherwise(None)
-                    .alias(f"ahead{h}")
-                )
-                .drop("exit_open")
-            )
-        frame = frame.drop("entry_open")
-    else:
-        future = frame.select("symbol", "day_index", pl.col("close").alias("future_close"))
-        for h in all_horizons:
-            frame = (frame.join(future.with_columns((pl.col("day_index") - h).alias("day_index")),
-                                on=["symbol", "day_index"], how="left")
-                     .with_columns((pl.col("future_close") / pl.col("close") - 1).alias(f"ahead{h}"))
-                     .drop("future_close"))
+    frame = _attach_forward_returns(frame, all_horizons, return_mode, index, is_intraday)
     if vol_adjust:
         ret1 = (pl.col("close") / pl.col("close").shift(1) - 1).over("symbol")
         vol20 = (
@@ -700,24 +747,44 @@ def evaluate(frame: pl.DataFrame, horizons: list, groups: int, holdout_day: str 
             .alias(f"ahead{h}")
             for h in all_horizons
         ]).drop("_vol20", "_med_vol")
-    summary, dev_summary, holdout_summary, first_ic = [], [], [], {}
-    holdout_lag = 1 if return_mode == "open" else 0
+    summary, dev_summary, holdout_summary, first_ic, first_linear_ic = [], [], [], {}, {}
+
+    def _agg_ic(sub: pl.DataFrame, h: int) -> pl.DataFrame:
+        return (
+            sub.group_by("day", "day_index")
+            .agg(
+                pl.len().alias("count"),
+                pl.corr("value", f"ahead{h}", method="spearman").alias("ic"),
+                pl.corr("value", f"ahead{h}", method="pearson").alias("linear_ic"),
+            )
+            .filter((pl.col("count") >= MINIMUM) & pl.col("ic").is_finite())
+            .sort("day")
+        )
+
     for n, h in enumerate(horizons):
         ranked = frame.filter(pl.col("value").is_not_null() & pl.col(f"ahead{h}").is_finite())
-        daily = (ranked.group_by("day", "day_index")
-                 .agg(pl.len().alias("count"),
-                      pl.corr("value", f"ahead{h}", method="spearman").alias("ic"))
-                 .filter((pl.col("count") >= MINIMUM) & pl.col("ic").is_finite())
-                 .sort("day"))
+        daily = _agg_ic(ranked, h)
         ic = daily["ic"].to_numpy()
+        lin_ic = daily["linear_ic"].to_numpy()
         if n == 0:
             first_ic = dict(zip(daily["day"], ic))
-        summary.append(statistics(h, ic))
+            first_linear_ic = {
+                d: float(v)
+                for d, v in zip(daily["day"].to_list(), lin_ic.tolist())
+                if v is not None and math.isfinite(float(v))
+            }
+        summary.append(statistics(h, ic, lin_ic))
         if split is not None:
-            dev_ic = daily.filter(pl.col("day_index") + h + holdout_lag < split)["ic"].to_numpy()
-            out_ic = daily.filter(pl.col("day_index") >= split)["ic"].to_numpy()
-            dev_summary.append(statistics(h, dev_ic))
-            holdout_summary.append(statistics(h, out_ic))
+            dev_rows = ranked.filter(
+                (pl.col("day_index") < split)
+                & pl.col(f"_exit{h}").is_not_null()
+                & (pl.col(f"_exit{h}") < split)
+            )
+            out_rows = ranked.filter(pl.col("day_index") >= split)
+            dev_daily = _agg_ic(dev_rows, h)
+            out_daily = _agg_ic(out_rows, h)
+            dev_summary.append(statistics(h, dev_daily["ic"].to_numpy(), dev_daily["linear_ic"].to_numpy()))
+            holdout_summary.append(statistics(h, out_daily["ic"].to_numpy(), out_daily["linear_ic"].to_numpy()))
     # Groups hold for one bar: compounding a longer horizon daily would count
     # its overlapping returns again and again.
     returns, members = group_returns(frame, 1, groups)
@@ -744,13 +811,28 @@ def evaluate(frame: pl.DataFrame, horizons: list, groups: int, holdout_day: str 
         history.append(state)
     counts = dict(frame.filter(pl.col("value").is_not_null()).group_by("day").len().iter_rows())
     # Lag-1 cross-sectional Spearman rank autocorrelation & implied signal half-life in bars.
-    prev_val = frame.select("symbol", (pl.col("day_index") + 1).alias("day_index"),
-                            pl.col("value").alias("prev_value"))
+    if is_intraday:
+        ac_base = (
+            frame.with_columns(
+                pl.col("value").shift(1).over("symbol").alias("prev_value"),
+                (pl.col("_cal_idx") - pl.col("_cal_idx").shift(1).over("symbol")).alias("_cal_gap"),
+            )
+            .filter(
+                pl.col("value").is_not_null()
+                & pl.col("prev_value").is_not_null()
+                & (pl.col("_cal_gap") <= 1)
+            )
+        )
+    else:
+        prev_val = frame.select("symbol", (pl.col("day_index") + 1).alias("day_index"),
+                                pl.col("value").alias("prev_value"))
+        ac_base = (
+            frame.select("symbol", "day", "day_index", "value")
+            .join(prev_val, on=["symbol", "day_index"], how="inner")
+            .filter(pl.col("value").is_not_null() & pl.col("prev_value").is_not_null())
+        )
     ac_daily = (
-        frame.select("symbol", "day", "day_index", "value")
-        .join(prev_val, on=["symbol", "day_index"], how="inner")
-        .filter(pl.col("value").is_not_null() & pl.col("prev_value").is_not_null())
-        .group_by("day")
+        ac_base.group_by("day")
         .agg(pl.len().alias("count"), pl.corr("value", "prev_value", method="spearman").alias("ac"))
         .filter((pl.col("count") >= MINIMUM) & pl.col("ac").is_finite())
     )
@@ -767,6 +849,7 @@ def evaluate(frame: pl.DataFrame, horizons: list, groups: int, holdout_day: str 
         "autocorr": autocorr,
         "half_life": half_life,
         "days": [{"day": day, "symbols": counts.get(day, 0), "ic": first_ic.get(day),
+                  "linear_ic": first_linear_ic.get(day),
                   "groups": state[0] if state else [], "long_short": state[1] if state else None,
                   "net_long_short": state[2] if state else None}
                  for day, state in zip(days, history)],
@@ -820,10 +903,30 @@ def group_returns(frame: pl.DataFrame, horizon: int, groups: int):
     return returns, members
 
 
-def statistics(horizon: int, ic) -> dict:
+def statistics(horizon: int, ic, linear_ic=None) -> dict:
     count = len(ic)
-    result = {"horizon": horizon, "days": count, "mean": mean(ic), "deviation": None,
-              "ir": None, "t": None, "t_hac": None, "positive": float((ic > 0).mean()) if count else None}
+    lin_mean = lin_ir = None
+    if linear_ic is not None:
+        lin_arr = np.asarray(linear_ic, dtype=float)
+        lin_arr = lin_arr[np.isfinite(lin_arr)]
+        if len(lin_arr):
+            lin_mean = float(np.mean(lin_arr))
+            if len(lin_arr) > 1:
+                lin_std = float(np.std(lin_arr, ddof=1))
+                if lin_std > 0:
+                    lin_ir = lin_mean / lin_std
+    result = {
+        "horizon": horizon,
+        "days": count,
+        "mean": mean(ic),
+        "deviation": None,
+        "ir": None,
+        "t": None,
+        "t_hac": None,
+        "positive": float((ic > 0).mean()) if count else None,
+        "linear_ic_mean": lin_mean,
+        "linear_ic_ir": lin_ir,
+    }
     if count > 1:
         deviation = float(np.std(ic, ddof=1))
         result["deviation"] = deviation
@@ -995,8 +1098,9 @@ def run(directory: Path, admitted, reply, *, cache: dict | None = None):
         for item in rows:
             entry = target.add(horizon=item["horizon"], days=item["days"])
             for name, field in (("mean", "mean"), ("deviation", "deviation"), ("ir", "ir"),
-                                ("t", "t"), ("t_hac", "t_hac"), ("positive", "positive_share")):
-                if item[name] is not None:
+                                ("t", "t"), ("t_hac", "t_hac"), ("positive", "positive_share"),
+                                ("linear_ic_mean", "linear_ic_mean"), ("linear_ic_ir", "linear_ic_ir")):
+                if item.get(name) is not None:
                     setattr(entry, field, item[name])
     fill_horizons(reply.horizons, result["horizons"])
     fill_horizons(reply.development_horizons, result["development_horizons"])
@@ -1013,6 +1117,8 @@ def run(directory: Path, admitted, reply, *, cache: dict | None = None):
                                groups=item["groups"])
         if item["ic"] is not None:
             entry.ic = item["ic"]
+        if item.get("linear_ic") is not None:
+            entry.linear_ic = item["linear_ic"]
         if item["long_short"] is not None:
             entry.long_short = item["long_short"]
         if item["net_long_short"] is not None:

@@ -63,6 +63,7 @@ export type RunForm = {
   validationDays: string;
   embargoDays?: string;
   rollingObjective?: "sharpe" | "dsr" | "calmar" | "total_return";
+  rollingAnchored?: boolean;
   sweepMode?: "grid" | "lhs" | "bayes";
   maxTrials?: string;
   processes: string;
@@ -97,6 +98,7 @@ export function defaultForm(): RunForm {
     validationDays: "20",
     embargoDays: "0",
     rollingObjective: "sharpe",
+    rollingAnchored: false,
     sweepMode: "grid",
     maxTrials: "24",
     processes: defaultProcesses(),
@@ -336,6 +338,7 @@ export function formFromRun(detail: RunDetail): { strategy: string; form: RunFor
         validation_days?: number;
         embargo_days?: number;
         objective?: "sharpe" | "dsr" | "calmar" | "total_return";
+        anchored?: boolean;
       }
     | undefined;
   const symbolList = (record.data?.symbols as string[] | undefined) ?? summary?.symbols ?? [];
@@ -380,6 +383,7 @@ export function formFromRun(detail: RunDetail): { strategy: string; form: RunFor
       embargoDays:
         rolling?.embargo_days !== undefined ? String(rolling.embargo_days) : base.embargoDays,
       rollingObjective: rolling?.objective ?? base.rollingObjective,
+      rollingAnchored: Boolean(rolling?.anchored ?? base.rollingAnchored),
     },
   };
 }

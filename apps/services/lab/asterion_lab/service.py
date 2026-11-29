@@ -804,6 +804,7 @@ class Service:
                 [],
                 request.walk_forward.embargo_days,
                 request.walk_forward.objective,
+                request.walk_forward.anchored,
             )
         process = None
         try:
@@ -1167,6 +1168,11 @@ class Service:
                 reply.pbo = pbo_res["pbo"]
                 if pbo_res["is_oos_rank_corr"] is not None:
                     reply.pbo_rank_corr = pbo_res["is_oos_rank_corr"]
+            batch_corr = await self.read(sweeps.compute_batch_correlations, self.runs, rows)
+            if batch_corr is not None:
+                reply.correlation_labels.extend(batch_corr["labels"])
+                reply.correlations.extend(batch_corr["correlations"])
+                reply.correlation_days = batch_corr["days"]
 
     def finish_child(self, identity, plan, state, error):
         row = self.runs.get(identity)

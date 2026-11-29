@@ -267,6 +267,7 @@ def cscv_pbo(
     return_matrix,
     *,
     n_partitions: int = 10,
+    embargo: int | None = None,
     annual_periods: float = 252.0,
 ) -> dict | None:
     """Probability of Backtest Overfitting (PBO) via Combinatorially Symmetric CV.
@@ -285,9 +286,9 @@ def cscv_pbo(
             PBO = P(lambda <= 0)
 
     Project adaptation:
-        Precomputes per-block sufficient statistics (sum and sum of squares) so
-        all C(S, S/2) combinations evaluate in vectorized NumPy; caps S to even
-        values <= 12 with at least 4 observations per block.
+        Precomputes per-block and boundary-embargo sufficient statistics (sum and
+        sum of squares) so all C(S, S/2) combinations evaluate in vectorized NumPy
+        while purging `embargo` OOS observations at every IS/OOS block boundary.
     """
     mat = np.asarray(return_matrix, dtype=float)
     if mat.ndim != 2:
@@ -308,32 +309,60 @@ def cscv_pbo(
         return None
     block_len = t_obs // parts
     used_t = parts * block_len
+    max_emb = max(0, (block_len - 2) // 2)
+    if embargo is None:
+        emb = min(max_emb, max(1, int(round(used_t * 0.01)))) if max_emb >= 1 else 0
+    else:
+        if embargo < 0:
+            raise ValueError("cscv_pbo embargo must be non-negative")
+        emb = min(max_emb, int(embargo))
     trimmed = mat[:used_t].reshape(parts, block_len, n_cand)
-    block_sum = np.sum(trimmed, axis=1)        # (S, M)
+    block_sum = np.sum(trimmed, axis=1)           # (S, M)
     block_sq = np.sum(trimmed * trimmed, axis=1)  # (S, M)
-    total_sum = np.sum(block_sum, axis=0)      # (M,)
-    total_sq = np.sum(block_sq, axis=0)        # (M,)
+    head_sum = np.sum(trimmed[:, :emb, :], axis=1) if emb > 0 else None
+    head_sq = np.sum(trimmed[:, :emb, :] ** 2, axis=1) if emb > 0 else None
+    tail_sum = np.sum(trimmed[:, block_len - emb :, :], axis=1) if emb > 0 else None
+    tail_sq = np.sum(trimmed[:, block_len - emb :, :] ** 2, axis=1) if emb > 0 else None
+    total_sum = np.sum(block_sum, axis=0)         # (M,)
+    total_sq = np.sum(block_sq, axis=0)           # (M,)
 
     half = parts // 2
-    half_n = float(half * block_len)
+    is_n = float(half * block_len)
     scale = math.sqrt(float(annual_periods))
 
-    def sharpe_from_sums(s1: np.ndarray, s2: np.ndarray) -> np.ndarray:
-        mean = s1 / half_n
-        var = np.maximum(0.0, (s2 - half_n * mean * mean) / (half_n - 1.0))
+    def sharpe_from_sums(s1: np.ndarray, s2: np.ndarray, n_obs: float) -> np.ndarray:
+        if n_obs < 2.0:
+            return np.zeros_like(s1)
+        mean = s1 / n_obs
+        var = np.maximum(0.0, (s2 - n_obs * mean * mean) / (n_obs - 1.0))
         std = np.sqrt(var)
         return np.divide(mean, std, out=np.zeros_like(mean), where=std > 1e-18) * scale
 
     logits = []
     rank_corrs = []
+    all_blocks = set(range(parts))
     for combo in itertools.combinations(range(parts), half):
+        is_set = set(combo)
         idx = list(combo)
         is_sum = np.sum(block_sum[idx], axis=0)
         is_sq = np.sum(block_sq[idx], axis=0)
         oos_sum = total_sum - is_sum
         oos_sq = total_sq - is_sq
-        sr_is = sharpe_from_sums(is_sum, is_sq)
-        sr_oos = sharpe_from_sums(oos_sum, oos_sq)
+        oos_n = is_n
+        if emb > 0:
+            oos_sum = oos_sum.copy()
+            oos_sq = oos_sq.copy()
+            for b in all_blocks - is_set:
+                if (b - 1) in is_set:
+                    oos_sum -= head_sum[b]
+                    oos_sq -= head_sq[b]
+                    oos_n -= emb
+                if (b + 1) in is_set:
+                    oos_sum -= tail_sum[b]
+                    oos_sq -= tail_sq[b]
+                    oos_n -= emb
+        sr_is = sharpe_from_sums(is_sum, is_sq, is_n)
+        sr_oos = sharpe_from_sums(oos_sum, oos_sq, oos_n)
 
         winner = int(np.argmax(sr_is))
         oos_ranks = sp_stats.rankdata(sr_oos, method="average")
@@ -353,7 +382,32 @@ def cscv_pbo(
         "logits_median": float(np.median(logits_arr)),
         "is_oos_rank_corr": float(np.mean(rank_corrs)) if rank_corrs else None,
         "partitions": parts,
+        "embargo": emb,
         "combinations": len(logits),
         "candidates": n_cand,
         "observations": used_t,
     }
+
+
+def return_correlation_matrix(return_matrix) -> np.ndarray | None:
+    """Pairwise Pearson correlation matrix (M, M) across aligned daily return series."""
+    mat = np.asarray(return_matrix, dtype=float)
+    if mat.ndim != 2:
+        raise ValueError("return_matrix must be a 2D array of shape (observations, series)")
+    mat = mat[np.all(np.isfinite(mat), axis=1)]
+    t_obs, n_cols = mat.shape
+    if n_cols < 2 or t_obs < 4:
+        return None
+    centered = mat - np.mean(mat, axis=0, keepdims=True)
+    norms = np.sqrt(np.sum(centered * centered, axis=0))
+    out = np.full((n_cols, n_cols), np.nan, dtype=float)
+    for i in range(n_cols):
+        out[i, i] = 1.0
+        if norms[i] <= 1e-18:
+            continue
+        for j in range(i + 1, n_cols):
+            if norms[j] <= 1e-18:
+                continue
+            val = float(np.clip(np.dot(centered[:, i], centered[:, j]) / (norms[i] * norms[j]), -1.0, 1.0))
+            out[i, j] = out[j, i] = val
+    return out

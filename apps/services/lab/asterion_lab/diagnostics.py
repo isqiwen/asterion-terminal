@@ -3,6 +3,8 @@ from collections import deque
 import datetime
 import math
 
+import numpy as np
+
 from asterion_lab import statistics as lab_stats
 from asterion_lab.chart import BEIJING
 from asterion_strategy import CombinedStrategy, product_sector
@@ -305,10 +307,38 @@ def compute(
             daily_net_notional.get(day, 0.0) + (long_qty - short_qty) * settle * mult
         )
 
-    # FIFO round-trip matching per (contract, direction).
+    # Dominant roll handover schedule: old_contract -> (roll_day, new_contract).
+    roll_handover_of: dict[str, tuple[str, str]] = {}
+    if series:
+        for schedule in series:
+            ordered = sorted(schedule, key=lambda pair: pair[0])
+            for k in range(len(ordered) - 1):
+                old_sym = contracts[ordered[k][1]]["symbol"]
+                new_sym = contracts[ordered[k + 1][1]]["symbol"]
+                roll_handover_of[old_sym] = (ordered[k + 1][0], new_sym)
+
+    # Per-contract bar timestamp & volume arrays for 10% participation capacity diagnostics.
+    bar_vol_lookup: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    for item in contracts:
+        c_sym = item["symbol"]
+        if dict.__contains__(item, "bars_columns"):
+            bcols = dict.__getitem__(item, "bars_columns")
+            ts_arr = bcols[2] if len(bcols) == 8 else bcols[1]
+            vo_arr = (bcols[7] if len(bcols) == 8 else bcols[6]) * (1.0 / R)
+            bar_vol_lookup[c_sym] = (ts_arr, vo_arr)
+        elif "bars" in item and item["bars"]:
+            raw_b = item["bars"]
+            bar_vol_lookup[c_sym] = (
+                np.array([b[1] for b in raw_b], dtype=np.int64),
+                np.array([b[6] / R for b in raw_b], dtype=np.float64),
+            )
+
+    # FIFO round-trip matching per (contract, direction), merging dominant roll legs per (symbol, direction).
     queues: dict[tuple[str, str], deque] = {}
+    pending_rolls: dict[tuple[str, str], deque] = {}
     symbol_acc: dict[str, dict] = {}
     round_trips: list[dict] = []
+    filled_by_bar: dict[tuple[str, int], float] = {}
     total_fees = 0.0
     total_slippage = 0.0
     total_notional = 0.0
@@ -349,6 +379,38 @@ def compute(
             symbol_acc[symbol] = entry
         return entry
 
+    def record_round_trip(
+        symbol: str,
+        direction: str,
+        gross: float,
+        net: float,
+        open_day,
+        close_day,
+        open_sess: str,
+        open_o15: bool,
+    ):
+        if track_sessions and open_sess:
+            for key in (open_sess, *(["opening_15m"] if open_o15 else [])):
+                s_entry = sess_for(key)
+                s_entry["trades"] += 1
+                if net > 0:
+                    s_entry["wins"] += 1
+                s_entry["gross_pnl"] += gross
+                s_entry["net_pnl"] += net
+        round_trips.append({
+            "symbol": symbol,
+            "direction": direction,
+            "gross_pnl": gross,
+            "net_pnl": net,
+            "holding_days": max(0, (close_day - open_day).days),
+        })
+
+    def flush_pending_rolls(symbol: str, direction: str):
+        pend = pending_rolls.get((symbol, direction))
+        while pend:
+            _q, c_gross, c_net, orig_day, orig_sess, orig_o15, close_day, _target = pend.popleft()
+            record_round_trip(symbol, direction, c_gross, c_net, orig_day, close_day, orig_sess, orig_o15)
+
     fills_df = run_tables["fills"]
     for row in fills_df.iter_rows(named=True):
         contract = row["contract"]
@@ -369,6 +431,9 @@ def compute(
         total_fees += fee
         total_slippage += slip
         total_notional += notional
+        if row.get("time_ns") is not None and qty > 0:
+            bar_key = (contract, int(row["time_ns"]))
+            filled_by_bar[bar_key] = filled_by_bar.get(bar_key, 0.0) + qty
 
         acc = acc_for(symbol)
         acc["fills"] += 1
@@ -387,47 +452,74 @@ def compute(
 
         if offset == "open":
             direction = "long" if side == "buy" else "short"
-            queues.setdefault((contract, direction), deque()).append(
-                [qty, price, fee, day, fill_session, fill_open15]
-            )
+            opp_dir = "short" if direction == "long" else "long"
+            flush_pending_rolls(symbol, opp_dir)
+            q = queues.setdefault((contract, direction), deque())
+            pend = pending_rolls.get((symbol, direction))
+            while pend and pend[0][7] != contract:
+                _q, c_gross, c_net, orig_day, orig_sess, orig_o15, close_day, _target = pend.popleft()
+                record_round_trip(symbol, direction, c_gross, c_net, orig_day, close_day, orig_sess, orig_o15)
+            rem_open = qty
+            while rem_open > 1e-12 and pend and pend[0][7] == contract:
+                p_lot = pend[0]
+                matched = min(rem_open, p_lot[0])
+                p_share = matched / p_lot[0]
+                fee_share = fee * (matched / qty) if qty > 0 else 0.0
+                c_gross = p_lot[1] * p_share
+                c_net = p_lot[2] * p_share
+                q.append([matched, price, fee_share, p_lot[3], p_lot[4], p_lot[5], c_gross, c_net])
+                p_lot[0] -= matched
+                p_lot[1] -= c_gross
+                p_lot[2] -= c_net
+                rem_open -= matched
+                if p_lot[0] <= 1e-12:
+                    pend.popleft()
+            if rem_open > 1e-12:
+                fee_share = fee * (rem_open / qty) if qty > 0 else 0.0
+                q.append([rem_open, price, fee_share, day, fill_session, fill_open15, 0.0, 0.0])
         else:
             direction = "long" if side == "sell" else "short"
             sign = 1.0 if direction == "long" else -1.0
             q = queues.setdefault((contract, direction), deque())
+            handover = roll_handover_of.get(contract)
+            is_roll_close = handover is not None and day_str >= handover[0]
             remaining = qty
             while remaining > 1e-12 and q:
                 open_lot = q[0]
                 matched = min(remaining, open_lot[0])
-                open_fee_share = open_lot[2] * (matched / open_lot[0])
+                lot_share = matched / open_lot[0]
+                open_fee_share = open_lot[2] * lot_share
                 close_fee_share = fee * (matched / qty) if qty > 0 else 0.0
-                gross = sign * (price - open_lot[1]) * matched * mult
-                net = gross - open_fee_share - close_fee_share
-                acc["gross_pnl"] += gross
-                acc["net_pnl"] += net
+                leg_gross = sign * (price - open_lot[1]) * matched * mult
+                leg_net = leg_gross - open_fee_share - close_fee_share
+                acc["gross_pnl"] += leg_gross
+                acc["net_pnl"] += leg_net
                 if direction == "long":
-                    acc["long_pnl"] += net
+                    acc["long_pnl"] += leg_net
                 else:
-                    acc["short_pnl"] += net
-                if track_sessions and open_lot[4]:
-                    for key in (open_lot[4], *(["opening_15m"] if open_lot[5] else [])):
-                        s_entry = sess_for(key)
-                        s_entry["trades"] += 1
-                        if net > 0:
-                            s_entry["wins"] += 1
-                        s_entry["gross_pnl"] += gross
-                        s_entry["net_pnl"] += net
-                round_trips.append({
-                    "symbol": symbol,
-                    "direction": direction,
-                    "gross_pnl": gross,
-                    "net_pnl": net,
-                    "holding_days": max(0, (day - open_lot[3]).days),
-                })
+                    acc["short_pnl"] += leg_net
+                carry_g = open_lot[6] * lot_share
+                carry_n = open_lot[7] * lot_share
+                tot_gross = carry_g + leg_gross
+                tot_net = carry_n + leg_net
+                if is_roll_close:
+                    pending_rolls.setdefault((symbol, direction), deque()).append(
+                        [matched, tot_gross, tot_net, open_lot[3], open_lot[4], open_lot[5], day, handover[1]]
+                    )
+                else:
+                    record_round_trip(
+                        symbol, direction, tot_gross, tot_net, open_lot[3], day, open_lot[4], open_lot[5]
+                    )
                 open_lot[0] -= matched
                 open_lot[2] -= open_fee_share
+                open_lot[6] -= carry_g
+                open_lot[7] -= carry_n
                 remaining -= matched
                 if open_lot[0] <= 1e-12:
                     q.popleft()
+
+    for sym_key, dir_key in list(pending_rolls):
+        flush_pending_rolls(sym_key, dir_key)
 
     # Attribute mark-to-market unrealized P&L on positions still open at end of run.
     for (contract, direction), q in queues.items():
@@ -540,6 +632,48 @@ def compute(
             sec[key] += item[key]
     by_sector = sorted(sector_map.values(), key=lambda item: abs(item["net_pnl"]), reverse=True)
 
+    # 10% bar-volume participation capacity diagnostics across active execution bars.
+    exec_bars = dict(filled_by_bar)
+    orders_df = run_tables.get("orders")
+    if orders_df is not None and "state" in orders_df.columns and "time_ns" in orders_df.columns:
+        for row in orders_df.iter_rows(named=True):
+            if row["state"] != "cancelled" or row.get("time_ns") is None:
+                continue
+            c_sym = row["contract"]
+            pair = bar_vol_lookup.get(c_sym)
+            if pair is None or pair[0].size == 0:
+                continue
+            ts_arr, vo_arr = pair
+            next_idx = int(np.searchsorted(ts_arr, int(row["time_ns"]), side="right"))
+            if next_idx < ts_arr.size:
+                exec_ts = int(ts_arr[next_idx])
+                if float(vo_arr[next_idx]) < 1.0:
+                    exec_bars.setdefault((c_sym, exec_ts), 0.0)
+    cap_hits = 0
+    participations: list[float] = []
+    for (c_sym, exec_ts), filled_qty in exec_bars.items():
+        pair = bar_vol_lookup.get(c_sym)
+        if pair is None or pair[0].size == 0:
+            continue
+        ts_arr, vo_arr = pair
+        pos = int(np.searchsorted(ts_arr, exec_ts))
+        if pos >= ts_arr.size or int(ts_arr[pos]) != exec_ts:
+            continue
+        bar_vol = float(vo_arr[pos])
+        cap = 0.0 if bar_vol < 1.0 else max(1.0, math.floor(bar_vol * 0.10))
+        if cap <= 0.0 or filled_qty >= cap - 1e-9:
+            cap_hits += 1
+        participations.append((filled_qty / bar_vol) if bar_vol > 0.0 else 1.0)
+    n_exec = len(participations)
+    capacity = {
+        "active_bars": n_exec,
+        "cap_hit_bars": cap_hits,
+        "cap_hit_rate": _finite(cap_hits / n_exec) if n_exec else None,
+        "avg_participation": _finite(float(np.mean(participations))) if n_exec else None,
+        "p95_participation": _finite(float(np.percentile(participations, 95.0))) if n_exec else None,
+        "max_participation": _finite(float(np.max(participations))) if n_exec else None,
+    }
+
     gross_total = sum(item["gross_pnl"] for item in by_symbol)
     net_total = sum(item["net_pnl"] for item in by_symbol)
     significance = None
@@ -553,10 +687,23 @@ def compute(
             "nw_p": _finite(nw["p_value"]) if nw else None,
         }
         if getattr(config, "annual_periods", None) and getattr(config, "zero_risk_free", False):
+            ann_p = float(config.annual_periods)
+            psr_base = lab_stats.probabilistic_sharpe_ratio(
+                daily_returns, benchmark_sr=0.0, annual_periods=ann_p
+            )
+            emp_sr_var = (trials or {}).get("sr_variance")
+            prior_sharpes = [
+                float(x) for x in ((trials or {}).get("sharpes") or ()) if math.isfinite(float(x))
+            ]
+            if psr_base is not None and math.isfinite(psr_base["sharpe"]):
+                all_sharpes = [*prior_sharpes, float(psr_base["sharpe"])]
+                if len(all_sharpes) >= 2:
+                    emp_sr_var = float(np.var(all_sharpes, ddof=1))
             dsr_res = lab_stats.deflated_sharpe_ratio(
                 daily_returns,
                 trials=trial_count,
-                annual_periods=float(config.annual_periods),
+                sr_variance=emp_sr_var,
+                annual_periods=ann_p,
             )
             if dsr_res is not None:
                 sig_entry["skewness"] = _finite(dsr_res["skewness"])
@@ -564,14 +711,19 @@ def compute(
                 sig_entry["psr"] = _finite(dsr_res["psr"])
                 sig_entry["dsr"] = _finite(dsr_res["dsr"])
                 sig_entry["expected_max_sharpe"] = _finite(dsr_res["expected_max_sharpe"])
+                sig_entry["sr_variance"] = _finite(emp_sr_var)
             if len(daily_returns) >= 20:
                 boot = lab_stats.block_bootstrap_ci(
                     daily_returns,
-                    annual_periods=float(config.annual_periods),
+                    annual_periods=ann_p,
                 )
                 if boot is not None:
                     sig_entry["bootstrap"] = boot
         significance = sig_entry
+
+    clean_trials = None
+    if trials is not None:
+        clean_trials = {k: v for k, v in trials.items() if k != "sharpes"}
 
     result = {
         "trades": {
@@ -591,6 +743,7 @@ def compute(
             "traded_notional": total_notional,
             "annual_turnover": _finite(annual_turnover),
         },
+        "capacity": capacity,
         "exposure": {
             "avg_margin_ratio": _finite(sum(margin_ratios) / len(margin_ratios)) if margin_ratios else None,
             "peak_margin_ratio": _finite(max(margin_ratios)) if margin_ratios else None,
@@ -635,6 +788,6 @@ def compute(
         result["by_session"] = by_session
     if significance is not None:
         result["significance"] = significance
-    if trials is not None:
-        result["trials"] = trials
+    if clean_trials is not None:
+        result["trials"] = clean_trials
     return result

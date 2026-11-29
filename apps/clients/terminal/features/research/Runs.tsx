@@ -72,6 +72,9 @@ export function Runs(context: TerminalContext) {
     active: boolean;
     pbo?: number;
     pboRankCorr?: number;
+    correlationLabels?: string[];
+    correlations?: number[];
+    correlationDays?: number;
   } | null>(null);
   const [compared, setCompared] = useState<string[]>([]);
   const [strategy, setStrategy] = useWorkspaceDraft("runs-strategy", "");
@@ -191,6 +194,9 @@ export function Runs(context: TerminalContext) {
           active: reply.active,
           pbo: reply.pbo,
           pboRankCorr: reply.pboRankCorr,
+          correlationLabels: [...reply.correlationLabels],
+          correlations: [...reply.correlations],
+          correlationDays: reply.correlationDays,
         });
       })
       .catch(failure => active && notify(failure, { namespace: "asterion.terminal.research" }));
@@ -368,6 +374,9 @@ export function Runs(context: TerminalContext) {
             selected={currentSweep.selected}
             pbo={currentSweep.pbo}
             pboRankCorr={currentSweep.pboRankCorr}
+            correlationLabels={currentSweep.correlationLabels}
+            correlations={currentSweep.correlations}
+            correlationDays={currentSweep.correlationDays}
             open={id => setShown({ kind: "run", id })}
             rolling={
               currentSweep.rolling || byId.has(`${shown.id}-rolling`)

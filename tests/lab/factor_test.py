@@ -248,6 +248,51 @@ class Evaluation(unittest.TestCase):
             self.assertAlmostEqual(v_pit[0], seen[0][0].close, places=6)
             self.assertAlmostEqual(v_pit[-1], seen[-1][0].close, places=6)
 
+    def test_cross_session_minute_alignment_preserves_daytime_and_cffex_at_1500_with_linear_ic(self):
+        # SHFE/rb has 21:00 night bars; SHFE/wr and CFFEX/IF jump directly from 15:00 to next morning.
+        rows = []
+        specs = [
+            ("SHFE/rb", 1.0, 0.01, True, "09:30"),
+            ("DCE/i", 2.0, 0.02, True, "09:30"),
+            ("SHFE/wr", 3.0, 0.03, False, "09:30"),
+            ("CFFEX/IF", 4.0, 0.04, False, "10:00"),
+        ]
+        for sym, val, rate, has_night, morning in specs:
+            stamps = [
+                f"2026-01-05 {morning}",
+                "2026-01-05 15:00",
+                *(["2026-01-05 22:00"] if has_night else []),
+                f"2026-01-06 {morning}",
+                "2026-01-06 15:00",
+                *(["2026-01-06 22:00"] if has_night else []),
+                f"2026-01-07 {morning}",
+                "2026-01-07 15:00",
+            ]
+            for idx, stamp in enumerate(stamps):
+                px = 100.0 * ((1.0 + rate) ** idx)
+                rows.append(
+                    dict(
+                        symbol=sym,
+                        day=stamp,
+                        bar=idx,
+                        open=px,
+                        close=px,
+                        volume=1000.0,
+                        open_interest=5000.0,
+                        value=val,
+                    )
+                )
+        df = pl.DataFrame(rows)
+        res = factor.evaluate(df, [1], 2, holdout_day="2026-01-06 15:00", return_mode="close")
+        by_day = {item["day"]: item for item in res["days"]}
+        # At 2026-01-05 15:00 all 4 symbols (including SHFE/wr and CFFEX/IF) keep valid 1-bar forward returns!
+        self.assertEqual(by_day["2026-01-05 15:00"]["symbols"], 4)
+        self.assertAlmostEqual(by_day["2026-01-05 15:00"]["ic"], 1.0, places=6)
+        self.assertAlmostEqual(by_day["2026-01-05 15:00"]["linear_ic"], 1.0, places=6)
+        self.assertAlmostEqual(res["horizons"][0]["linear_ic_mean"], 1.0, places=6)
+        # Holdout at 2026-01-06 15:00 excludes any 2026-01-06 morning bar whose exit reaches 15:00.
+        self.assertGreater(res["development_horizons"][0]["days"], 0)
+
     def test_open_to_open_returns_liquidity_neutralize_vol_adjust_orthogonalize_and_costs(self):
         # Build 4 symbols across 2 sectors (black: SHFE/rb, DCE/i; nonferrous: SHFE/cu, SHFE/al)
         # over 8 days with distinct open vs close trajectories.

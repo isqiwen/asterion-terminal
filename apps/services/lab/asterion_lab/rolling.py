@@ -66,12 +66,33 @@ class Curve:
         self.equity = [raw(value) for value in settled["equity"]]
         self.times = list(settled["time_ns"])
 
+    def returns_slice(self, begin: int, first: int, deposit: int) -> list[float] | None:
+        base = self.equity[begin - 1] if begin else deposit
+        if base <= 0:
+            return None
+        rets = []
+        prev = float(base)
+        for eq in self.equity[begin:first]:
+            cur = float(eq)
+            rets.append((cur / prev - 1.0) if prev > 0 else 0.0)
+            prev = cur
+        return rets
+
     def sharpe(self, begin: int, first: int, deposit: int, config):
         """The Sharpe ratio of training days [begin, first), from the equity of
         the day before them."""
         return self.score(begin, first, deposit, config, "sharpe", 1)
 
-    def score(self, begin: int, first: int, deposit: int, config, objective: str, trials: int):
+    def score(
+        self,
+        begin: int,
+        first: int,
+        deposit: int,
+        config,
+        objective: str,
+        trials: int,
+        sr_variance: float | None = None,
+    ):
         """Evaluate the walk-forward selection objective over training slice [begin, first)."""
         import asterion_engine
 
@@ -79,15 +100,13 @@ class Curve:
         if base <= 0:
             return None
         if objective == "dsr":
-            rets = []
-            prev = float(base)
-            for eq in self.equity[begin:first]:
-                cur = float(eq)
-                rets.append((cur / prev - 1.0) if prev > 0 else 0.0)
-                prev = cur
+            rets = self.returns_slice(begin, first, deposit)
+            if rets is None:
+                return None
             res = lab_stats.deflated_sharpe_ratio(
                 rets,
                 trials=max(1, trials),
+                sr_variance=sr_variance,
                 annual_periods=float(config.annual_periods),
             )
             return res["dsr"] if res is not None else None
@@ -108,9 +127,12 @@ def select(
     validation: int,
     embargo: int = 0,
     objective: str = "sharpe",
+    anchored: bool = False,
 ):
     """Each round with every candidate's training objective score and its choice,
     and for each trading day whom the account follows."""
+    import numpy as np
+
     if not config.annual_periods or not config.zero_risk_free:
         raise ValueError("rolling validation requires periods_per_year and zero_risk_free_rate")
     obj = normalize_objective(objective)
@@ -121,11 +143,21 @@ def select(
     followed = [None] * len(days)
     chosen = []
     trials = len(candidates)
+    deposit_raw = raw(config.deposit)
     for first, end in rounds(len(days), training, validation, embargo):
         train_end = first - embargo
-        begin = train_end - training
+        begin = 0 if anchored else (train_end - training)
+        emp_sr_var = None
+        if obj == "dsr":
+            cand_srs = [
+                sr
+                for curve in curves
+                if (sr := curve.score(begin, train_end, deposit_raw, config, "sharpe", 1)) is not None
+            ]
+            if len(cand_srs) >= 2:
+                emp_sr_var = float(np.var(cand_srs, ddof=1))
         scores = [
-            curve.score(begin, train_end, raw(config.deposit), config, obj, trials)
+            curve.score(begin, train_end, deposit_raw, config, obj, trials, emp_sr_var)
             for curve in curves
         ]
         best = None
@@ -186,11 +218,29 @@ def follow(engine, strategies: list, symbols: dict, contracts: list, followed: l
             lots = standing[whom].get(unit)
             engine.want(unit, None if lots is None else lots * R)
 
+    views = backtest._contract_views(contracts)
+    cursors = [0] * len(contracts)
+    has_fast = hasattr(engine, "next_leading")
     day = 0
     wants(followed[0], resize=True)
     while not engine.finished:
         while not engine.day_done:
-            bars = backtest.visible(engine.next(), symbols, contracts)
+            if has_fast:
+                replayed = engine.next_leading()
+                bars = []
+                cached_ns = None
+                cached_dt = None
+                for c_idx, unit, time_ns, o, h, lo, c, v in replayed:
+                    if time_ns != cached_ns:
+                        cached_ns = time_ns
+                        cached_dt = backtest._bar_time(time_ns)
+                    bars.append(
+                        backtest._bar_from_view(
+                            views[c_idx], symbols[unit], cached_dt, time_ns, o, h, lo, c, v, cursors, c_idx
+                        )
+                    )
+            else:
+                bars = backtest.visible(engine.next(), symbols, contracts, views)
             reweighted_active = False
             for n, (strategy, context) in enumerate(zip(strategies, contexts)):
                 if not bars:
@@ -235,14 +285,25 @@ def plan(
     rounds,
     embargo: int = 0,
     objective: str = "sharpe",
+    anchored: bool = False,
 ):
     base = backtest.plan(config, version)
-    return replace(base, params={"candidates": [row["params"] for row in members]},
-                   statistics={**base.statistics,
-                               "rolling": {"sweep": sweep, "candidates": [row["id"] for row in members],
-                                           "training_days": training, "validation_days": validation,
-                                           "embargo_days": embargo, "objective": normalize_objective(objective),
-                                           "rounds": rounds}})
+    rolling_meta = {
+        "sweep": sweep,
+        "candidates": [row["id"] for row in members],
+        "training_days": training,
+        "validation_days": validation,
+        "embargo_days": embargo,
+        "objective": normalize_objective(objective),
+        "rounds": rounds,
+    }
+    if anchored:
+        rolling_meta["anchored"] = True
+    return replace(
+        base,
+        params={"candidates": [row["params"] for row in members]},
+        statistics={**base.statistics, "rolling": rolling_meta},
+    )
 
 
 def run(
@@ -255,6 +316,7 @@ def run(
     started=lambda: None,
     embargo: int = 0,
     objective: str = "sharpe",
+    anchored: bool = False,
 ):
     import asterion_engine
 
@@ -263,11 +325,11 @@ def run(
     if len(members) < 2 or any(row["state"] != "succeeded" for row in members):
         raise ValueError("rolling validation needs two or more candidates that all succeeded")
     candidates = [row["id"] for row in members]
-    chosen, followed = select(runs, candidates, config, training, validation, embargo, objective)
+    chosen, followed = select(runs, candidates, config, training, validation, embargo, objective, anchored)
     data = lab_data.open_data(directory, config)
     runs.start(
         identity,
-        plan(config, data.version.identity, sweep, members, training, validation, chosen, embargo, objective),
+        plan(config, data.version.identity, sweep, members, training, validation, chosen, embargo, objective, anchored),
     )
     started()
     try:
@@ -279,6 +341,7 @@ def run(
         strategies = [repository.load(Path(config.source), config.strategy,
                                       {**config.params, **row["params"]}) for row in members]
         contracts, series, first = lab_data.prepare(data, config)
+        backtest._pack_bar_columns(contracts)
         engine = asterion_engine.Replay(
             raw(config.deposit),
             contracts,
@@ -339,7 +402,8 @@ def main():
             request.walk_forward.training_days, request.walk_forward.validation_days,
             lambda: print("started", flush=True),
             embargo=request.walk_forward.embargo_days,
-            objective=request.walk_forward.objective)
+            objective=request.walk_forward.objective,
+            anchored=request.walk_forward.anchored)
     except BaseException:
         import traceback
         traceback.print_exc()

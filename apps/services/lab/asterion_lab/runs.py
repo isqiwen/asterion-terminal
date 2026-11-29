@@ -301,16 +301,16 @@ class Runs:
         return next(iter(self.list([identity])), None)
 
     def strategy_trials(self, strategy: str, holdout_day: str = "") -> dict:
-        """Cumulative completed runs and Sharpe dispersion for cross-trial DSR."""
+        """Cumulative attempted runs (succeeded + failed, excluding cancellations) and Sharpe dispersion."""
         self._require_schema()
         total = self.index.execute(
-            "select count(*) from runs where strategy = ? and state = 'succeeded'",
+            "select count(*) from runs where strategy = ? and state in ('succeeded', 'failed')",
             (strategy,),
         ).fetchone()[0]
         holdout = 0
         if holdout_day:
             holdout = self.index.execute(
-                "select count(*) from runs where strategy = ? and state = 'succeeded'"
+                "select count(*) from runs where strategy = ? and state in ('succeeded', 'failed')"
                 " and json_extract(settings, '$.statistics.holdout_day') = ?",
                 (strategy, holdout_day),
             ).fetchone()[0]
@@ -324,14 +324,63 @@ class Runs:
             if math.isfinite(row[0])
         ]
         sharpe_std = None
+        sr_variance = None
         if len(sharpes) >= 2:
             mean = sum(sharpes) / len(sharpes)
-            var = sum((x - mean) ** 2 for x in sharpes) / (len(sharpes) - 1)
-            sharpe_std = round(math.sqrt(max(0.0, var)), 4)
+            var = max(0.0, sum((x - mean) ** 2 for x in sharpes) / (len(sharpes) - 1))
+            sr_variance = round(var, 6)
+            sharpe_std = round(math.sqrt(var), 4)
         return {
             "strategy_runs": int(total) + 1,
             "holdout_runs": int(holdout) + (1 if holdout_day else 0),
             "sharpe_std": sharpe_std,
+            "sr_variance": sr_variance,
+            "sharpes": sharpes,
+        }
+
+    def return_correlations(self, run_ids: list[str], labels: list[str] | None = None) -> dict | None:
+        """Pairwise daily equity-return correlation matrix across `run_ids` on overlapping settlement days."""
+        from asterion_lab import statistics as lab_stats
+
+        if len(run_ids) < 2:
+            return None
+        chosen_labels = list(labels) if labels and len(labels) == len(run_ids) else list(run_ids)
+        kept_labels = []
+        series_by_run = []
+        common_days = None
+        for identity, label in zip(run_ids, chosen_labels):
+            try:
+                record = self.record(identity)
+                deposit = float(record["costs"]["deposit"])
+                if deposit <= 0:
+                    continue
+                settlements = self.table(identity, "settlements")
+                days = [d.isoformat() for d in settlements["trading_day"]]
+                equities = [float(e) for e in settlements["equity"]]
+            except (OSError, KeyError, ValueError):
+                continue
+            if len(days) < 4:
+                continue
+            rets = {}
+            prev = deposit
+            for d_str, eq in zip(days, equities):
+                rets[d_str] = (eq / prev - 1.0) if prev > 0 else 0.0
+                prev = eq
+            kept_labels.append(label)
+            series_by_run.append(rets)
+            day_set = set(rets)
+            common_days = day_set if common_days is None else (common_days & day_set)
+        if len(series_by_run) < 2 or not common_days or len(common_days) < 4:
+            return None
+        ordered_days = sorted(common_days)
+        matrix = [[s[d] for s in series_by_run] for d in ordered_days]
+        corr = lab_stats.return_correlation_matrix(matrix)
+        if corr is None:
+            return None
+        return {
+            "labels": kept_labels,
+            "days": len(ordered_days),
+            "correlations": corr.ravel().tolist(),
         }
 
     def recent(self):

@@ -58,6 +58,14 @@ export type DiagnosticsData = {
     traded_notional?: number;
     annual_turnover?: number | null;
   };
+  capacity?: {
+    active_bars?: number;
+    cap_hit_bars?: number;
+    cap_hit_rate?: number | null;
+    avg_participation?: number | null;
+    p95_participation?: number | null;
+    max_participation?: number | null;
+  };
   exposure?: {
     avg_margin_ratio?: number | null;
     peak_margin_ratio?: number | null;
@@ -318,6 +326,7 @@ export function RunDiagnostics({
 
   const trades = diag.trades ?? {};
   const costs = diag.costs ?? {};
+  const capacity = diag.capacity ?? {};
   const exposure = diag.exposure ?? {};
   const direction = diag.direction ?? {};
   const significance = diag.significance;
@@ -475,6 +484,18 @@ export function RunDiagnostics({
             {metric(exposure.avg_net_exposure ?? undefined, true)}
           </dd>
         </div>
+        {capacity.cap_hit_rate != null && (
+          <div>
+            <dt>{t("量限触顶率")}</dt>
+            <dd>{metric(capacity.cap_hit_rate, true)}</dd>
+          </div>
+        )}
+        {capacity.p95_participation != null && (
+          <div>
+            <dt>{t("P95 量占比")}</dt>
+            <dd>{metric(capacity.p95_participation, true)}</dd>
+          </div>
+        )}
       </dl>
 
       {significance && (

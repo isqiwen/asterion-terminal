@@ -93,6 +93,29 @@ class StatisticsTest(unittest.TestCase):
         self.assertLess(skill_pbo["pbo"], 0.10)
         self.assertGreater(skill_pbo["is_oos_rank_corr"], 0.25)
 
+    def test_cscv_pbo_embargo_and_return_correlation_matrix(self):
+        rng = np.random.default_rng(314)
+        data = rng.normal(0.0, 0.01, size=(160, 6))
+        data[:, 0] = rng.normal(0.004, 0.008, size=160)
+        res_emb = lab_stats.cscv_pbo(data, n_partitions=8, embargo=3)
+        self.assertIsNotNone(res_emb)
+        self.assertEqual(res_emb["embargo"], 3)
+        self.assertLess(res_emb["pbo"], 0.15)
+        with self.assertRaises(ValueError):
+            lab_stats.cscv_pbo(data, embargo=-1)
+
+        # Return correlation matrix handles positive, negative, and constant series.
+        s0 = np.linspace(-0.02, 0.03, 30)
+        s1 = 2.0 * s0 + 0.001
+        s2 = -0.5 * s0
+        s3 = np.zeros(30)
+        corr = lab_stats.return_correlation_matrix(np.column_stack([s0, s1, s2, s3]))
+        self.assertEqual(corr.shape, (4, 4))
+        self.assertAlmostEqual(corr[0, 1], 1.0, places=10)
+        self.assertAlmostEqual(corr[0, 2], -1.0, places=10)
+        self.assertTrue(np.isnan(corr[0, 3]))
+        self.assertEqual(corr[3, 3], 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()

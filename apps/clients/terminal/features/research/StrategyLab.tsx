@@ -253,6 +253,7 @@ export function StrategyLab(context: TerminalContext) {
                     validationDays: Number(form.validationDays),
                     embargoDays: Math.max(0, Number(form.embargoDays) || 0),
                     objective: form.rollingObjective ?? "sharpe",
+                    anchored: Boolean(form.rollingAnchored),
                   }
                 : undefined,
           },
@@ -697,6 +698,9 @@ export function StrategyLab(context: TerminalContext) {
                     selected={activeSweep.selected}
                     pbo={activeSweep.pbo}
                     pboRankCorr={activeSweep.pboRankCorr}
+                    correlationLabels={activeSweep.correlationLabels}
+                    correlations={activeSweep.correlations}
+                    correlationDays={activeSweep.correlationDays}
                     open={id => setReport({ kind: "run", id, fromSweep: report.id })}
                     rolling={
                       activeSweep.rolling
@@ -838,6 +842,14 @@ export function StrategyLab(context: TerminalContext) {
                               <option value="calmar">{t("卡玛比率")}</option>
                               <option value="total_return">{t("总收益")}</option>
                             </select>
+                          </label>
+                          <label className="lab-check wide">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(form.rollingAnchored)}
+                              onChange={event => change({ rollingAnchored: event.target.checked })}
+                            />
+                            {t("锚定扩展窗口")}
                           </label>
                         </>
                       )}

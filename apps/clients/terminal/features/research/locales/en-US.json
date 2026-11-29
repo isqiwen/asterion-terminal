@@ -605,5 +605,11 @@
   "滑点压力测试需要选择单次候选回测": "Slippage stress requires an individual candidate backtest",
   "日收益": "Daily returns",
   "无风险利率 0": "Risk-free rate 0",
-  "一年 {count} 期": "{count} periods a year"
+  "一年 {count} 期": "{count} periods a year",
+  "锚定扩展窗口": "Anchored expanding window",
+  "线性 IC": "Linear IC",
+  "线性 ICIR": "Linear ICIR",
+  "量限触顶率": "Vol-cap hit rate",
+  "P95 量占比": "P95 vol share",
+  "批量策略日收益相关性（{days} 日）": "Batch daily return correlation ({days} days)"
 }

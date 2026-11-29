@@ -333,6 +333,9 @@ message FactorHorizon {
   optional double positive_share = 7;
   // Newey-West HAC-adjusted t-statistic accounting for overlapping horizons.
   optional double t_hac = 8;
+  // Linear (Pearson) IC mean and IR across periods, complementing Spearman rank IC.
+  optional double linear_ic_mean = 9;
+  optional double linear_ic_ir = 10;
 }
 
 message FactorDay {
@@ -343,6 +346,7 @@ message FactorDay {
   repeated double groups = 4;
   optional double long_short = 5;
   optional double net_long_short = 6;
+  optional double linear_ic = 7;
 }
 
 message FactorGroup {
@@ -559,6 +563,8 @@ message WalkForward {
   uint32 embargo_days = 3;
   // Selection objective: "" or "sharpe", "dsr", "calmar", or "total_return".
   string objective = 4;
+  // True uses an anchored expanding training window [0, first - embargo); false slides training_days.
+  bool anchored = 5;
 }
 
 message SweepRuns {
@@ -570,6 +576,10 @@ message SweepRuns {
   // CSCV Probability of Backtest Overfitting across succeeded sweep candidates.
   optional double pbo = 5;
   optional double pbo_rank_corr = 6;
+  // Row-major pairwise daily return correlation matrix across strategy batch runs.
+  repeated string correlation_labels = 7;
+  repeated double correlations = 8;
+  uint32 correlation_days = 9;
 }
 
 // ---- Lab to its run processes

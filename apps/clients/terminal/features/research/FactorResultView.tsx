@@ -346,6 +346,12 @@ export function FactorResultView({
                   {t("HAC t 值")}
                 </th>
                 <th scope="col" className="numeric">
+                  {t("线性 IC")}
+                </th>
+                <th scope="col" className="numeric">
+                  {t("线性 ICIR")}
+                </th>
+                <th scope="col" className="numeric">
                   {t("IC 为正")}
                 </th>
                 <th scope="col" className="numeric">
@@ -368,6 +374,10 @@ export function FactorResultView({
                   <td className="numeric">{metric(item.ir, false)}</td>
                   <td className="numeric">{metric(item.t, false)}</td>
                   <td className="numeric">{metric(item.tHac, false)}</td>
+                  <td className={`numeric ${signed(item.linearIcMean)}`}>
+                    {metric(item.linearIcMean, false)}
+                  </td>
+                  <td className="numeric">{metric(item.linearIcIr, false)}</td>
                   <td className="numeric">{metric(item.positiveShare, true)}</td>
                   <td className="numeric">{item.days}</td>
                 </tr>

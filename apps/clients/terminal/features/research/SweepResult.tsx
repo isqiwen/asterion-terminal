@@ -22,6 +22,9 @@ export function SweepResult({
   selected,
   pbo,
   pboRankCorr,
+  correlationLabels,
+  correlations,
+  correlationDays,
   open,
   rolling,
 }: {
@@ -29,6 +32,9 @@ export function SweepResult({
   selected: string;
   pbo?: number;
   pboRankCorr?: number;
+  correlationLabels?: readonly string[];
+  correlations?: readonly number[];
+  correlationDays?: number;
   open: (id: string) => void;
   rolling?: () => void;
 }) {
@@ -524,6 +530,60 @@ export function SweepResult({
           </tr>
         )}
       />
+      {correlationLabels &&
+        correlations &&
+        correlationLabels.length >= 2 &&
+        correlations.length === correlationLabels.length ** 2 && (
+          <>
+            <h3>{t("批量策略日收益相关性（{days} 日）", { days: correlationDays ?? 0 })}</h3>
+            <div
+              className="lab-scroll"
+              tabIndex={0}
+              role="region"
+              aria-label={t("批量策略日收益相关性（{days} 日）", { days: correlationDays ?? 0 })}
+            >
+              <table className="lab-heatmap lab-corr-heatmap">
+                <thead>
+                  <tr>
+                    <th scope="col">{t("策略")}</th>
+                    {correlationLabels.map((name, i) => (
+                      <th key={`${name}-${i}`} scope="col" title={name}>
+                        {name.split(".").pop() ?? name}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {correlationLabels.map((rowName, r) => (
+                    <tr key={`${rowName}-${r}`}>
+                      <th scope="row" title={rowName}>
+                        {rowName.split(".").pop() ?? rowName}
+                      </th>
+                      {correlationLabels.map((colName, c) => {
+                        const val = correlations[r * correlationLabels.length + c];
+                        const finite = val !== undefined && Number.isFinite(val);
+                        const bg =
+                          !finite || r === c
+                            ? undefined
+                            : `color-mix(in oklab, ${val >= 0 ? "var(--positive)" : "var(--negative)"} ${Math.round(8 + 44 * Math.min(1, Math.abs(val)))}%, var(--panel))`;
+                        return (
+                          <td
+                            key={`${colName}-${c}`}
+                            className={r === c ? "subtle" : undefined}
+                            style={bg ? { background: bg } : undefined}
+                            title={`${rowName} × ${colName}: ${finite ? val.toFixed(3) : "—"}`}
+                          >
+                            {finite ? val.toFixed(3) : "—"}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
     </div>
   );
 }

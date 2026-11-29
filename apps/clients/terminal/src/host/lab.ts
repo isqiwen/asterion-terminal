@@ -14,6 +14,9 @@ export type LabSweepState = {
   active: boolean;
   pbo?: number;
   pboRankCorr?: number;
+  correlationLabels?: string[];
+  correlations?: number[];
+  correlationDays?: number;
 };
 
 // Polls a running backtest or parameter sweep sequentially every 1.5 s until it finishes.
@@ -45,6 +48,9 @@ export function useLabActiveReport(report: LabActiveReportTarget | null, onCompl
         active: reply.active,
         pbo: reply.pbo,
         pboRankCorr: reply.pboRankCorr,
+        correlationLabels: [...reply.correlationLabels],
+        correlations: [...reply.correlations],
+        correlationDays: reply.correlationDays,
       });
       return reply.active;
     },

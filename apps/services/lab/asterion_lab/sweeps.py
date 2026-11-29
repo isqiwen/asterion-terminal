@@ -251,7 +251,7 @@ def materialize_bayes_wave(sweep: str, bayes: BayesSweep, next_combos: list):
     return offset, new_runs, new_planned
 
 
-def compute_sweep_pbo(runs_store, rows: list) -> dict | None:
+def compute_sweep_pbo(runs_store, rows: list, embargo: int | None = None) -> dict | None:
     succeeded = [
         row
         for row in rows
@@ -292,7 +292,19 @@ def compute_sweep_pbo(runs_store, rows: list) -> dict | None:
         return None
     ordered_days = sorted(common_days)
     matrix = [[s[d] for s in series_by_run] for d in ordered_days]
-    return lab_stats.cscv_pbo(matrix, annual_periods=annual_periods)
+    return lab_stats.cscv_pbo(matrix, embargo=embargo, annual_periods=annual_periods)
+
+
+def compute_batch_correlations(runs_store, rows: list) -> dict | None:
+    """Pairwise daily return correlation matrix across succeeded strategy-batch runs."""
+    succeeded = [
+        row for row in rows if row["state"] == "succeeded" and BATCH_STRATEGY in row["params"]
+    ]
+    if len(succeeded) < 2:
+        return None
+    run_ids = [row["id"] for row in succeeded]
+    labels = [str(row["params"].get(BATCH_STRATEGY) or row["strategy"] or row["id"]) for row in succeeded]
+    return runs_store.return_correlations(run_ids, labels)
 
 
 def sweep_info(runs_store, sweep_id: str, meta: dict, running: int, queued: int) -> dict:
