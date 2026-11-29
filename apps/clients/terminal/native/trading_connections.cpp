@@ -156,41 +156,6 @@ void TradingConnections::prepare_identity()
     sync_directory(data_);
 }
 
-std::string TradingConnections::rotate_identity()
-{
-    create_directories_durably(data_);
-    FileLock lock(data_, "trading-identity.lock");
-    for (const auto& entry : fs::directory_iterator(data_))
-        if (entry.path().filename().string().starts_with(".tls-"))
-            fs::remove_all(entry.path());
-    const auto target = data_ / "tls";
-    if (fs::is_symlink(target))
-        throw std::invalid_argument("invalid Terminal TLS identity storage");
-    const auto staging = data_ / (".tls-" + unique_process_id());
-    create_directories_durably(staging);
-    fs::permissions(staging, fs::perms::owner_all, fs::perm_options::replace);
-    ipc::create_identity(staging / "client.crt", staging / "client.key", "Asterion Terminal");
-    const auto previous = data_ / (".tls-prev-" + unique_process_id());
-    const bool had_existing = fs::exists(target);
-    if (had_existing)
-        fs::rename(target, previous);
-    try {
-        fs::rename(staging, target);
-    } catch (...) {
-        if (had_existing && fs::exists(previous) && !fs::exists(target))
-            fs::rename(previous, target);
-        throw;
-    }
-    if (had_existing)
-        fs::remove_all(previous);
-    sync_directory(data_);
-    {
-        std::lock_guard guard(fingerprint_mutex_);
-        cached_fingerprint_.clear();
-    }
-    return fingerprint();
-}
-
 TradingEndpoint TradingConnections::endpoint(const std::string& id) const
 {
     const auto value = get(id);

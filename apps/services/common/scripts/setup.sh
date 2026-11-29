@@ -305,17 +305,12 @@ pins_menu() {
         hr_single
         echo " 1) ${C_GREEN}添加终端指纹${C_RESET}"
         echo " 2) ${C_YELLOW}移除终端指纹${C_RESET}"
-        echo " 3) ${C_YELLOW}轮换本机服务端 TLS 证书${C_RESET}"
         echo " 0) 返回上级菜单"
         hr_single
         read -r -p "请输入对应数字 [0]> " choice || break
         case ${choice:-0} in
             1) edit_pins add "$file" "$key" ;;
             2) edit_pins remove "$file" "$key" ;;
-            3)
-                if confirm "确认轮换本机服务端 TLS 证书？重启服务后所有 Terminal 均须更新服务端指纹。" n; then
-                    rotate_identity
-                fi ;;
             0) break ;;
             *) echo "  无效选项，请重新输入" >&2 ;;
         esac
@@ -586,37 +581,6 @@ create_identity() {
     mv "$staging" "$directory"
 }
 
-rotate_identity() {
-    local directory=$ROOT/config/tls previous='' staging old_fp='' new_fp
-    [[ -d $ROOT/config ]] || fail "未找到配置目录 $ROOT/config"
-    [[ -n $ACCOUNT ]] || ACCOUNT=$(stat -c %U "$ROOT/config")
-    [[ ! -f $directory/server.crt ]] || old_fp=$(certificate)
-    staging=$(mktemp -d "$ROOT/config/.tls-XXXXXX")
-    CLEANUP+=("$staging")
-    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 36500 \
-        -subj "/CN=$PACKAGE" -keyout "$staging/server.key" -out "$staging/server.crt" 2>/dev/null
-    chown -R "$ACCOUNT:" "$staging"
-    chmod 0700 "$staging"
-    chmod 0600 "$staging/server.key"
-    new_fp=$(openssl x509 -noout -fingerprint -sha256 -in "$staging/server.crt" | sed 's/^.*=//')
-    [[ -n $new_fp ]] || fail "生成新的服务端 TLS 证书失败"
-    if [[ -e $directory ]]; then
-        previous=$(mktemp -d "$ROOT/config/.tls-prev-XXXXXX")
-        rmdir "$previous"
-        mv "$directory" "$previous"
-    fi
-    if ! mv "$staging" "$directory"; then
-        [[ -z $previous || ! -e $previous ]] || mv "$previous" "$directory"
-        fail "切换服务端 TLS 证书失败"
-    fi
-    [[ -z $previous ]] || rm -rf "$previous"
-    CHANGED=1
-    echo "已轮换本机服务端 TLS 证书（数据与配置目录未改动）："
-    [[ -z $old_fp ]] || echo "  原指纹: $old_fp"
-    echo "  新指纹: $new_fp"
-    echo "请在重启服务后同步更新 Terminal 设置中的服务端证书指纹。"
-}
-
 install_base() {
     mkdir -p "$ROOT"/{bin,config,logs} "$CREDENTIALS"
     chmod 0700 "$ROOT/config" "$ROOT/logs" "$CREDENTIALS"
@@ -797,10 +761,6 @@ main() {
         fingerprint
         return
     fi
-    if [[ ${1:-} == rotate-tls ]]; then
-        rotate_identity
-        return
-    fi
     local source line
     line=$(LC_ALL=C awk '/^__ARCHIVE__$/ { print NR + 1; exit }' "$SELF")
     if [[ -n $line ]]; then
@@ -818,6 +778,7 @@ main() {
     fi
     if [[ -d $ROOT/config ]]; then
         ACCOUNT=$(stat -c %U "$ROOT/config")
+        create_identity
     else
         ACCOUNT=${SUDO_USER:-}
         [[ -n $ACCOUNT && $ACCOUNT != root ]] || fail "请从普通用户通过 sudo 执行安装（$NAME 将以该用户身份运行）"

@@ -4,7 +4,6 @@
 #   sudo bash Asterion-Market-VERSION-linux-x86_64.sh   首次安装或升级
 #   sudo asterion-market                                打开管理面板（或 sudo /opt/asterion/market/bin/setup.sh）
 #   sudo asterion-market fingerprint                    查看本机证书指纹
-#   sudo asterion-market rotate-tls                     轮换本机服务端 TLS 证书
 set -euo pipefail
 
 NAME=Market

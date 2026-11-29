@@ -17,7 +17,6 @@ export type CommandParams = {
     revision: string;
   };
   "trading.connections.remove": { id: string; revision: string };
-  "client.tls.rotate": Record<string, never>;
   "market.endpoint.save": { host: string; port: number; fingerprint: string };
   "market.endpoint.clear": Record<string, never>;
   "warehouse.endpoint.save": { host: string; port: number; fingerprint: string };

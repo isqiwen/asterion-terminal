@@ -22,6 +22,21 @@ body,
   margin: 0;
   overflow: hidden;
 }
+a {
+  color: var(--text);
+  text-decoration-line: underline;
+  text-decoration-color: var(--subtle);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  border-radius: 2px;
+  transition:
+    color 120ms ease,
+    text-decoration-color 120ms ease;
+}
+a:hover {
+  color: var(--accent);
+  text-decoration-color: var(--accent);
+}
 /* ── Controls: the one definition of buttons and fields. Components set
    their own geometry; the shared states at the end of this file apply to all. */
 button,
@@ -640,7 +655,8 @@ textarea:hover:not(:disabled, :focus-visible) {
   border-color: var(--subtle);
 }
 button:focus-visible,
-summary:focus-visible {
+summary:focus-visible,
+a:focus-visible {
   outline: 1px solid var(--accent);
   outline-offset: 1px;
 }

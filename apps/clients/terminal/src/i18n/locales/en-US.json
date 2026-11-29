@@ -221,9 +221,5 @@
   "失败 {count}": "{count} failed",
   "最近完成": "Completed",
   "另有 {count} 个任务": "{count} more tasks",
-  "{count} 运行中": "{count} running",
-  "轮换本机证书": "Rotate client certificate",
-  "确认轮换本机证书": "Confirm client certificate rotation",
-  "确认轮换": "Confirm rotation",
-  "轮换后原有客户端证书立即作废；请将新指纹登记至行情、数据与交易主机后再移除旧指纹。": "Rotating invalidates the previous client certificate immediately; register the new fingerprint on your Market, Data, and Trading hosts before removing the old one."
+  "{count} 运行中": "{count} running"
 }

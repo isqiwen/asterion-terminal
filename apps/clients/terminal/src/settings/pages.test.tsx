@@ -77,21 +77,3 @@ test("about identifies the product version, native build commit, and selectable 
   expect(screen.getByText("f".repeat(64))).toBeTruthy();
   expect(screen.queryByRole("button", { name: "复制" })).toBeNull();
 });
-
-test("about rotates the client TLS certificate only after explicit two-step confirmation", async () => {
-  const snapshot = readySnapshot();
-  snapshot.client_fingerprint = "f".repeat(64);
-  const trade = vi.fn().mockResolvedValue(undefined);
-  render(<Settings snapshot={snapshot} busy={false} trade={trade} initialPage="about" />);
-
-  fireEvent.click(screen.getByRole("button", { name: "轮换本机证书" }));
-  expect(
-    screen.getByText(
-      "轮换后原有客户端证书立即作废；请将新指纹登记至行情、数据与交易主机后再移除旧指纹。",
-    ),
-  ).toBeTruthy();
-  expect(trade).not.toHaveBeenCalled();
-
-  fireEvent.click(screen.getByRole("button", { name: "确认轮换" }));
-  await waitFor(() => expect(trade).toHaveBeenCalledWith("client.tls.rotate"));
-});

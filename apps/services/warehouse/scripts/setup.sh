@@ -4,7 +4,6 @@
 #   sudo bash Asterion-Warehouse-VERSION-linux-x86_64.sh   首次安装或升级
 #   sudo asterion-warehouse                                打开管理面板（或 sudo /opt/asterion/warehouse/bin/setup.sh）
 #   sudo asterion-warehouse fingerprint                    查看本机证书指纹
-#   sudo asterion-warehouse rotate-tls                     轮换本机服务端 TLS 证书
 set -euo pipefail
 
 NAME=Warehouse
