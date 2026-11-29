@@ -28,6 +28,7 @@ message Request {
     InstanceId flatten_strategy = 25;
     GetRecordedBars get_recorded_bars = 26;
     GetStrategyRun get_strategy_run = 27;
+    common.Empty list_strategy_runs = 28;
 
     common.Empty get_emergency = 90;
     emergency.Control emergency_control = 91;
@@ -57,6 +58,7 @@ message Response {
     Strategies flatten_strategy = 25;
     RecordedBars get_recorded_bars = 26;
     StrategyRun get_strategy_run = 27;
+    StrategyRuns list_strategy_runs = 28;
 
     emergency.State get_emergency = 90;
     emergency.State emergency_control = 91;
@@ -388,6 +390,16 @@ enum InstanceState {
   INSTANCE_STATE_INTERRUPTED = 6;
 }
 
+message ResolvedTarget {
+  common.Instrument instrument = 1;
+  int64 lots = 2;
+}
+
+message PendingWeight {
+  common.Instrument instrument = 1;
+  common.Decimal weight = 2;
+}
+
 message InstanceStatus {
   strategy.Instance instance = 1;
   InstanceState state = 2;
@@ -400,6 +412,9 @@ message InstanceStatus {
   repeated InstanceEvent events = 8;
   // When the latest bars the strategy decided on ended; zero before the first.
   int64 last_bar_ms = 9;
+  repeated ResolvedTarget resolved_targets = 10;
+  common.Decimal frozen_equity = 11;
+  repeated PendingWeight pending_weights = 12;
 }
 
 message InstanceEvent {
@@ -447,4 +462,20 @@ message StrategyRun {
   strategy.Instance configuration = 1;
   repeated StrategyStep steps = 2;
   repeated InstanceEvent events = 3;
+}
+
+message StrategyRunSummary {
+  string id = 1;
+  string package_name = 2;
+  string package_version = 3;
+  common.Period period = 4;
+  uint64 steps = 5;
+  string first_day = 6;
+  string last_day = 7;
+  int64 last_bar_ms = 8;
+  bool active = 9;
+}
+
+message StrategyRuns {
+  repeated StrategyRunSummary runs = 1;
 }

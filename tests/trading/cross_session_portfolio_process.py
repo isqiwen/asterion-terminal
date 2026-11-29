@@ -353,6 +353,16 @@ def run_daily_portfolio(base_dir: Path):
             lambda pos: pos == expected_after_night,
             seconds=20,
         )
+        night_status = rpc(host, "get_strategies", {}).instance
+        assert night_status.frozen_equity.text and float(night_status.frozen_equity.text) > 0, night_status
+        resolved_map = {
+            (t.instrument.exchange, t.instrument.symbol): t.lots
+            for t in night_status.resolved_targets
+        }
+        for exch, sym, _, _, _, exp in NIGHT_CONTRACTS:
+            assert resolved_map.get((exch, sym)) == exp, (exch, sym, exp, resolved_map)
+        pending_syms = {(p.instrument.exchange, p.instrument.symbol) for p in night_status.pending_weights}
+        assert ("CFFEX", "IF2612") in pending_syms and ("DCE", "lh2701") in pending_syms, pending_syms
 
         # Wait > 10.5s past the 21:00 decision and simulate an overnight CTP maintenance
         # disconnect/reconnect on the same trading day before 09:00 morning contracts open.
@@ -448,6 +458,16 @@ def run_minute_portfolio(base_dir: Path):
             lambda pos: pos == expected_after_night,
             seconds=20,
         )
+        night_status = rpc(host, "get_strategies", {}).instance
+        assert night_status.frozen_equity.text and float(night_status.frozen_equity.text) > 0, night_status
+        resolved_map = {
+            (t.instrument.exchange, t.instrument.symbol): t.lots
+            for t in night_status.resolved_targets
+        }
+        for exch, sym, _, _, _, exp in NIGHT_CONTRACTS:
+            assert resolved_map.get((exch, sym)) == exp, (exch, sym, exp, resolved_map)
+        pending_syms = {(p.instrument.exchange, p.instrument.symbol) for p in night_status.pending_weights}
+        assert ("CFFEX", "IF2612") in pending_syms and ("DCE", "lh2701") in pending_syms, pending_syms
 
         # Advance one more minute so an empty ready decision (`once=True`) arrives on M2,
         # proving pending morning & CFFEX weights survive intermediate minute bars!

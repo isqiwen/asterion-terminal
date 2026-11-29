@@ -1556,6 +1556,23 @@ void LiveAccountState::require_manual_order() const
             "manual orders are disabled while a strategy owns this account");
 }
 
+StrategyTargetSnapshot LiveAccountState::strategy_target_snapshot(
+    const StrategyAuthorityPtr& authority) const
+{
+    StrategyTargetSnapshot result;
+    if (!strategy_ || strategy_->authority != authority)
+        return result;
+    const auto unit = Decimal::from_integer(1).raw();
+    result.resolved_targets.reserve(strategy_->held.size());
+    for (const auto& item : strategy_->held)
+        result.resolved_targets.emplace_back(item.instrument, item.quantity.raw() / unit);
+    result.frozen_equity = strategy_->frozen_equity;
+    result.pending_weights.reserve(strategy_->pending_weights.size());
+    for (const auto& [id, weight] : strategy_->pending_weights)
+        result.pending_weights.emplace_back(id, weight);
+    return result;
+}
+
 void LiveAccountState::check_strategy(const StrategyOrderBasis& basis) const
 {
     if (!strategy_ || !basis.authority || strategy_->authority != basis.authority

@@ -66,6 +66,7 @@ struct StrategyHost::State
                 instance.set_state(pb::INSTANCE_STATE_INTERRUPTED);
                 instance.set_error("Trading restarted; explicitly start a new strategy instance");
                 instance.set_process_id(0);
+                instance.clear_pending_weights();
                 save();
                 if (alerts && instance.has_instance())
                     alerts->notify(
@@ -269,7 +270,44 @@ struct StrategyHost::State
         roll_decision_for_live_day(live_series, account, authority, exec_decision);
         account->accept_strategy_target(authority, exec_decision, latest_quotes(), expires_at)
             .get();
+        (void)sync_target_status();
         save();
+    }
+
+    bool sync_target_status()
+    {
+        if (!authority || !account)
+            return false;
+        const auto snap = account->strategy_target_snapshot(authority).get();
+        pb::InstanceStatus updated;
+        for (const auto& [inst, lots] : snap.resolved_targets) {
+            auto* item = updated.add_resolved_targets();
+            item->mutable_instrument()->set_exchange(inst.venue);
+            item->mutable_instrument()->set_symbol(inst.symbol);
+            item->set_lots(lots);
+        }
+        if (snap.frozen_equity)
+            *updated.mutable_frozen_equity() = protocol::decimal(*snap.frozen_equity);
+        for (const auto& [inst, weight] : snap.pending_weights) {
+            auto* item = updated.add_pending_weights();
+            item->mutable_instrument()->set_exchange(inst.venue);
+            item->mutable_instrument()->set_symbol(inst.symbol);
+            *item->mutable_weight() = protocol::decimal(weight);
+        }
+        pb::InstanceStatus previous;
+        *previous.mutable_resolved_targets() = instance.resolved_targets();
+        if (instance.has_frozen_equity())
+            *previous.mutable_frozen_equity() = instance.frozen_equity();
+        *previous.mutable_pending_weights() = instance.pending_weights();
+        if (previous.SerializeAsString() == updated.SerializeAsString())
+            return false;
+        *instance.mutable_resolved_targets() = std::move(*updated.mutable_resolved_targets());
+        if (updated.has_frozen_equity())
+            *instance.mutable_frozen_equity() = updated.frozen_equity();
+        else
+            instance.clear_frozen_equity();
+        *instance.mutable_pending_weights() = std::move(*updated.mutable_pending_weights());
+        return true;
     }
 
     void advance()
@@ -407,6 +445,8 @@ struct StrategyHost::State
                 if (execution.wait_for(0s) != std::future_status::ready)
                     return;
                 execution.get();
+                if (sync_target_status())
+                    save();
             }
             if (quotes_changed || account->strategy_batch_active()
                 || now >= next_target_heartbeat) {
@@ -417,6 +457,7 @@ struct StrategyHost::State
             instance.set_state(pb::INSTANCE_STATE_FAILED);
             instance.set_error(error.what());
             instance.set_process_id(0);
+            instance.clear_pending_weights();
             close();
             save();
         }
@@ -429,6 +470,7 @@ struct StrategyHost::State
             instance.set_error(
                 "strategy process exited with code " + std::to_string(child->exit_code()));
             instance.set_process_id(0);
+            instance.clear_pending_weights();
             close();
             save();
         }
@@ -437,6 +479,8 @@ struct StrategyHost::State
     pb::Strategies snapshot()
     {
         observe();
+        if (sync_target_status())
+            save();
         pb::Strategies result;
         for (const auto& name : fs::directory_iterator(root / "packages")) {
             if (!name.is_directory() || name.path().filename().string().starts_with('.'))
@@ -516,6 +560,76 @@ struct StrategyHost::State
                 item->set_text(events.text(2));
             }
         }
+        return out;
+    }
+
+    pb::StrategyRuns list_strategy_runs()
+    {
+        observe();
+        std::vector<pb::StrategyRunSummary> items;
+        const auto runs_dir = root / "runs";
+        if (fs::is_directory(runs_dir)) {
+            for (const auto& file : fs::directory_iterator(runs_dir)) {
+                if (!file.is_regular_file() || file.path().extension() != ".sqlite"
+                    || file.path().filename().string().starts_with('.'))
+                    continue;
+                const auto file_id = file.path().stem().string();
+                std::optional<sqlite::Database> opened;
+                sqlite::Database* db = nullptr;
+                if (records && instance.has_instance() && file_id == instance.instance().id()) {
+                    db = records.get();
+                } else {
+                    opened.emplace(file.path(), sqlite::Database::Access::read_only);
+                    db = &*opened;
+                }
+                sqlite::Database::Statement cfg(*db, "SELECT value FROM configuration");
+                wire::Instance parsed;
+                if (!cfg.step() || !parsed.ParseFromString(cfg.blob(0)))
+                    continue;
+                pb::StrategyRunSummary sum;
+                sum.set_id(parsed.id().empty() ? file_id : parsed.id());
+                sum.set_package_name(parsed.package_name());
+                sum.set_package_version(parsed.package_version());
+                sum.set_period(parsed.period());
+                sum.set_active(
+                    child != nullptr && instance.has_instance()
+                    && instance.instance().id() == sum.id());
+                {
+                    sqlite::Database::Statement count(*db, "SELECT COUNT(*) FROM steps");
+                    if (count.step())
+                        sum.set_steps(static_cast<std::uint64_t>(count.integer(0)));
+                }
+                if (sum.steps() > 0) {
+                    sqlite::Database::Statement first(
+                        *db,
+                        "SELECT input FROM steps ORDER BY sequence ASC LIMIT 1");
+                    wire::Bars first_bars;
+                    if (first.step() && first_bars.ParseFromString(first.blob(0))
+                        && first_bars.bars_size() > 0)
+                        sum.set_first_day(first_bars.bars(0).trading_day());
+                    sqlite::Database::Statement last(
+                        *db,
+                        "SELECT input FROM steps ORDER BY sequence DESC LIMIT 1");
+                    wire::Bars last_bars;
+                    if (last.step() && last_bars.ParseFromString(last.blob(0))
+                        && last_bars.bars_size() > 0) {
+                        sum.set_last_day(last_bars.bars(0).trading_day());
+                        sum.set_last_bar_ms(last_bars.bars(0).end_ms());
+                    }
+                }
+                items.push_back(std::move(sum));
+            }
+        }
+        std::ranges::sort(items, [](const auto& a, const auto& b) {
+            if (a.active() != b.active())
+                return a.active() > b.active();
+            if (a.last_bar_ms() != b.last_bar_ms())
+                return a.last_bar_ms() > b.last_bar_ms();
+            return a.id() > b.id();
+        });
+        pb::StrategyRuns out;
+        for (auto& item : items)
+            *out.add_runs() = std::move(item);
         return out;
     }
 
@@ -804,6 +918,7 @@ struct StrategyHost::State
         close();
         instance.set_state(pb::INSTANCE_STATE_STOPPED);
         instance.set_process_id(0);
+        instance.clear_pending_weights();
         save();
     }
 
@@ -888,6 +1003,22 @@ std::future<pb::StrategyRun> StrategyHost::strategy_run(pb::GetStrategyRun query
     (void)worker_.submit([this, query = std::move(query), result](std::stop_token) {
         try {
             result->set_value(state_->strategy_run(query));
+        } catch (...) {
+            result->set_exception(std::current_exception());
+        }
+    });
+    return future;
+}
+
+std::future<pb::StrategyRuns> StrategyHost::strategy_runs()
+{
+    if (closing_)
+        throw Error(ErrorCode::unavailable, "strategy host is stopping");
+    auto result = std::make_shared<std::promise<pb::StrategyRuns>>();
+    auto future = result->get_future();
+    (void)worker_.submit([this, result](std::stop_token) {
+        try {
+            result->set_value(state_->list_strategy_runs());
         } catch (...) {
             result->set_exception(std::current_exception());
         }

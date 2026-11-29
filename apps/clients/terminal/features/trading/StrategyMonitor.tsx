@@ -111,6 +111,11 @@ export function StrategyMonitor({
             </span>
           </StatusBadge>
           {instance.paused && <StatusBadge tone="attention">{t("暂停新增")}</StatusBadge>}
+          {instance.pendingWeights.length > 0 && (
+            <StatusBadge tone="attention">
+              {t("待换算 {count}", { count: String(instance.pendingWeights.length) })}
+            </StatusBadge>
+          )}
         </div>
         <div className="strategy-actions strategy-monitor-actions">
           {reconcile && instance.completedSteps > 0n && (
@@ -190,6 +195,22 @@ export function StrategyMonitor({
               .join(" · ")}
           </dd>
         </div>
+        {instance.frozenEquity?.text && (
+          <div>
+            <dt>{t("换算权益基数")}</dt>
+            <dd className="numeric">{decimalText(instance.frozenEquity)}</dd>
+          </div>
+        )}
+        {instance.pendingWeights.length > 0 && (
+          <div>
+            <dt>{t("待开盘腿")}</dt>
+            <dd>
+              {instance.pendingWeights
+                .map(item => `${key(item.instrument)} (${decimalText(item.weight)})`)
+                .join(listSeparator())}
+            </dd>
+          </div>
+        )}
       </dl>
       <div
         className="paper-table strategy-monitor-table"

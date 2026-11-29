@@ -11,7 +11,11 @@ import type {
   ReconcileStep,
 } from "../../src/generated/asterion/lab_pb";
 import type { Bar } from "../../src/generated/asterion/strategy_pb";
-import type { DayClose, StrategyStep } from "../../src/generated/asterion/trading_pb";
+import type {
+  DayClose,
+  StrategyRunSummary,
+  StrategyStep,
+} from "../../src/generated/asterion/trading_pb";
 import { ActionError, useActionError } from "../../src/host/action-error";
 import { type MessageValues, listSeparator, translate } from "../../src/i18n";
 import { StatusBadge } from "../../src/ui/StatusBadge";
@@ -427,12 +431,31 @@ export function ReconcileView({
     () => accounts.find(a => a.id === initialAccount)?.id ?? accounts[0]?.id ?? "",
   );
   const [instanceId, setInstanceId] = useState(initialInstance ?? "");
+  const [runs, setRuns] = useState<StrategyRunSummary[]>([]);
   const [runId, setRunId] = useState(initialRun ?? "");
   const [running, setRunning] = useState(false);
   const [report, setReport] = useState<ReconcileReport | null>(null);
   const [appliedTicks, setAppliedTicks] = useState<number | null>(null);
   const { error, attempt, clear } = useActionError();
   const autoStarted = useRef(false);
+
+  useEffect(() => {
+    if (!accountId) {
+      setRuns([]);
+      return;
+    }
+    let cancelled = false;
+    tradingCall(accountId, { case: "listStrategyRuns", value: {} })
+      .then(reply => {
+        if (!cancelled) setRuns(reply?.runs ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setRuns([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [accountId]);
 
   const execute = useCallback(
     (acct: string, inst: string, run: string) => {
@@ -524,15 +547,38 @@ export function ReconcileView({
             </option>
           ))}
         </select>
-        <input
-          type="text"
+        <select
           aria-label={t("策略实例")}
-          placeholder={t("留空取最近实例")}
-          spellCheck={false}
           value={instanceId}
-          disabled={running}
+          disabled={running || accounts.length === 0}
           onChange={event => setInstanceId(event.target.value)}
-        />
+        >
+          <option value="">{t("留空取最近实例")}</option>
+          {runs.map(item => {
+            const shortPkg = item.packageName.split(".").at(-1) || item.packageName;
+            const span =
+              item.firstDay && item.lastDay
+                ? item.firstDay === item.lastDay
+                  ? item.firstDay
+                  : `${item.firstDay}–${item.lastDay}`
+                : "";
+            const parts = [
+              item.id,
+              shortPkg,
+              span,
+              `${item.steps.toString()} ${t("步")}`,
+              item.active ? t("运行中") : "",
+            ].filter(Boolean);
+            return (
+              <option key={item.id} value={item.id}>
+                {parts.join(" · ")}
+              </option>
+            );
+          })}
+          {instanceId && !runs.some(item => item.id === instanceId) && (
+            <option value={instanceId}>{instanceId}</option>
+          )}
+        </select>
         <input
           type="text"
           aria-label={t("对照回测")}

@@ -355,15 +355,100 @@ void LiveAccountState::connect(BrokerLogin login)
 void LiveAccountState::query_costs()
 {
     std::vector<std::pair<InstrumentId, std::string>> contracts;
+    std::set<InstrumentId> seen;
+    const auto add = [&](const InstrumentId& id, const std::string& product) {
+        if (seen.insert(id).second)
+            contracts.emplace_back(id, product);
+    };
     for (const auto& c : policy_->definition.contracts)
         if (!c.delivery_month.empty())
-            contracts.emplace_back(c.instrument.id, c.product);
+            add(c.instrument.id, c.product);
+    std::string trading_day;
     trader_->observe([&](const BrokerSnapshot& state) {
+        trading_day = dashed(state.trading_day);
         for (const auto& position : state.positions)
             if (const auto* found = policy_->find(position.instrument);
                 found && found->delivery_month.empty())
-                contracts.emplace_back(position.instrument, found->product);
+                add(position.instrument, found->product);
+        for (const auto& order : state.orders)
+            if (const auto* found = policy_->find(order.instrument);
+                found && found->delivery_month.empty())
+                add(order.instrument, found->product);
     });
+    if (strategy_) {
+        for (const auto& id : strategy_->authority->contracts_)
+            if (const auto* found = policy_->find(id); found && found->delivery_month.empty())
+                add(id, found->product);
+        for (const auto& id : strategy_->active_series)
+            if (const auto* found = policy_->find(id); found && found->delivery_month.empty())
+                add(id, found->product);
+    }
+    for (const auto& [id, _] : market_marks_)
+        if (const auto* found = policy_->find(id); found && found->delivery_month.empty())
+            add(id, found->product);
+    const auto covered_product = [&](std::string_view venue, std::string_view product) {
+        return std::ranges::any_of(contracts, [&](const auto& item) {
+            return item.first.venue == venue && item.second == product;
+        });
+    };
+    const bool has_unresolved =
+        std::ranges::any_of(policy_->definition.contracts, [&](const auto& c) {
+            return c.delivery_month.empty() && !covered_product(c.instrument.id.venue, c.product);
+        });
+    if (has_unresolved) {
+        const auto cache = directory_ / "strategies/catalog.pb";
+        if (std::filesystem::is_regular_file(cache) && !std::filesystem::is_symlink(cache)
+            && std::filesystem::file_size(cache) <= 64 * 1024 * 1024) {
+            std::ifstream input(cache, std::ios::binary);
+            ::trading::ContractCatalog catalog;
+            if (catalog.ParseFromIstream(&input) && catalog.contracts_size() <= 20000) {
+                const auto ref_day = !trading_day.empty() ? trading_day : catalog.trading_day();
+                for (const auto& c : policy_->definition.contracts) {
+                    if (!c.delivery_month.empty()
+                        || covered_product(c.instrument.id.venue, c.product))
+                        continue;
+                    const ::trading::ListedContract* best = nullptr;
+                    bool best_tradable = false;
+                    for (const auto& entry : catalog.contracts()) {
+                        if (entry.instrument().exchange() != c.instrument.id.venue
+                            || entry.product() != c.product)
+                            continue;
+                        if (!ref_day.empty() && !entry.expiry_day().empty()
+                            && entry.expiry_day() < ref_day)
+                            continue;
+                        const InstrumentId candidate{
+                            entry.instrument().exchange(),
+                            entry.instrument().symbol()
+                        };
+                        if (!policy_->find(candidate))
+                            continue;
+                        const auto delivery = ref_day.size() >= 4
+                            ? c.delivery_month_for(candidate, ref_day)
+                            : std::string{};
+                        const bool tradable = ref_day.empty() || delivery.empty()
+                            || !natural_person_open_prohibited(
+                                candidate.venue,
+                                c.product,
+                                delivery,
+                                ref_day);
+                        if (!best || (tradable && !best_tradable)
+                            || (tradable == best_tradable
+                                && ((!entry.expiry_day().empty() && !best->expiry_day().empty()
+                                        && entry.expiry_day() < best->expiry_day())
+                                    || (entry.expiry_day() == best->expiry_day()
+                                        && entry.instrument().symbol()
+                                            < best->instrument().symbol())))) {
+                            best = &entry;
+                            best_tradable = tradable;
+                        }
+                    }
+                    if (best)
+                        add({best->instrument().exchange(), best->instrument().symbol()},
+                            c.product);
+                }
+            }
+        }
+    }
     if (!contracts.empty())
         trader_->query_costs(contracts);
 }

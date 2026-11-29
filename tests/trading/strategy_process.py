@@ -388,6 +388,11 @@ class TestStrategy(Strategy):
             assert recorded_run.steps[-1].decision.targets[0].lots == 2
             assert any('warmup dataset_version=v-20261113' in item.text for item in recorded_run.events)
             assert len(rpc(host, 'get_recorded_bars', dict(period=common.PERIOD_DAY)).bars) == 0
+            listed_runs = rpc(host, 'list_strategy_runs', {}).runs
+            runs_by_id = {item.id: item for item in listed_runs}
+            assert listed_runs[0].id == 'reparam' and listed_runs[0].active is True, listed_runs
+            assert runs_by_id['warmed'].steps == 2 and runs_by_id['warmed'].first_day == '2026-09-24'
+            assert runs_by_id['warmed'].last_day == '2026-09-25' and runs_by_id['warmed'].active is False
             rpc(host, 'stop_strategy', dict(id='reparam'))
             config.id = 'graceful'; config.params['lots'].integer = 2
             running = rpc(host, 'start_strategy', config).instance

@@ -262,10 +262,15 @@ public:
         std::string instance = "strategy-run",
         std::vector<InstrumentId> contracts = {{"SHFE", "rb2610"}},
         std::optional<asterion::trading::StrategyWeightBudget> budget = std::nullopt,
-        asterion::trading::StrategyExecutionOptions execution = {})
+        asterion::trading::StrategyExecutionOptions execution = {},
+        std::vector<asterion::trading::DominantSeriesSpec> series = {})
     {
-        return session_
-            .register_strategy(std::move(instance), std::move(contracts), budget, {}, execution);
+        return session_.register_strategy(
+            std::move(instance),
+            std::move(contracts),
+            budget,
+            std::move(series),
+            execution);
     }
 
     void accept_target(

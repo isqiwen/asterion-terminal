@@ -82,6 +82,7 @@ public:
     // Execution events since the last call: orders sent and batches abandoned.
     std::vector<::trading::InstanceEvent> take_strategy_events(
         const StrategyAuthorityPtr& authority);
+    StrategyTargetSnapshot strategy_target_snapshot(const StrategyAuthorityPtr& authority) const;
     void fail_strategy(std::string reason);
     // Drops the current target batch and cancels its orders once; the instance keeps running.
     void abandon_strategy_batch(std::string_view reason);

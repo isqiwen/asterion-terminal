@@ -297,6 +297,9 @@ int main(int argc, char** argv)
                             call_case,
                             strategies.strategy_run(request.get_strategy_run()));
                         break;
+                    case wire::Request::kListStrategyRuns:
+                        work->step = copy_when_ready(call_case, strategies.strategy_runs());
+                        break;
                     case wire::Request::kGetCatalog: {
                         const auto& broker = settings.identity.at("broker");
                         work->step = copy_when_ready(
@@ -498,7 +501,7 @@ int main(int argc, char** argv)
                         || request.has_get_strategies() || request.has_get_day()
                         || request.has_get_orders() || request.has_get_catalog()
                         || request.has_get_recorded_bars() || request.has_get_strategy_run()
-                        || request.has_get_emergency(),
+                        || request.has_list_strategy_runs() || request.has_get_emergency(),
                     {{"account_id", account_id_meta},
                         {"request_id", request_id_meta},
                         {"order_id", order}});

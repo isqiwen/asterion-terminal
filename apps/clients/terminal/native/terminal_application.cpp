@@ -102,6 +102,7 @@ bool routine_command(std::string_view method, const json& params)
                 "getCatalog",
                 "getRecordedBars",
                 "getStrategyRun",
+                "listStrategyRuns",
                 "getEmergency"})
             if (req.contains(key))
                 return true;

@@ -2314,3 +2314,76 @@ TEST_F(Live, ReconnectAfterPartialFillWithHeldTradeReconcilesWithoutResending)
     EXPECT_EQ(find_order(after, "rest.3").at("status"), "filled");
     EXPECT_EQ(after.at("trades").size(), 1U);
 }
+
+TEST_F(Live, ProductLevelPolicyQueriesActiveContractCostsFromCatalogAndStrategyBeforeOpen)
+{
+    auto m = manifest(10);
+    m["policy"]["contracts"] = Json::array(
+        {{{"venue", "SHFE"},
+             {"symbol", "rb"},
+             {"currency", "CNY"},
+             {"price_increment", "1"},
+             {"multiplier", "10"},
+             {"quantity_increment", "1"},
+             {"product", "rb"},
+             {"delivery_month", ""}},
+            {{"venue", "CZCE"},
+                {"symbol", "TA"},
+                {"currency", "CNY"},
+                {"price_increment", "1"},
+                {"multiplier", "5"},
+                {"quantity_increment", "1"},
+                {"product", "TA"},
+                {"delivery_month", ""}}});
+
+    // Seed a cached ContractCatalog containing an expiring delivery-month contract (rb2609)
+    // and an active non-delivery contract (rb2610) on trading day 2026-09-28.
+    ::trading::ContractCatalog catalog;
+    catalog.set_trading_day("2026-09-28");
+    {
+        auto* exp = catalog.add_contracts();
+        exp->mutable_instrument()->set_exchange("SHFE");
+        exp->mutable_instrument()->set_symbol("rb2609");
+        exp->set_product("rb");
+        exp->set_expiry_day("2026-09-30");
+    }
+    {
+        auto* act_c = catalog.add_contracts();
+        act_c->mutable_instrument()->set_exchange("SHFE");
+        act_c->mutable_instrument()->set_symbol("rb2610");
+        act_c->set_product("rb");
+        act_c->set_expiry_day("2026-10-15");
+    }
+    fs::create_directories(directory.path / "strategies");
+    write_file_durably(directory.path / "strategies/catalog.pb", catalog.SerializeAsString());
+
+    LiveSession session(directory.path, ASTERION_TEST_CTP_TRADER, owners.path, m);
+    ASSERT_EQ(ready(session).at("phase"), "ready");
+
+    // 1) With 0 positions and no strategy, query_costs picks tradable SHFE/rb2610 (skipping delivery-month rb2609).
+    session.query_costs();
+    const auto from_catalog = wait_for(session, [](const Json& s) {
+        return !s.at("costs").empty() && s.at("costs")[0].at("state") == "ready";
+    });
+    ASSERT_EQ(from_catalog.at("costs").size(), 1U);
+    EXPECT_EQ(from_catalog.at("costs")[0].at("symbol"), "rb2610");
+
+    // 2) Registering a dominant-series strategy for CZCE/TA resolves TA701 on query_costs before any order opens.
+    asterion::trading::DominantSeriesSpec ta_series{
+        "CZCE/ta",
+        {{"CZCE", "TA701"}, {"CZCE", "TA705"}},
+        0
+    };
+    const auto owner =
+        session.register_strategy("prod-costs", {}, std::nullopt, {}, {ta_series}).get();
+    (void)owner;
+    session.query_costs();
+    const auto with_strategy = wait_for(session, [](const Json& s) {
+        return s.at("costs").size() == 2 && s.at("costs")[0].at("state") == "ready"
+            && s.at("costs")[1].at("state") == "ready";
+    });
+    std::set<std::string> queried_symbols;
+    for (const auto& c : with_strategy.at("costs"))
+        queried_symbols.insert(c.at("symbol").get<std::string>());
+    EXPECT_EQ(queried_symbols, (std::set<std::string>{"rb2610", "TA701"}));
+}

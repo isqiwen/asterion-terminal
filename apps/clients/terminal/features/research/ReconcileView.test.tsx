@@ -12,6 +12,7 @@ import {
   RecordedBarsSchema,
   StrategiesSchema,
   StrategyRunSchema,
+  StrategyRunsSchema,
 } from "../../src/generated/asterion/trading_pb";
 import { ReconcileView } from "./ReconcileView";
 import { readConditions } from "./research-lab";
@@ -98,6 +99,31 @@ test("reconciles paginated live records, renders diffs, and applies slippage to 
             },
           ],
           instance: { instance: configuration, completedSteps: 1n },
+        }) as never;
+      case "listStrategyRuns":
+        return create(StrategyRunsSchema, {
+          runs: [
+            {
+              id: "inst-1",
+              packageName: "ma_cross.MaCross",
+              packageVersion: "20260101-000000",
+              period: Period.DAY,
+              steps: BigInt(steps.length),
+              firstDay: "2026-01-05",
+              lastDay: "2026-01-05",
+              active: true,
+            },
+            {
+              id: "absent",
+              packageName: "ma_cross.MaCross",
+              packageVersion: "20251231-000000",
+              period: Period.DAY,
+              steps: 12n,
+              firstDay: "2026-01-02",
+              lastDay: "2026-01-02",
+              active: false,
+            },
+          ],
         }) as never;
       case "getStrategyRun":
         return create(StrategyRunSchema, {
@@ -329,7 +355,9 @@ test("reconciles paginated live records, renders diffs, and applies slippage to 
   fireEvent.click(screen.getByRole("button", { name: "查看对照回测" }));
   expect(openRun).toHaveBeenCalledWith("bt-1");
 
-  fireEvent.change(screen.getByRole("textbox", { name: "策略实例" }), {
+  const selector = screen.getByRole("combobox", { name: "策略实例" });
+  await waitFor(() => expect(selector.querySelectorAll("option").length).toBeGreaterThanOrEqual(3));
+  fireEvent.change(selector, {
     target: { value: "absent" },
   });
   expect(screen.queryByRole("button", { name: "复制摘要" })).toBeNull();

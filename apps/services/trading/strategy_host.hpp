@@ -29,6 +29,7 @@ public:
     std::future<::trading::Strategies> request(::trading::Request, LiveSession* account);
     std::future<::trading::RecordedBars> recorded_bars(::trading::GetRecordedBars);
     std::future<::trading::StrategyRun> strategy_run(::trading::GetStrategyRun);
+    std::future<::trading::StrategyRuns> strategy_runs();
     std::future<::trading::ContractCatalog> catalog(
         ::trading::GetCatalog,
         std::filesystem::path ctp_library,

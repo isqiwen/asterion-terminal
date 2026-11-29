@@ -36,6 +36,13 @@ struct DominantSeriesSpec
     std::size_t initial_index = 0;
 };
 
+struct StrategyTargetSnapshot
+{
+    std::vector<std::pair<InstrumentId, std::int64_t>> resolved_targets;
+    std::optional<Decimal> frozen_equity;
+    std::vector<std::pair<InstrumentId, Decimal>> pending_weights;
+};
+
 // An account-issued, process-local identity. A restarted instance receives a
 // different authority even if a caller repeats its name. Never serialized or
 // exposed through the Python or remote order protocol.

@@ -71,6 +71,8 @@ public:
     flatten_strategy(StrategyAuthorityPtr authority, std::vector<MarketQuote> quotes);
     std::future<std::vector<::trading::InstanceEvent>> take_strategy_events(
         StrategyAuthorityPtr authority);
+    std::future<StrategyTargetSnapshot> strategy_target_snapshot(
+        StrategyAuthorityPtr authority) const;
     std::future<void> execute_strategy(StrategyOrderBasis basis, SubmitOrder order);
     std::future<void> accept_strategy_target(
         StrategyAuthorityPtr authority,

@@ -623,6 +623,16 @@ std::future<std::vector<::trading::InstanceEvent>> LiveSession::take_strategy_ev
         {.allow_when_closing = true});
 }
 
+std::future<StrategyTargetSnapshot> LiveSession::strategy_target_snapshot(
+    StrategyAuthorityPtr authority) const
+{
+    return loop_->call(
+        [authority = std::move(authority)](LiveAccountState& account) {
+            return account.strategy_target_snapshot(authority);
+        },
+        {.allow_when_closing = true});
+}
+
 std::future<void> LiveSession::execute_strategy(StrategyOrderBasis basis, SubmitOrder order)
 {
     if (!basis.authority || basis.expires_at > steady_now(*loop_->clock) + std::chrono::seconds{10})

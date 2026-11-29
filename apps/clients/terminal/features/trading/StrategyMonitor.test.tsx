@@ -113,3 +113,37 @@ test("stop and cancel remains confirmable while a different strategy command is 
   expect(stop).toHaveBeenCalledWith("running-strategy");
   await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
 });
+
+test("monitor displays frozen equity base, resolved lot targets, and pending weight legs", () => {
+  const rb = { exchange: "SHFE", symbol: "rb2610" };
+  const ic = { exchange: "CFFEX", symbol: "IC2606" };
+  render(
+    <StrategyMonitor
+      instance={create(InstanceStatusSchema, {
+        instance: { id: "weight-monitor", instruments: [rb, ic] },
+        state: InstanceState.READY,
+        lastDecision: {
+          sequence: 3n,
+          ready: true,
+          targets: [
+            { instrument: rb, size: { case: "weight", value: { text: "0.2" } } },
+            { instrument: ic, size: { case: "weight", value: { text: "0.1" } } },
+          ],
+        },
+        resolvedTargets: [{ instrument: rb, lots: 2n }],
+        frozenEquity: { text: "485000" },
+        pendingWeights: [{ instrument: ic, weight: { text: "0.1" } }],
+      })}
+      fresh={true}
+      busy={false}
+      stopping={false}
+      stop={vi.fn()}
+      pause={vi.fn()}
+      flatten={vi.fn()}
+    />,
+  );
+  expect(screen.getByText("待换算 1")).toBeTruthy();
+  expect(screen.getByText("485000")).toBeTruthy();
+  expect(screen.getByText("CFFEX.IC2606 (0.1)")).toBeTruthy();
+  expect(screen.getByText("2 (0.2 权重)")).toBeTruthy();
+});

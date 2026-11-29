@@ -4,6 +4,7 @@ import {
   type InstanceStatus,
   type Session,
 } from "../../src/generated/asterion/trading_pb";
+import { decimalText } from "../../src/bridge/decimal";
 import { StatusBadge, type Tone } from "../../src/ui/StatusBadge";
 import { t } from "./live-shared";
 import { instanceStates } from "./StrategyMonitor";
@@ -61,6 +62,11 @@ export function StrategyCard({
             {t(instanceStates[instance.state] ?? "未知策略状态")}
           </StatusBadge>
           {instance.paused && <StatusBadge tone="attention">{t("暂停新增")}</StatusBadge>}
+          {instance.pendingWeights.length > 0 && (
+            <StatusBadge tone="attention">
+              {t("待换算 {count}", { count: String(instance.pendingWeights.length) })}
+            </StatusBadge>
+          )}
         </div>
         <button type="button" className="link" onClick={open}>
           {t("查看策略")}
@@ -76,6 +82,11 @@ export function StrategyCard({
         <span>
           {t("批次")} {instance.completedSteps.toString()}
         </span>
+        {instance.frozenEquity?.text && (
+          <span>
+            {t("换算基数")} {decimalText(instance.frozenEquity)}
+          </span>
+        )}
       </div>
       {(pause || flatten || stop) && (
         <div className="strategy-actions strategy-card-actions">

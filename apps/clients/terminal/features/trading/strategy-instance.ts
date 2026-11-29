@@ -105,20 +105,33 @@ export function eventTone(kind: InstanceEventKind): Tone {
 // lots. A dominant series lists the months it targets or holds, else its first.
 export function targetRows(instance: InstanceStatus, positions?: readonly Position[]) {
   const configuration = instance.instance;
-  const targetOf = (name: string) => {
+  const targetOf = (name: string): { target: string; lots?: number } => {
+    const resolved = instance.resolvedTargets.find(item => key(item.instrument) === name);
+    const pending = instance.pendingWeights.find(item => key(item.instrument) === name);
     const size = instance.lastDecision?.targets.find(item => key(item.instrument) === name)?.size;
-    return size?.case === "lots"
-      ? size.value.toString()
-      : size?.case === "weight"
-        ? `${decimalText(size.value)} ${t("权重")}`
-        : "—";
+    if (size?.case === "weight") {
+      const weightText = `${decimalText(size.value)} ${t("权重")}`;
+      if (pending) return { target: `${weightText} · ${t("待换算")}` };
+      if (resolved) {
+        const lots = Number(resolved.lots);
+        return { target: `${resolved.lots.toString()} (${weightText})`, lots };
+      }
+      return { target: weightText };
+    }
+    if (size?.case === "lots") {
+      return { target: size.value.toString(), lots: Number(size.value) };
+    }
+    if (resolved) {
+      return { target: resolved.lots.toString(), lots: Number(resolved.lots) };
+    }
+    return { target: "—" };
   };
   const row = (label: string, name: string) => {
-    const target = targetOf(name);
+    const { target, lots: targetLots } = targetOf(name);
     const netLots = positions ? held(positions, name) : undefined;
     const net = netLots !== undefined ? String(netLots) : "—";
     const diff =
-      netLots !== undefined && /^-?\d+$/.test(target) ? Number(target) - netLots : undefined;
+      netLots !== undefined && targetLots !== undefined ? targetLots - netLots : undefined;
     return {
       name,
       label,
@@ -135,6 +148,8 @@ export function targetRows(instance: InstanceStatus, positions?: readonly Positi
         const name = key(entry.instrument);
         return (
           instance.lastDecision?.targets.some(item => key(item.instrument) === name) ||
+          instance.resolvedTargets.some(item => key(item.instrument) === name) ||
+          instance.pendingWeights.some(item => key(item.instrument) === name) ||
           (positions && held(positions, name) !== 0)
         );
       });
