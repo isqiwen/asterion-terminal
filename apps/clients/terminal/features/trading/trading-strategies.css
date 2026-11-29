@@ -400,3 +400,21 @@
   color: var(--warning);
   font-weight: 600;
 }
+.strategy-card-table tbody tr[data-selected] {
+  background: var(--accent-surface);
+}
+.strategy-card-table tbody tr:hover {
+  background: var(--hover);
+  cursor: pointer;
+}
+.strategy-delta[data-drift-state]::after {
+  content: attr(data-drift-state);
+  margin-left: var(--space-1);
+  color: var(--warning);
+  font-family: var(--font-ui);
+  font-size: var(--font-size-xs);
+  font-weight: 400;
+}
+.strategy-delta[data-drift-state][data-working]::after {
+  color: var(--accent);
+}

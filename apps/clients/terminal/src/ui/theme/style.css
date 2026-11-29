@@ -1019,3 +1019,45 @@ h2 {
   color: var(--canvas);
   font-weight: 600;
 }
+
+/* Resizable split handle sitting on a 1px pane border. */
+.split-sash {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 4;
+  width: 7px;
+  cursor: col-resize;
+  user-select: none;
+  touch-action: pan-y;
+}
+.split-sash[data-edge="start"] {
+  left: -3px;
+}
+.split-sash[data-edge="end"] {
+  right: -3px;
+}
+.split-sash::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 1px;
+  background: transparent;
+  transition:
+    background-color 120ms ease,
+    box-shadow 120ms ease;
+}
+.split-sash:is(:hover, :focus-visible, [data-dragging])::after {
+  background: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent-line);
+}
+.split-sash:focus-visible {
+  outline: none;
+}
+@media (max-width: 900px) {
+  .split-sash {
+    display: none;
+  }
+}

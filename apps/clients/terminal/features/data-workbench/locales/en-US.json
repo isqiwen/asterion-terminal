@@ -217,5 +217,8 @@
   "按日期筛选": "Filter by date",
   "清空筛选": "Clear filters",
   "是": "Yes",
-  "否": "No"
+  "否": "No",
+  "调整图表栏宽度": "Resize chart pane",
+  "显示空列 ({count})": "Show empty columns ({count})",
+  "隐藏空列": "Hide empty columns"
 }

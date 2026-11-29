@@ -373,14 +373,19 @@ export function PriceChart(props: Props) {
         {titled && <strong>{label}</strong>}
         {count ? describe(index) : null}
       </p>
-      {!!overlays.length && (
-        <div className="price-chart-legend">
+      {(!!overlays.length || referencePrice) && (
+        <div className="price-chart-legend" data-chart-reference={referencePrice?.value}>
           {overlays.map(line => (
             <span data-indicator={line.label} key={line.label} style={{ color: line.color }}>
               {line.label}:{" "}
               {line.values[index] == null ? "—" : formatIndicatorValue(line.values[index]!)}
             </span>
           ))}
+          {referencePrice && (
+            <span className="price-chart-ref">
+              {referencePrice.label}: {referencePrice.value}
+            </span>
+          )}
         </div>
       )}
       {controls && (
@@ -457,11 +462,6 @@ export function PriceChart(props: Props) {
           else if (event.key === "End") last();
         }}
       />
-      {referencePrice && (
-        <div className="price-chart-legend" data-chart-reference={referencePrice.value}>
-          {referencePrice.label}: {referencePrice.value}
-        </div>
-      )}
       {showVolume && paneLabels.volume && (
         <div
           className="price-chart-pane-label"

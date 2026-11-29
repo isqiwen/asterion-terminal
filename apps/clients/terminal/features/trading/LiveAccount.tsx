@@ -1,5 +1,13 @@
 import { listSeparator } from "../../src/i18n";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
+import { SplitSash, useSplitSize } from "../../src/ui/SplitSash";
 import type { TradingConnection } from "../../src/bridge/client";
 import {
   BrokerState,
@@ -15,7 +23,7 @@ import { AccountIdentityBar } from "./AccountIdentityBar";
 import { AccountRecords } from "./AccountRecords";
 import { AccountSummary } from "./AccountSummary";
 import { type Activity } from "./ActivityTabs";
-import { OrderTicket, type Preset } from "./OrderTicket";
+import { LiveOrderBook, OrderTicket, type Preset } from "./OrderTicket";
 import { StrategyCard } from "./StrategyCard";
 import { TradeMarket } from "./TradeMarket";
 import { activeStrategy } from "./strategy-instance";
@@ -35,11 +43,13 @@ function LiveTradeMarket({
   session,
   contract,
   select,
+  sash,
 }: {
   context: TerminalContext;
   session: Account["session"];
   contract: string;
   select: (contract: string) => void;
+  sash?: ReactNode;
 }) {
   const market = useMarket();
   if (!market || !session) return null;
@@ -50,6 +60,7 @@ function LiveTradeMarket({
       session={session}
       contract={contract}
       select={select}
+      sash={sash}
     />
   );
 }
@@ -89,6 +100,18 @@ export function LiveAccount({
 }) {
   const [activity, setActivity] = useState<Activity>("positions");
   const [preset, setPreset] = useState<Preset>();
+  const [watchWidth, setWatchWidth, resetWatchWidth] = useSplitSize(
+    "asterion.split.trade-watch",
+    260,
+    190,
+    440,
+  );
+  const [sideWidth, setSideWidth, resetSideWidth] = useSplitSize(
+    "asterion.split.trade-side",
+    348,
+    300,
+    520,
+  );
   const { snapshot } = context;
   const hasMarket = useMarketAvailable();
   // One contract across the list, the chart and the order ticket.
@@ -225,13 +248,33 @@ export function LiveAccount({
         </section>
       )}
       <AccountSummary live={live} />
-      <div className="ctp-trade-body" data-market={hasMarket || undefined}>
+      <div
+        className="ctp-trade-body"
+        data-market={hasMarket || undefined}
+        style={
+          {
+            "--trade-watch": `${watchWidth}px`,
+            "--trade-side": `${sideWidth}px`,
+          } as CSSProperties
+        }
+      >
         {hasMarket && (
           <LiveTradeMarket
             context={context}
             session={live}
             contract={contract}
             select={setContract}
+            sash={
+              <SplitSash
+                label={t("调整自选栏宽度")}
+                value={watchWidth}
+                min={190}
+                max={440}
+                edge="end"
+                onChange={setWatchWidth}
+                onReset={resetWatchWidth}
+              />
+            }
           />
         )}
         <div className="ctp-trade-records">
@@ -259,6 +302,16 @@ export function LiveAccount({
           />
         </div>
         <aside className="ctp-trade-side" aria-label={t(strategyRunning ? "运行中的策略" : "下单")}>
+          <SplitSash
+            label={t("调整下单栏宽度")}
+            value={sideWidth}
+            min={300}
+            max={520}
+            edge="start"
+            invert
+            onChange={setSideWidth}
+            onReset={resetSideWidth}
+          />
           {stage !== "stale" && stage !== "trade" && (
             <FlowSteps
               labels={[
@@ -325,16 +378,21 @@ export function LiveAccount({
             </section>
           )}
           {strategyRunning && openStrategies && (
-            <StrategyCard
-              instance={strategy!}
-              live={live}
-              open={openStrategies}
-              busy={busy}
-              stopping={stoppingStrategy}
-              pause={pauseStrategy}
-              flatten={flattenStrategy}
-              stop={stopStrategy}
-            />
+            <>
+              <StrategyCard
+                instance={strategy!}
+                live={live}
+                open={openStrategies}
+                busy={busy}
+                stopping={stoppingStrategy}
+                selectedContract={contract}
+                onSelectContract={setContract}
+                pause={pauseStrategy}
+                flatten={flattenStrategy}
+                stop={stopStrategy}
+              />
+              {hasMarket && <LiveOrderBook contract={contract} />}
+            </>
           )}
           {stage === "trade" && !strategyRunning && (
             <OrderTicket

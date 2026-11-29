@@ -368,17 +368,25 @@ export function RunDiagnostics({
         return i === undefined ? null : diag.daily!.margin_ratio[i]!;
       });
       return {
-        label: t("过程风险敞口（杠杆 / 净敞口 / 保证金率）"),
+        label: t("过程风险敞口（占权益 %）"),
         series: {
           kind: "line" as const,
           points: detail.days.map((_, idx) => ({
             timestamp_ns: timeAt(idx),
-            price: gross[idx] === null ? "" : gross[idx]!.toFixed(3),
+            price: gross[idx] === null ? "" : (gross[idx]! * 100).toFixed(2),
           })),
         },
         overlays: [
-          { label: t("净敞口"), color: "var(--series-1)", values: net },
-          { label: t("保证金率"), color: "var(--series-3)", values: margin },
+          {
+            label: t("净敞口"),
+            color: "var(--series-1)",
+            values: net.map(v => (v === null ? null : v * 100)),
+          },
+          {
+            label: t("保证金率"),
+            color: "var(--series-3)",
+            values: margin.map(v => (v === null ? null : v * 100)),
+          },
         ],
         describe: (index: number) =>
           `${detail.days[index].tradingDay} · ${t("总杠杆")} ${gross[index]?.toFixed(2) ?? "—"}x · ${t("净敞口")} ${metric(net[index] ?? undefined, true)} · ${t("保证金率")} ${metric(margin[index] ?? undefined, true)}`,
@@ -426,9 +434,53 @@ export function RunDiagnostics({
     const name = warehouseName(symbol);
     return name ? `${name} ${symbol}` : symbol;
   };
+  const divergingBar = (value: number, maxAbs: number) => {
+    const pct = Math.min(50, (50 * Math.abs(value)) / maxAbs);
+    const positive = value >= 0;
+    return (
+      <span className="lab-bar-zero-track">
+        <i className="lab-bar-zero-line" />
+        <span
+          className={`lab-bar lab-bar-diverging ${signed(value)}`}
+          style={
+            positive
+              ? { left: "50%", width: `${pct}%` }
+              : { left: `${50 - pct}%`, width: `${pct}%` }
+          }
+        />
+      </span>
+    );
+  };
+  const sections = [
+    ["summary", "质量摘要", true],
+    ["sig", "显著性", Boolean(significance)],
+    ["cost", "成本与方向", true],
+    ["risk", "风险敞口", Boolean(riskChart)],
+    ["dist", "分布与回撤", dailyReturns.length >= 3 || drawdowns.length > 0],
+    ["attr", "归因拆解", bySymbol.length > 0 || bySector.length > 1 || bySession.length > 0],
+    ["tail", "尾部风险", true],
+  ] as const;
   return (
     <>
-      <h3>{t("交易质量与风控摘要")}</h3>
+      <nav className="lab-diag-nav" aria-label={t("诊断分节")}>
+        {sections
+          .filter(([, , visible]) => visible)
+          .map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              className="lab-link"
+              onClick={() =>
+                document
+                  .getElementById(`diag-${key}-${id}`)
+                  ?.scrollIntoView({ behavior: "smooth", block: "start" })
+              }
+            >
+              {t(label)}
+            </button>
+          ))}
+      </nav>
+      <h3 id={`diag-summary-${id}`}>{t("交易质量与风控摘要")}</h3>
       <dl className="lab-kv-strip">
         <div>
           <dt>{t("回合数")}</dt>
@@ -500,7 +552,7 @@ export function RunDiagnostics({
 
       {significance && (
         <>
-          <h3>{t("统计显著性与稳健性")}</h3>
+          <h3 id={`diag-sig-${id}`}>{t("统计显著性与稳健性")}</h3>
           <dl className="lab-kv-strip" aria-label={t("统计显著性与稳健性")}>
             {significance.psr != null && (
               <div>
@@ -563,7 +615,7 @@ export function RunDiagnostics({
         </>
       )}
 
-      <div className="lab-segments">
+      <div id={`diag-cost-${id}`} className="lab-segments">
         <div className="lab-flow-card">
           <h3>{t("成本拆解")}</h3>
           <dl className="lab-flow-list">
@@ -632,24 +684,26 @@ export function RunDiagnostics({
       </div>
 
       {riskChart && (
-        <PriceChart
-          series={riskChart.series}
-          overlays={riskChart.overlays}
-          label={riskChart.label}
-          titled
-          compact
-          volumeLabel={t("成交量")}
-          showVolume={false}
-          baselineValue={0}
-          focusedTime={focusedDay}
-          onFocusChange={onFocusChange}
-          formatTime={value => day(BigInt(value))}
-          describe={riskChart.describe}
-        />
+        <div id={`diag-risk-${id}`}>
+          <PriceChart
+            series={riskChart.series}
+            overlays={riskChart.overlays}
+            label={riskChart.label}
+            titled
+            compact
+            volumeLabel={t("成交量")}
+            showVolume={false}
+            baselineValue={0}
+            focusedTime={focusedDay}
+            onFocusChange={onFocusChange}
+            formatTime={value => day(BigInt(value))}
+            describe={riskChart.describe}
+          />
+        </div>
       )}
 
       {(dailyReturns.length >= 3 || drawdowns.length > 0) && (
-        <div className="lab-segments">
+        <div id={`diag-dist-${id}`} className="lab-segments">
           <ReturnDistribution returns={dailyReturns} />
           {drawdowns.length > 0 && (
             <div>
@@ -689,7 +743,7 @@ export function RunDiagnostics({
 
       {bySymbol.length > 0 && (
         <>
-          <h3>{t("分品种归因")}</h3>
+          <h3 id={`diag-attr-${id}`}>{t("分品种归因")}</h3>
           <div className="lab-scroll">
             <table className="lab-table" aria-label={t("分品种归因")}>
               <thead>
@@ -727,10 +781,7 @@ export function RunDiagnostics({
                     <td>{sectorName(row.sector)}</td>
                     <td className={`numeric ${signed(row.net_pnl)}`}>{money(row.net_pnl)}</td>
                     <td className="lab-bar-cell" aria-hidden="true">
-                      <span
-                        className={`lab-bar ${signed(row.net_pnl)}`}
-                        style={{ width: `${(100 * Math.abs(row.net_pnl)) / maxSymAbs}%` }}
-                      />
+                      {divergingBar(row.net_pnl, maxSymAbs)}
                     </td>
                     <td className={`numeric ${signed(row.gross_pnl)}`}>{money(row.gross_pnl)}</td>
                     <td className="numeric">{money(row.fees)}</td>
@@ -781,10 +832,7 @@ export function RunDiagnostics({
                     <th scope="row">{sectorName(row.sector)}</th>
                     <td className={`numeric ${signed(row.net_pnl)}`}>{money(row.net_pnl)}</td>
                     <td className="lab-bar-cell" aria-hidden="true">
-                      <span
-                        className={`lab-bar ${signed(row.net_pnl)}`}
-                        style={{ width: `${(100 * Math.abs(row.net_pnl)) / maxSecAbs}%` }}
-                      />
+                      {divergingBar(row.net_pnl, maxSecAbs)}
                     </td>
                     <td className={`numeric ${signed(row.gross_pnl)}`}>{money(row.gross_pnl)}</td>
                     <td className="numeric">{money(row.fees)}</td>
@@ -834,10 +882,7 @@ export function RunDiagnostics({
                     <th scope="row">{sessionName(row.session)}</th>
                     <td className={`numeric ${signed(row.net_pnl)}`}>{money(row.net_pnl)}</td>
                     <td className="lab-bar-cell" aria-hidden="true">
-                      <span
-                        className={`lab-bar ${signed(row.net_pnl)}`}
-                        style={{ width: `${(100 * Math.abs(row.net_pnl)) / maxSessAbs}%` }}
-                      />
+                      {divergingBar(row.net_pnl, maxSessAbs)}
                     </td>
                     <td className={`numeric ${signed(row.gross_pnl)}`}>{money(row.gross_pnl)}</td>
                     <td className="numeric">{money(row.fees)}</td>
@@ -896,7 +941,7 @@ export function RunDiagnostics({
         </>
       )}
 
-      <h3>{t("风险与尾部（QuantStats）")}</h3>
+      <h3 id={`diag-tail-${id}`}>{t("风险与尾部（QuantStats）")}</h3>
       {detail.days.length < 20 ? (
         <p className="subtle">
           {t("结算日不足 20 天（当前 {count} 天）", { count: detail.days.length })}

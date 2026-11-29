@@ -111,6 +111,13 @@ export function AccountIdentityBar({
             {t("停止下单")}
           </button>
         )}
+        {live &&
+          record &&
+          authorized &&
+          control &&
+          Boolean((run && live.brokerState !== BrokerState.DISCONNECTED) || extraActions) && (
+            <span className="ctp-action-divider" aria-hidden="true" />
+          )}
         {live && run && live.brokerState !== BrokerState.DISCONNECTED && (
           <button
             type="button"

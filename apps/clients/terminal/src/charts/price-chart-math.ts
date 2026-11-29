@@ -117,9 +117,9 @@ export function visiblePriceExtremes(points: readonly Candle[], start: number, e
   );
   const lowAt = visible.reduce((at, p, i) => (Number(p.low) < Number(visible[at].low) ? i : at), 0);
   return visible[highAt].high === visible[lowAt].low
-    ? [{ index: start + highAt, price: visible[highAt].high }]
+    ? [{ index: start + highAt, price: visible[highAt].high, kind: "high" as const }]
     : [
-        { index: start + highAt, price: visible[highAt].high },
-        { index: start + lowAt, price: visible[lowAt].low },
+        { index: start + highAt, price: visible[highAt].high, kind: "high" as const },
+        { index: start + lowAt, price: visible[lowAt].low, kind: "low" as const },
       ];
 }

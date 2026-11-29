@@ -119,6 +119,9 @@ export function StrategyMonitor({
               {t("实盘对账")}
             </button>
           )}
+          {reconcile && instance.completedSteps > 0n && isRunning && (
+            <span className="ctp-action-divider" aria-hidden="true" />
+          )}
           {isRunning && (
             <>
               <button
@@ -232,12 +235,22 @@ export function StrategyMonitor({
             </tr>
           </thead>
           <tbody>
-            {targetRows(instance, positions?.rows).map(row => (
+            {targetRows(instance, positions?.rows, account?.live?.workingOrders).map(row => (
               <tr key={row.label} data-off={row.off || undefined}>
                 <td>{row.label}</td>
                 <td className="numeric">{row.target}</td>
                 <td className="numeric">{row.net}</td>
-                <td className="numeric strategy-delta">{row.delta}</td>
+                <td
+                  className="numeric strategy-delta"
+                  data-drift-state={
+                    row.off && row.working !== undefined && instance.state === InstanceState.READY
+                      ? t(row.working ? "挂单中" : "无挂单")
+                      : undefined
+                  }
+                  data-working={row.working || undefined}
+                >
+                  {row.delta}
+                </td>
               </tr>
             ))}
           </tbody>

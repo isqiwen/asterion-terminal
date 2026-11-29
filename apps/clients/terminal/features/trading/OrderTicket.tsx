@@ -391,6 +391,13 @@ export function OrderTicket({
     { label: "跌停", price: quote?.lowerLimit?.text, tone: "down" as const },
   ];
 
+  const trimmedPrice = order.price.trim();
+  const hasDeepLevels = Boolean(
+    quote && [1, 2, 3, 4].some(l => Boolean(quote.asks[l]?.price || quote.bids[l]?.price)),
+  );
+  const askLevels = hasDeepLevels ? [4, 3, 2, 1, 0] : [0];
+  const bidLevels = hasDeepLevels ? [0, 1, 2, 3, 4] : [0];
+
   return (
     <form
       ref={formRef}
@@ -434,6 +441,82 @@ export function OrderTicket({
               })}
             </select>
           </label>
+        </div>
+        <div className="order-book" role="group" aria-label={t("五档行情")}>
+          {quote ? (
+            <>
+              {askLevels.map(level => {
+                const ask = quote.asks[level];
+                const matched = Boolean(trimmedPrice && ask?.price?.text === trimmedPrice);
+                return (
+                  <button
+                    key={`ask${level}`}
+                    type="button"
+                    className="order-ask"
+                    data-matched={matched || undefined}
+                    data-tone={priceTone(ask?.price, quote.previousSettlement)}
+                    style={depth(ask?.lots)}
+                    disabled={!quoteUsable || !ask?.price}
+                    onClick={() => fill(ask?.price?.text)}
+                  >
+                    <span>{t("卖{n}", { n: level + 1 })}</span>
+                    <span>{ask?.price?.text ?? "—"}</span>
+                    <span>{ask?.price ? String(ask.lots ?? "") : ""}</span>
+                  </button>
+                );
+              })}
+              <div className="order-mid">
+                <button
+                  type="button"
+                  className="order-last"
+                  data-tone={priceTone(quote.last, quote.previousSettlement)}
+                  disabled={!quoteUsable || !quote.last}
+                  onClick={() => fill(quote.last?.text)}
+                >
+                  {t("最新 {price}", { price: quote.last?.text ?? "—" })}
+                </button>
+                {spread && <span className="order-spread">{spread}</span>}
+              </div>
+              {bidLevels.map(level => {
+                const bid = quote.bids[level];
+                const matched = Boolean(trimmedPrice && bid?.price?.text === trimmedPrice);
+                return (
+                  <button
+                    key={`bid${level}`}
+                    type="button"
+                    className="order-bid"
+                    data-first-bid={level === 0 || undefined}
+                    data-matched={matched || undefined}
+                    data-tone={priceTone(bid?.price, quote.previousSettlement)}
+                    style={depth(bid?.lots)}
+                    disabled={!quoteUsable || !bid?.price}
+                    onClick={() => fill(bid?.price?.text)}
+                  >
+                    <span>{t("买{n}", { n: level + 1 })}</span>
+                    <span>{bid?.price?.text ?? "—"}</span>
+                    <span>{bid?.price ? String(bid.lots ?? "") : ""}</span>
+                  </button>
+                );
+              })}
+            </>
+          ) : (
+            <p className="subtle">{t("无行情")}</p>
+          )}
+        </div>
+        {quote && (
+          <p role="status" className={quoteUsable ? "subtle ticket-quote-time" : "alert"}>
+            {quote.exchangeMs === undefined
+              ? t("报价时间未知")
+              : t("报价时间 {time}", {
+                  time: new Date(Number(quote.exchangeMs)).toLocaleTimeString("sv-SE", {
+                    timeZone: "Asia/Shanghai",
+                    hour12: false,
+                  }),
+                })}
+            {quoteProblem && ` · ${t(quoteProblem)}`}
+          </p>
+        )}
+        <div className="futures-fields">
           <div className="ticket-offset-group" role="group" aria-label={t("开平仓")}>
             {offsetOptions.map(option => (
               <button
@@ -449,7 +532,7 @@ export function OrderTicket({
               </button>
             ))}
           </div>
-          <label>
+          <label className="ticket-field-wide">
             {t("委托手数")}
             <input
               aria-label={t("委托手数")}
@@ -460,7 +543,30 @@ export function OrderTicket({
               required
             />
           </label>
-          <label>
+          <div className="ticket-quick-lots" role="group" aria-label={t("快捷手数")}>
+            {["1", "5", "10"].map(lots => (
+              <button
+                key={lots}
+                type="button"
+                aria-pressed={order.quantity === lots}
+                onClick={() => setOrder(current => ({ ...current, quantity: lots }))}
+              >
+                {lots}
+              </button>
+            ))}
+            {closableTarget > 0 && (
+              <button
+                type="button"
+                aria-pressed={order.quantity === String(closableTarget)}
+                onClick={() =>
+                  setOrder(current => ({ ...current, quantity: String(closableTarget) }))
+                }
+              >
+                {t("全部可平")}
+              </button>
+            )}
+          </div>
+          <label className="ticket-field-wide">
             {t("限价")}
             <span className="ticket-stepper">
               <input
@@ -498,29 +604,6 @@ export function OrderTicket({
               )}
             </span>
           </label>
-          <div className="ticket-quick-lots" role="group" aria-label={t("快捷手数")}>
-            {["1", "5", "10"].map(lots => (
-              <button
-                key={lots}
-                type="button"
-                aria-pressed={order.quantity === lots}
-                onClick={() => setOrder(current => ({ ...current, quantity: lots }))}
-              >
-                {lots}
-              </button>
-            ))}
-            {closableTarget > 0 && (
-              <button
-                type="button"
-                aria-pressed={order.quantity === String(closableTarget)}
-                onClick={() =>
-                  setOrder(current => ({ ...current, quantity: String(closableTarget) }))
-                }
-              >
-                {t("全部可平")}
-              </button>
-            )}
-          </div>
           {quote && (
             <div className="ticket-quick-prices" role="group" aria-label={t("快捷填价")}>
               {quickPrices.map(item => (
@@ -560,76 +643,6 @@ export function OrderTicket({
             )}
           </p>
         )}
-        {quote && (
-          <p role="status" className={quoteUsable ? "subtle ticket-quote-time" : "alert"}>
-            {quote.exchangeMs === undefined
-              ? t("报价时间未知")
-              : t("报价时间 {time}", {
-                  time: new Date(Number(quote.exchangeMs)).toLocaleTimeString("sv-SE", {
-                    timeZone: "Asia/Shanghai",
-                    hour12: false,
-                  }),
-                })}
-            {quoteProblem && ` · ${t(quoteProblem)}`}
-          </p>
-        )}
-        <div className="order-book" role="group" aria-label={t("五档行情")}>
-          {quote ? (
-            <>
-              {[4, 3, 2, 1, 0].map(level => {
-                const ask = quote.asks[level];
-                return (
-                  <button
-                    key={`ask${level}`}
-                    type="button"
-                    className="order-ask"
-                    data-tone={priceTone(ask?.price, quote.previousSettlement)}
-                    style={depth(ask?.lots)}
-                    disabled={!quoteUsable || !ask?.price}
-                    onClick={() => fill(ask?.price?.text)}
-                  >
-                    <span>{t("卖{n}", { n: level + 1 })}</span>
-                    <span>{ask?.price?.text ?? "—"}</span>
-                    <span>{ask?.price ? String(ask.lots ?? "") : ""}</span>
-                  </button>
-                );
-              })}
-              <div className="order-mid">
-                <button
-                  type="button"
-                  className="order-last"
-                  data-tone={priceTone(quote.last, quote.previousSettlement)}
-                  disabled={!quoteUsable || !quote.last}
-                  onClick={() => fill(quote.last?.text)}
-                >
-                  {t("最新 {price}", { price: quote.last?.text ?? "—" })}
-                </button>
-                {spread && <span className="order-spread">{spread}</span>}
-              </div>
-              {[0, 1, 2, 3, 4].map(level => {
-                const bid = quote.bids[level];
-                return (
-                  <button
-                    key={`bid${level}`}
-                    type="button"
-                    className="order-bid"
-                    data-first-bid={level === 0 || undefined}
-                    data-tone={priceTone(bid?.price, quote.previousSettlement)}
-                    style={depth(bid?.lots)}
-                    disabled={!quoteUsable || !bid?.price}
-                    onClick={() => fill(bid?.price?.text)}
-                  >
-                    <span>{t("买{n}", { n: level + 1 })}</span>
-                    <span>{bid?.price?.text ?? "—"}</span>
-                    <span>{bid?.price ? String(bid.lots ?? "") : ""}</span>
-                  </button>
-                );
-              })}
-            </>
-          ) : (
-            <p className="subtle">{t("无行情")}</p>
-          )}
-        </div>
         {suggested !== undefined && symbol && (
           <p className="ticket-preset-hint">
             {t("已预填平仓：{side} {symbol} {lots} 手（{offset}）", {
@@ -707,5 +720,76 @@ export function OrderTicket({
         </dialog>
       )}
     </form>
+  );
+}
+
+// Read-only five-level book shown in the side rail while an automated strategy owns orders.
+export function LiveOrderBook({ contract, priceTick }: { contract: string; priceTick?: string }) {
+  const market = useMarket();
+  const row = market?.board.rows.find(item => key(item.instrument) === contract);
+  const quote = row?.quote;
+  if (!contract || !quote) return null;
+  const most = Math.max(
+    1,
+    ...[...(quote.asks ?? []), ...(quote.bids ?? [])].map(item => Number(item.lots ?? 0)),
+  );
+  const depth = (lots: bigint | undefined) =>
+    ({ "--depth": `${(Number(lots ?? 0) / most) * 100}%` }) as CSSProperties;
+  const hasDeep = [1, 2, 3, 4].some(l => Boolean(quote.asks[l]?.price || quote.bids[l]?.price));
+  const askLevels = hasDeep ? [4, 3, 2, 1, 0] : [0];
+  const bidLevels = hasDeep ? [0, 1, 2, 3, 4] : [0];
+  const ask1 = quote.asks[0]?.price?.text;
+  const bid1 = quote.bids[0]?.price?.text;
+  const spread = (() => {
+    if (!ask1 || !bid1) return undefined;
+    const diff = Number(ask1) - Number(bid1);
+    if (!Number.isFinite(diff) || diff < 0) return undefined;
+    const tick = Number(priceTick ?? 0);
+    if (tick > 0) return t("价差 {ticks} 跳", { ticks: String(Math.round(diff / tick)) });
+    return t("价差 {value}", { value: String(Number(diff.toFixed(6))) });
+  })();
+  return (
+    <section className="order-book order-book-readonly" aria-label={t("五档行情")}>
+      <div className="order-book-head">
+        <code>{row?.instrument?.symbol}</code>
+        {spread && <span className="order-spread">{spread}</span>}
+      </div>
+      {askLevels.map(level => {
+        const ask = quote.asks[level];
+        return (
+          <div
+            key={`ask${level}`}
+            className="order-book-row order-ask"
+            data-tone={priceTone(ask?.price, quote.previousSettlement)}
+            style={depth(ask?.lots)}
+          >
+            <span>{t("卖{n}", { n: level + 1 })}</span>
+            <span>{ask?.price?.text ?? "—"}</span>
+            <span>{ask?.price ? String(ask.lots ?? "") : ""}</span>
+          </div>
+        );
+      })}
+      <div className="order-mid">
+        <span className="order-last" data-tone={priceTone(quote.last, quote.previousSettlement)}>
+          {t("最新 {price}", { price: quote.last?.text ?? "—" })}
+        </span>
+      </div>
+      {bidLevels.map(level => {
+        const bid = quote.bids[level];
+        return (
+          <div
+            key={`bid${level}`}
+            className="order-book-row order-bid"
+            data-first-bid={level === 0 || undefined}
+            data-tone={priceTone(bid?.price, quote.previousSettlement)}
+            style={depth(bid?.lots)}
+          >
+            <span>{t("买{n}", { n: level + 1 })}</span>
+            <span>{bid?.price?.text ?? "—"}</span>
+            <span>{bid?.price ? String(bid.lots ?? "") : ""}</span>
+          </div>
+        );
+      })}
+    </section>
   );
 }

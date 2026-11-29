@@ -142,6 +142,37 @@ button.lab-heatmap-cell:enabled:not([aria-disabled="true"]):is(:hover, :focus-vi
 .lab-bar-cell {
   width: 30%;
 }
+.lab-bar-zero-track {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 10px;
+}
+.lab-bar-zero-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  background: var(--line-strong);
+}
+.lab-bar-diverging {
+  position: absolute;
+  top: 2px;
+}
+.lab-diag-nav {
+  position: sticky;
+  top: calc(-1 * var(--space-4));
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  margin: calc(-1 * var(--space-2)) 0 0;
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in oklab, var(--canvas) 90%, transparent);
+  backdrop-filter: blur(6px);
+}
 .lab-bar {
   display: block;
   height: 6px;
@@ -444,6 +475,14 @@ button.lab-star.is-starred,
 @media (max-width: 960px) {
   .lab-kv-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container lab-center (inline-size < 620px) {
+  .lab-kv-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .lab-segments {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 .lab-kv-strip > div {

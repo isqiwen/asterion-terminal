@@ -61,7 +61,7 @@ export function verticalLinePrimitive(
 export function priceExtremesPrimitive(
   api: IChartApi,
   candles: ISeriesApi<SeriesType>,
-  items: readonly { index: number; price: string }[],
+  items: readonly { index: number; price: string; kind?: "high" | "low" }[],
   color: string,
   fontFamily: string,
   fontSize: number,
@@ -80,10 +80,11 @@ export function priceExtremesPrimitive(
           const rightSide = x >= mediaSize.width / 2;
           const label = rightSide ? `${item.price} →` : `← ${item.price}`;
           const width = context.measureText(label).width;
-          const clampedY = Math.max(8, Math.min(mediaSize.height - 8, y));
+          const offsetY = item.kind === "high" ? -7 : item.kind === "low" ? 7 : 0;
+          const clampedY = Math.max(8, Math.min(mediaSize.height - 8, y + offsetY));
           const left = rightSide
-            ? Math.max(4, x - width - 3)
-            : Math.min(mediaSize.width - width - 4, x + 3);
+            ? Math.max(4, x - width - 4)
+            : Math.min(mediaSize.width - width - 4, x + 4);
           context.fillText(label, left, clampedY);
         }
         context.restore();

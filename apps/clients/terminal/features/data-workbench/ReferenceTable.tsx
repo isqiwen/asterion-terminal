@@ -117,9 +117,12 @@ const timestamp = (value: string) =>
     : "—";
 
 const formatNumber = (value: string) => {
-  if (!/^-?\d+\.\d+$/.test(value)) return value;
-  const trimmed = value.replace(/(\.\d*?[1-9])0+$|\.0+$/, "$1");
-  return trimmed === "-0" ? "0" : trimmed;
+  if (!value || !/^-?\d+(\.\d+)?$/.test(value)) return value;
+  const trimmed = value.includes(".") ? value.replace(/(\.\d*?[1-9])0+$|\.0+$/, "$1") : value;
+  const normalized = trimmed === "-0" ? "0" : trimmed;
+  const [intPart, fracPart] = normalized.split(".");
+  const groupedInt = intPart!.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return fracPart !== undefined ? `${groupedInt}.${fracPart}` : groupedInt;
 };
 
 const changeTone = (value: string): "up" | "down" | "flat" | undefined => {
@@ -148,6 +151,7 @@ export function ReferenceTable({
   const [product, setProduct] = useState("");
   const [day, setDay] = useState("");
   const [offset, setOffset] = useState(0);
+  const [showEmptyCols, setShowEmptyCols] = useState(false);
   const hasProduct = table !== Table.CALENDAR;
   const hasDay = table !== Table.CONTRACTS;
   useEffect(() => {
@@ -169,19 +173,27 @@ export function ReferenceTable({
   const activeDay = hasDay && /^\d{4}-\d{2}-\d{2}$/.test(trimmedDay) ? trimmedDay : "";
   // A followed version replaces the rows in place.
   const query = JSON.stringify([table, exchange, resolvedProduct, activeDay, offset]);
-  const [result, setResult] = useState<{ query: string; rows?: TableRows; error: DisplayError }>();
-  const rows = result?.query === query ? result.rows : undefined;
+  const [result, setResult] = useState<{
+    table: Table;
+    exchange: string;
+    query: string;
+    rows?: TableRows;
+    error: DisplayError;
+  }>();
+  const isFetching = result?.query !== query;
+  const rows = result?.table === table && result.exchange === exchange ? result.rows : undefined;
   const error = result?.query === query ? result.error : "";
-  const shown = (rows?.columns ?? [])
+  const eligibleColumns = (rows?.columns ?? [])
     .map((column, index) => ({ column, index }))
-    .filter(
-      ({ column, index }) =>
-        column !== "observed_ms" &&
-        column !== "exchange" &&
-        (column === "published_ms" ||
-          !rows?.rows.length ||
-          rows.rows.some(row => row.values[index] !== "")),
-    );
+    .filter(({ column }) => column !== "observed_ms" && column !== "exchange");
+  const nonEmptyColumns = eligibleColumns.filter(
+    ({ column, index }) =>
+      column === "published_ms" ||
+      !rows?.rows.length ||
+      rows.rows.some(row => row.values[index] !== ""),
+  );
+  const hiddenEmptyCount = eligibleColumns.length - nonEmptyColumns.length;
+  const shown = showEmptyCols ? eligibleColumns : nonEmptyColumns;
   useEffect(() => {
     let active = true;
     void warehouseData({
@@ -200,9 +212,11 @@ export function ReferenceTable({
         // A newer version can have fewer rows than the open page.
         if (offset && !rows.rows.length)
           setOffset(Math.floor(Math.max(rows.total - 1, 0) / page) * page);
-        else setResult({ query, rows, error: "" });
+        else setResult({ table, exchange, query, rows, error: "" });
       })
-      .catch(reason => active && setResult({ query, error: asDisplayError(reason) }));
+      .catch(
+        reason => active && setResult({ table, exchange, query, error: asDisplayError(reason) }),
+      );
     return () => {
       active = false;
     };
@@ -260,11 +274,27 @@ export function ReferenceTable({
               <option key={item}>{item}</option>
             ))}
           </select>
+          {hiddenEmptyCount > 0 && (
+            <button
+              type="button"
+              className="reference-empty-cols"
+              aria-pressed={showEmptyCols}
+              onClick={() => setShowEmptyCols(value => !value)}
+            >
+              {t(showEmptyCols ? "隐藏空列" : "显示空列 ({count})", { count: hiddenEmptyCount })}
+            </button>
+          )}
         </div>
       </div>
       {rows?.rows.length ? (
         <>
-          <div className="reference-table" role="region" aria-label={name} tabIndex={0}>
+          <div
+            className="reference-table"
+            role="region"
+            aria-label={name}
+            tabIndex={0}
+            data-loading={isFetching || undefined}
+          >
             <table className="data-table" aria-label={name}>
               <thead>
                 <tr>
@@ -328,7 +358,11 @@ export function ReferenceTable({
                           </td>
                         );
                       }
-                      return <td key={column}>{raw || "—"}</td>;
+                      return (
+                        <td key={column} title={raw.length > 18 ? raw : undefined}>
+                          {raw || "—"}
+                        </td>
+                      );
                     })}
                   </tr>
                 ))}

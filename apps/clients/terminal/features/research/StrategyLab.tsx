@@ -1,5 +1,6 @@
 import { StatusBadge } from "../../src/ui/StatusBadge";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { SplitSash, useSplitSize } from "../../src/ui/SplitSash";
+import { useCallback, useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import { useWorkspaceActive } from "../../src/host/polling";
 import { useWorkspaceDraft } from "../../src/host/workspace/drafts";
 import { lab } from "../../src/bridge/lab";
@@ -296,6 +297,18 @@ export function StrategyLab(context: TerminalContext) {
     </label>
   );
   const [folded, setFolded] = useConfigFold();
+  const [configWidth, setConfigWidth, resetConfigWidth] = useSplitSize(
+    "asterion.split.lab-config",
+    320,
+    220,
+    480,
+  );
+  const [codeWidth, setCodeWidth, resetCodeWidth] = useSplitSize(
+    "asterion.split.lab-code",
+    480,
+    280,
+    920,
+  );
   const menu = useModuleMenu({
     repository,
     source,
@@ -450,7 +463,13 @@ export function StrategyLab(context: TerminalContext) {
   }, [workspaceActive, library]);
 
   return (
-    <section className="lab-research" data-folded={(!library && folded) || undefined}>
+    <section
+      className="lab-research"
+      data-folded={(!library && folded) || undefined}
+      style={
+        !library && !folded ? ({ "--lab-config": `${configWidth}px` } as CSSProperties) : undefined
+      }
+    >
       <RunScope
         context={context}
         form={form}
@@ -660,18 +679,38 @@ export function StrategyLab(context: TerminalContext) {
           }
         />
       ) : (
-        <div className={`lab-detail${tab === "split" ? " lab-detail-split" : ""}`}>
+        <div
+          className={`lab-detail${tab === "split" ? " lab-detail-split" : ""}`}
+          style={
+            tab === "split"
+              ? ({ "--lab-code-width": `${codeWidth}px` } as CSSProperties)
+              : undefined
+          }
+        >
           {(tab === "code" || tab === "split") && (
-            <LabCentre
-              source={source}
-              repository={repository}
-              modules={strategies}
-              focus={chosen}
-              changed={() => void readStrategies()}
-              onRun={() => triggerRunRef.current()}
-              onDuplicate={source.path.startsWith("strategies/") ? menu.copy : undefined}
-              onDelete={path => menu.remove(path)}
-            />
+            <div className="lab-split-pane">
+              {tab === "split" && (
+                <SplitSash
+                  label={t("调整代码栏宽度")}
+                  value={codeWidth}
+                  min={280}
+                  max={920}
+                  edge="end"
+                  onChange={setCodeWidth}
+                  onReset={resetCodeWidth}
+                />
+              )}
+              <LabCentre
+                source={source}
+                repository={repository}
+                modules={strategies}
+                focus={chosen}
+                changed={() => void readStrategies()}
+                onRun={() => triggerRunRef.current()}
+                onDuplicate={source.path.startsWith("strategies/") ? menu.copy : undefined}
+                onDelete={path => menu.remove(path)}
+              />
+            </div>
           )}
           {(tab === "result" || tab === "split") &&
             (report ? (
@@ -734,6 +773,18 @@ export function StrategyLab(context: TerminalContext) {
       )}
       {strategy && !library && (
         <aside className="lab-config" aria-label={t("参数")}>
+          {!folded && (
+            <SplitSash
+              label={t("调整参数栏宽度")}
+              value={configWidth}
+              min={220}
+              max={480}
+              edge="start"
+              invert
+              onChange={setConfigWidth}
+              onReset={resetConfigWidth}
+            />
+          )}
           <h2>
             {!folded && t("参数")}
             <ConfigFold folded={folded} fold={setFolded} />

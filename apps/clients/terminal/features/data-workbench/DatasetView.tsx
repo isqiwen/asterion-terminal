@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { warehouseData } from "../../src/bridge/warehouse-data";
+import { SplitSash, useSplitSize } from "../../src/ui/SplitSash";
 import {
   Table,
   type AcquisitionTask,
@@ -66,6 +67,12 @@ function DatasetBody({ context, address }: { context: TerminalContext; address: 
   }, [paramVersion, paramKind, paramExchange, paramProduct, paramSearch]);
   const workspaceActive = useWorkspaceActive();
   const [chart, setChart] = useState("");
+  const [drawerWidth, setDrawerWidth, resetDrawerWidth] = useSplitSize(
+    "asterion.split.coverage-drawer",
+    520,
+    340,
+    860,
+  );
   useEffect(() => {
     if (!chart || !workspaceActive) return;
     const close = (event: KeyboardEvent) => {
@@ -420,7 +427,21 @@ function DatasetBody({ context, address }: { context: TerminalContext; address: 
               />
             )}
             {chart && (
-              <aside className="coverage-drawer" aria-label={contractCode(chart)}>
+              <aside
+                className="coverage-drawer"
+                aria-label={contractCode(chart)}
+                style={{ "--coverage-drawer-width": `${drawerWidth}px` } as CSSProperties}
+              >
+                <SplitSash
+                  label={t("调整图表栏宽度")}
+                  value={drawerWidth}
+                  min={340}
+                  max={860}
+                  edge="start"
+                  invert
+                  onChange={setDrawerWidth}
+                  onReset={resetDrawerWidth}
+                />
                 <header>
                   <strong>{contractCode(chart)}</strong>
                   <span>{warehouseName(chart)}</span>

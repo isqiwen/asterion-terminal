@@ -387,6 +387,17 @@ export function syncChartSeries(
     const volume = layer("volume", "histogram", 1);
     volume.applyOptions({
       priceScaleId: "right",
+      autoscaleInfoProvider: (original: () => AutoscaleInfo | null): AutoscaleInfo | null => {
+        const res = original();
+        if (!res?.priceRange) return { priceRange: { minValue: 0, maxValue: 1 } };
+        return {
+          ...res,
+          priceRange: {
+            minValue: 0,
+            maxValue: Math.max(1, res.priceRange.maxValue),
+          },
+        };
+      },
       priceFormat: {
         type: "custom",
         minMove: 1,

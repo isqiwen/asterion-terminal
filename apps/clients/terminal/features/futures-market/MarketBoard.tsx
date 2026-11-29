@@ -5,7 +5,7 @@ import { QuotePane } from "./QuotePane";
 import { ContractQuote, sameProduct } from "./ContractQuote";
 import { WatchlistEditor } from "./WatchlistEditor";
 import { WatchlistToggle } from "./WatchlistToggle";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { boardColumns } from "./board-columns";
 import type { QuoteRow } from "../../src/generated/asterion/market_pb";
 import { rowKey, type MarketView } from "../../src/host/market";
@@ -13,6 +13,7 @@ import type { TerminalContext } from "../../src/host/feature-registry";
 import { useWorkspaceDraft } from "../../src/host/workspace/drafts";
 import { translate } from "../../src/i18n";
 import { contractName, productLabel } from "../../src/ui/contract-names";
+import { SplitSash, useSplitSize } from "../../src/ui/SplitSash";
 import { QuoteTable, quoteChange } from "./QuoteTable";
 const t = (key: string) => translate("asterion.terminal.futures-market", key);
 const venueNames: Record<string, string> = {
@@ -47,6 +48,13 @@ export function MarketBoard({ market, context }: { market: MarketView; context: 
   }, []);
   const [columns] = useWorkspaceDraft("market-columns", defaultQuoteColumns);
   const visibleColumns = columns.filter(item => item.visible).map(item => item.column);
+  const dynamicColWidth = Math.max(300, Math.min(columnWidth, 148 + visibleColumns.length * 74));
+  const [paneWidth, setPaneWidth, resetPaneWidth] = useSplitSize(
+    "asterion.split.market-pane",
+    440,
+    320,
+    780,
+  );
   const [scope] = useWorkspaceDraft("market-scope", "products");
   const [venue] = useWorkspaceDraft("market-venue", "");
   const [section] = useWorkspaceDraft("market-section", "期货全景");
@@ -205,7 +213,16 @@ export function MarketBoard({ market, context }: { market: MarketView; context: 
     />
   );
   return (
-    <div className="futures-market-board" ref={board} data-expanded={expanded || undefined}>
+    <div
+      className="futures-market-board"
+      ref={board}
+      data-expanded={expanded || undefined}
+      style={
+        !expanded && active
+          ? ({ "--market-pane-width": `${paneWidth}px` } as CSSProperties)
+          : undefined
+      }
+    >
       <div className="futures-market-board-list" ref={list}>
         {watchlist && <WatchlistEditor context={context} />}
         {!rows.length && (
@@ -222,7 +239,7 @@ export function MarketBoard({ market, context }: { market: MarketView; context: 
         <div className="market-exchange-groups">
           {boardColumns(
             shown.map(group => group.rows.length + 2),
-            Math.max(1, Math.floor(width / columnWidth)),
+            Math.max(1, Math.floor(width / dynamicColWidth)),
           ).map(column => (
             <div className="market-exchange-column" key={column[0]}>
               {column.map(index => (
@@ -237,6 +254,18 @@ export function MarketBoard({ market, context }: { market: MarketView; context: 
       </div>
       {active && (
         <aside className="market-contract" aria-label={t("合约详情")}>
+          {!expanded && (
+            <SplitSash
+              label={t("调整详情栏宽度")}
+              value={paneWidth}
+              min={320}
+              max={780}
+              edge="start"
+              invert
+              onChange={setPaneWidth}
+              onReset={resetPaneWidth}
+            />
+          )}
           <QuotePane
             context={context}
             market={market}

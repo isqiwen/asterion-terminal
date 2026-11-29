@@ -145,9 +145,11 @@ test("tables hide empty columns, trim trailing zeros, and filter by resolved pro
   expect(screen.queryByRole("columnheader", { name: "品牌" })).toBeNull();
   expect(screen.getByRole("columnheader", { name: "发布时间（北京时间）" })).toBeTruthy();
   expect(screen.getAllByRole("cell", { name: "ag 沪银" })).toHaveLength(2);
-  expect(screen.getByRole("cell", { name: "237989" })).toBeTruthy();
+  expect(screen.getByRole("cell", { name: "237,989" })).toBeTruthy();
   expect(screen.getByRole("cell", { name: "+970" }).getAttribute("data-tone")).toBe("up");
   expect(screen.getByRole("cell", { name: "-121" }).getAttribute("data-tone")).toBe("down");
+  fireEvent.click(screen.getByRole("button", { name: "显示空列 (1)" }));
+  expect(screen.getByRole("columnheader", { name: "品牌" })).toBeTruthy();
 
   const search = screen.getByRole("searchbox", { name: "搜索品种或合约" });
   fireEvent.change(search, { target: { value: "沪银" } });

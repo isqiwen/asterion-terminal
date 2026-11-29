@@ -687,15 +687,24 @@ html[lang="en-US"] :is(button.coverage-action, .coverage-busy, .coverage-done) {
   color: var(--muted);
 }
 .coverage-drawer {
-  position: absolute;
-  inset: 0 0 0 auto;
-  z-index: 3;
+  position: relative;
   display: flex;
   flex-direction: column;
-  width: max(60%, min(90%, 840px));
+  flex: 0 0 var(--coverage-drawer-width, 520px);
+  min-width: 340px;
+  max-width: min(68%, 860px);
   border-left: 1px solid var(--line-strong);
   background: var(--panel);
-  box-shadow: var(--shadow-dialog);
+}
+@media (max-width: 960px) {
+  .coverage-drawer {
+    position: absolute;
+    inset: 0 0 0 auto;
+    z-index: 3;
+    width: min(92%, 640px);
+    max-width: none;
+    box-shadow: var(--shadow-dialog);
+  }
 }
 .coverage-drawer > header {
   display: flex;
@@ -750,6 +759,15 @@ html[lang="en-US"] :is(button.coverage-action, .coverage-busy, .coverage-done) {
   overflow: auto;
   scrollbar-gutter: stable;
   overscroll-behavior: contain;
+  transition: opacity 120ms ease;
+}
+.reference-table[data-loading] {
+  opacity: 0.58;
+}
+.reference-empty-cols[aria-pressed="true"] {
+  border-color: var(--accent-line);
+  background: var(--accent-surface);
+  color: var(--accent);
 }
 .reference-table:focus-visible {
   outline: 1px solid var(--accent);

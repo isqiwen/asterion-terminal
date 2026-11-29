@@ -168,5 +168,8 @@
   "挂单": "Working",
   "期限结构": "Term structure",
   "副图": "Subchart",
-  "历史行情暂不可用": "Historical bars unavailable"
+  "历史行情暂不可用": "Historical bars unavailable",
+  "调整详情栏宽度": "Resize contract pane",
+  "价差 {ticks} 跳": "Spread {ticks}t",
+  "价差 {value}": "Spread {value}"
 }

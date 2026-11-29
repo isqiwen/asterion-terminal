@@ -63,6 +63,9 @@
   font-variant-numeric: tabular-nums;
   margin-bottom: var(--space-1);
 }
+.price-chart-ref {
+  color: var(--muted);
+}
 .intraday-chart {
   display: flex;
   flex-direction: column;

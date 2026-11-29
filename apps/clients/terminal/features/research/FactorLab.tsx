@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
+import { SplitSash, useSplitSize } from "../../src/ui/SplitSash";
 import { useWorkspaceActive } from "../../src/host/polling";
 import { lab } from "../../src/bridge/lab";
 import { Period } from "../../src/generated/asterion/common_pb";
@@ -421,6 +429,18 @@ export function FactorLab(context: TerminalContext) {
   }, [openFactorResultId]);
 
   const [folded, setFolded] = useConfigFold();
+  const [configWidth, setConfigWidth, resetConfigWidth] = useSplitSize(
+    "asterion.split.lab-config",
+    320,
+    220,
+    480,
+  );
+  const [codeWidth, setCodeWidth, resetCodeWidth] = useSplitSize(
+    "asterion.split.lab-code",
+    480,
+    280,
+    920,
+  );
   const menu = useModuleMenu({
     repository,
     source,
@@ -509,7 +529,13 @@ export function FactorLab(context: TerminalContext) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [workspaceActive, library]);
   return (
-    <section className="lab-research" data-folded={(!library && folded) || undefined}>
+    <section
+      className="lab-research"
+      data-folded={(!library && folded) || undefined}
+      style={
+        !library && !folded ? ({ "--lab-config": `${configWidth}px` } as CSSProperties) : undefined
+      }
+    >
       <FactorScopeBar
         context={context}
         form={form}
@@ -731,18 +757,38 @@ export function FactorLab(context: TerminalContext) {
           }
         />
       ) : (
-        <div className={`lab-detail${tab === "split" ? " lab-detail-split" : ""}`}>
+        <div
+          className={`lab-detail${tab === "split" ? " lab-detail-split" : ""}`}
+          style={
+            tab === "split"
+              ? ({ "--lab-code-width": `${codeWidth}px` } as CSSProperties)
+              : undefined
+          }
+        >
           {(tab === "code" || tab === "split") && (
-            <LabCentre
-              source={source}
-              repository={repository}
-              modules={modules}
-              focus={chosen}
-              changed={() => void read()}
-              onRun={() => triggerEvaluateRef.current()}
-              onDuplicate={source.path.startsWith("factors/") ? menu.copy : undefined}
-              onDelete={path => menu.remove(path)}
-            />
+            <div className="lab-split-pane">
+              {tab === "split" && (
+                <SplitSash
+                  label={t("调整代码栏宽度")}
+                  value={codeWidth}
+                  min={280}
+                  max={920}
+                  edge="end"
+                  onChange={setCodeWidth}
+                  onReset={resetCodeWidth}
+                />
+              )}
+              <LabCentre
+                source={source}
+                repository={repository}
+                modules={modules}
+                focus={chosen}
+                changed={() => void read()}
+                onRun={() => triggerEvaluateRef.current()}
+                onDuplicate={source.path.startsWith("factors/") ? menu.copy : undefined}
+                onDelete={path => menu.remove(path)}
+              />
+            </div>
           )}
           {(tab === "result" || tab === "split") &&
             (report ? (
@@ -764,6 +810,18 @@ export function FactorLab(context: TerminalContext) {
       )}
       {factor && !library && (
         <aside className="lab-config" aria-label={t("评价")}>
+          {!folded && (
+            <SplitSash
+              label={t("调整参数栏宽度")}
+              value={configWidth}
+              min={220}
+              max={480}
+              edge="start"
+              invert
+              onChange={setConfigWidth}
+              onReset={resetConfigWidth}
+            />
+          )}
           <h2>
             {!folded && t("参数")}
             <ConfigFold folded={folded} fold={setFolded} />

@@ -1,38 +1,42 @@
 /* An account: its records beside the order ticket, as trading terminals lay them out. */
 .ctp-account-panel > .ctp-trade-body {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 340px;
+  grid-template-columns: minmax(0, 1fr) var(--trade-side, 340px);
   padding: 0;
 }
 @media (min-width: 2200px) and (min-height: 1200px) {
   .ctp-account-panel > .ctp-trade-body {
-    grid-template-columns: minmax(0, 1fr) 420px;
+    grid-template-columns: minmax(0, 1fr) var(--trade-side, 420px);
   }
 }
 /* With a market feed: the list, the chart over the records, and the ticket. */
 .ctp-account-panel > .ctp-trade-body[data-market] {
   --trade-watch: 260px;
-  grid-template-columns: var(--trade-watch) minmax(0, 1fr) 340px;
+  --trade-side: 348px;
+  grid-template-columns: var(--trade-watch) minmax(0, 1fr) var(--trade-side);
   grid-template-rows: minmax(0, 3fr) minmax(0, 2fr);
   grid-template-areas:
     "watch chart side"
     "watch records side";
 }
 .ctp-account-column .ctp-trade-body[data-market] {
-  flex: 1 1 480px;
-  min-height: 480px;
+  flex: 1 1 0;
+  min-height: 0;
 }
 .ctp-trade-body[data-market] > .ctp-trade-records {
   grid-area: records;
   min-height: 0;
   overflow: auto;
+  scrollbar-gutter: stable;
 }
 .ctp-trade-body[data-market] > .ctp-trade-side {
   grid-area: side;
   min-height: 0;
   overflow: auto;
+  scrollbar-gutter: stable;
 }
 .ctp-trade-body > .trade-watch {
+  position: relative;
   grid-area: watch;
   display: block;
   min-width: 0;
@@ -67,6 +71,7 @@
   padding: var(--space-3) var(--space-page);
 }
 .ctp-trade-side {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
@@ -229,6 +234,20 @@
 .ctp-account-list button[data-real] {
   box-shadow: inset 2px 0 0 var(--danger);
 }
+.ctp-account-list button[data-alert] > strong::after {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: var(--space-2);
+  border-radius: 50%;
+  vertical-align: middle;
+  background: var(--danger);
+}
+.account-list-real {
+  color: var(--danger);
+  font-weight: 500;
+}
 .activity-tabs button small {
   margin-left: var(--space-1);
   color: var(--muted);
@@ -252,9 +271,11 @@
   font-family: var(--font-terminal);
   font-size: var(--font-size-xs);
 }
-.order-book button {
+.order-book button,
+.order-book .order-book-row {
   display: grid;
   grid-template-columns: 3em 1fr 4.5em;
+  align-items: center;
   min-height: 21px;
   padding: 0 var(--space-2);
   border: 0;
@@ -266,31 +287,43 @@
   );
   text-align: right;
 }
-.order-book button.order-ask {
+.order-book button[data-matched] {
+  box-shadow: inset 2px 0 0 var(--accent);
+  background-color: var(--accent-surface);
+}
+.order-book .order-book-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 1px var(--space-2) 2px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-strong);
+}
+.order-book :is(button, .order-book-row).order-ask {
   --depth-color: color-mix(in oklab, var(--quote-down) 20%, transparent);
 }
-.order-book button.order-bid {
+.order-book :is(button, .order-book-row).order-bid {
   --depth-color: color-mix(in oklab, var(--quote-up) 20%, transparent);
 }
-.order-book button span:first-child {
+.order-book :is(button, .order-book-row) span:first-child {
   text-align: left;
   color: var(--muted);
 }
-.order-book button[data-first-bid] {
+.order-book :is(button, .order-book-row)[data-first-bid] {
   border-top: 1px dashed var(--line-strong);
   border-top-left-radius: 0;
   border-top-right-radius: 0;
 }
-.order-book button[data-tone="up"] {
+.order-book :is(button, .order-book-row)[data-tone="up"] {
   color: var(--quote-up);
 }
-.order-book button[data-tone="down"] {
+.order-book :is(button, .order-book-row)[data-tone="down"] {
   color: var(--quote-down);
 }
-.order-book button[data-tone="missing"] {
+.order-book :is(button, .order-book-row)[data-tone="missing"] {
   color: var(--muted);
 }
-.order-book button span:last-child {
+.order-book :is(button, .order-book-row) span:last-child {
   color: var(--text);
 }
 .order-book .order-mid {
@@ -336,6 +369,14 @@
 /* Enhanced trading tables: contract sub-labels, selection, totals, fill progress. */
 .paper-table tbody tr[data-selected] {
   background: var(--accent-surface);
+}
+.paper-table td[data-clickable] {
+  cursor: pointer;
+  text-decoration: underline dotted var(--subtle);
+  text-underline-offset: 2px;
+}
+.paper-table td[data-clickable]:hover {
+  color: var(--accent);
 }
 .paper-table tbody tr:hover {
   background: var(--hover);

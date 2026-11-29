@@ -418,5 +418,9 @@
   "今 {t} / 昨 {y}": "today {t} / prev {y}",
   "存在未确认委托时不可修改风控设置": "Risk settings cannot be changed while unconfirmed orders exist",
   "持仓核对完成后可修改风控设置": "Reconcile positions before editing risk settings",
-  "有持仓或挂单的合约不可移除": "Contracts with open positions or working orders cannot be removed"
+  "有持仓或挂单的合约不可移除": "Contracts with open positions or working orders cannot be removed",
+  "调整自选栏宽度": "Resize watchlist",
+  "调整下单栏宽度": "Resize order rail",
+  "挂单中": "working",
+  "无挂单": "idle"
 }

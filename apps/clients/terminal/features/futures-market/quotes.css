@@ -574,7 +574,7 @@
 
 .futures-market-board {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(360px, 30%, 560px);
+  grid-template-columns: minmax(0, 1fr) var(--market-pane-width, clamp(360px, 30%, 560px));
   flex: 1;
   min-height: 0;
   background: var(--canvas);
@@ -608,6 +608,7 @@
   color: var(--text-strong);
 }
 .market-contract {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -716,8 +717,27 @@
   color: var(--muted);
   text-align: left;
 }
-.contract-depth tr[data-first-bid] > * {
-  border-top: 1px dashed var(--line-strong);
+.contract-depth tr.contract-depth-mid > td {
+  height: 22px;
+  padding: 0 var(--space-2);
+  border-block: 1px solid var(--line);
+  background: var(--panel);
+}
+.contract-depth tr.contract-depth-mid > td > strong {
+  float: left;
+  color: var(--text-strong);
+  font-weight: 600;
+}
+.contract-depth tr.contract-depth-mid > td > strong[data-tone="up"] {
+  color: var(--quote-up);
+}
+.contract-depth tr.contract-depth-mid > td > strong[data-tone="down"] {
+  color: var(--quote-down);
+}
+.contract-depth tr.contract-depth-mid > td > span {
+  color: var(--muted);
+  font-family: var(--font-ui);
+  font-size: var(--font-size-aux);
 }
 .contract-figures {
   display: grid;

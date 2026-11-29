@@ -41,16 +41,27 @@ export function AccountList({
       {accounts.map(item => {
         const view = views[item.id];
         const real = view?.account?.environment === Environment.REAL;
+        const alert = Boolean(
+          view?.emergency ||
+          view?.failed ||
+          view?.live?.recoveryRequired ||
+          (view?.live?.riskBreaches.length ?? 0) > 0 ||
+          (view?.live?.unconfirmed.length ?? 0) > 0,
+        );
         return (
           <button
             key={item.id}
             type="button"
             data-real={real || undefined}
+            data-alert={alert || undefined}
             aria-current={item.id === activeId ? "true" : undefined}
             onClick={() => select(item.id)}
           >
             <strong>{item.instance}</strong>
-            <span className="subtle">{t(accountState(view))}</span>
+            <span className="subtle">
+              {real && <b className="account-list-real">{t("真实资金")} · </b>}
+              {t(accountState(view))}
+            </span>
           </button>
         );
       })}

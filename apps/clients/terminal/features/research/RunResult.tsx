@@ -835,6 +835,7 @@ export function RunResult({
             series={drawdownSeries}
             label={t("回撤（%）")}
             titled
+            compact
             volumeLabel={t("成交量")}
             showVolume={false}
             fillArea

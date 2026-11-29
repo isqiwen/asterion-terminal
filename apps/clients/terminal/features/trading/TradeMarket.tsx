@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, type ReactNode } from "react";
 import type { Session } from "../../src/generated/asterion/trading_pb";
 import type { TerminalContext } from "../../src/host/feature-registry";
 import { rowKey, type MarketView } from "../../src/host/market";
@@ -18,38 +18,44 @@ export function TradeMarket({
   session,
   contract,
   select,
+  sash,
 }: {
   context: TerminalContext;
   market: MarketView;
   session: Session;
   contract: string;
   select: (contract: string) => void;
+  sash?: ReactNode;
 }) {
   const saved = context.snapshot?.market_endpoint;
   const watchlist = saved && "instruments" in saved ? saved.instruments : [];
   const { rows: quotes, catalog } = market.board;
-  const rows = [
+  const row = quotes.find(item => rowKey(item) === contract);
+  const baseRows = [
     ...new Set(
       [...session.positions.map(item => item.instrument), ...watchlist].flatMap(id => {
-        const row = quotes.find(
+        const found = quotes.find(
           item =>
             item.instrument!.exchange === id?.exchange &&
             item.instrument!.symbol.toUpperCase() === id.symbol.toUpperCase(),
         );
-        return row ? [row] : [];
+        return found ? [found] : [];
       }),
     ),
   ];
-  const preferred = rows.find(item => findPolicyTerms(session.policy?.contracts, item.instrument));
-  const firstRow = preferred ?? rows[0];
+  const rows = row && !baseRows.includes(row) ? [...baseRows, row] : baseRows;
+  const preferred = baseRows.find(item =>
+    findPolicyTerms(session.policy?.contracts, item.instrument),
+  );
+  const firstRow = preferred ?? baseRows[0];
   const first = firstRow && rowKey(firstRow);
   useEffect(() => {
     if (!contract && first) select(first);
   }, [contract, first, select]);
-  const row = quotes.find(item => rowKey(item) === contract);
   return (
     <>
       <div className="trade-watch futures-market-board">
+        {sash}
         {rows.length ? (
           <QuoteTable
             overviewStyle

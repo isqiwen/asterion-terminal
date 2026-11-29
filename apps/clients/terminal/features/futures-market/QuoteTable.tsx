@@ -208,15 +208,20 @@ export function QuoteTable({
                     <strong>{symbol}</strong>
                   )}
                   <small className="quote-venue">{exchange}</small>
-                  {onSelect && !overviewStyle && status !== realtimeLabel && (
-                    <small
-                      className="quote-inline-status"
-                      title={row.ctpError ? ctpErrorSummary(row.ctpError) : undefined}
-                    >
-                      {status}
-                      {row.ctpError !== 0 && ` · CTP ${row.ctpError}`}
-                    </small>
-                  )}
+                  {onSelect &&
+                    status !== realtimeLabel &&
+                    (!overviewStyle ||
+                      row.subscription === Subscription.FAILED ||
+                      !market.online ||
+                      market.board.feed?.state !== FeedState.CONNECTED) && (
+                      <small
+                        className="quote-inline-status"
+                        title={row.ctpError ? ctpErrorSummary(row.ctpError) : undefined}
+                      >
+                        {status}
+                        {row.ctpError !== 0 && ` · CTP ${row.ctpError}`}
+                      </small>
+                    )}
                 </td>
                 {onSelect ? (
                   columns.map(column => (

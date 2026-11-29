@@ -732,8 +732,46 @@ function LivePositions({
           {p.side === Side.BUY ? t("多头") : t("空头")}
         </td>
         <td className="numeric">{total.toLocaleString(getLocale())}</td>
-        <td className="numeric">{groupedText(p.todayLots)}</td>
-        <td className="numeric">{groupedText(p.yesterdayLots)}</td>
+        <td
+          className="numeric"
+          data-clickable={Boolean(apart && closableToday > 0 && close) || undefined}
+          onClick={
+            apart && closableToday > 0 && close
+              ? event => {
+                  event.stopPropagation();
+                  if (p.instrument && onSelectContract) onSelectContract(contractId);
+                  close({
+                    contract: contractId,
+                    offset: "close_today",
+                    quantity: String(closableToday),
+                    side: closing,
+                  });
+                }
+              : undefined
+          }
+        >
+          {groupedText(p.todayLots)}
+        </td>
+        <td
+          className="numeric"
+          data-clickable={Boolean(apart && closableYesterday > 0 && close) || undefined}
+          onClick={
+            apart && closableYesterday > 0 && close
+              ? event => {
+                  event.stopPropagation();
+                  if (p.instrument && onSelectContract) onSelectContract(contractId);
+                  close({
+                    contract: contractId,
+                    offset: "close_yesterday",
+                    quantity: String(closableYesterday),
+                    side: closing,
+                  });
+                }
+              : undefined
+          }
+        >
+          {groupedText(p.yesterdayLots)}
+        </td>
         <td className="numeric">{closable.toLocaleString(getLocale())}</td>
         <td className="numeric">{average === undefined ? "—" : average.toFixed(decimals)}</td>
         <td className="numeric">{lastPrice ?? "—"}</td>

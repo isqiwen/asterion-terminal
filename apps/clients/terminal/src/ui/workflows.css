@@ -167,6 +167,20 @@
   flex-direction: column;
   overflow: auto;
 }
+@media (min-width: 861px) {
+  .paper-trading:has(.ctp-trade-body[data-market]) {
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .paper-trading:has(.ctp-trade-body[data-market]) > .ctp-accounts,
+  .paper-trading:has(.ctp-trade-body[data-market]) .ctp-account-column,
+  .paper-trading:has(.ctp-trade-body[data-market]) .ctp-account-panel {
+    flex: 1 1 0;
+    min-height: 0;
+    overflow: hidden;
+  }
+}
 .ctp-accounts {
   display: grid;
   grid-template-columns: 200px minmax(0, 1fr);
@@ -318,6 +332,12 @@
   align-items: center;
   gap: var(--space-2);
   margin-left: auto;
+}
+.ctp-action-divider {
+  width: 1px;
+  height: 16px;
+  margin-inline: 2px;
+  background: var(--line-strong);
 }
 .ctp-identity strong {
   color: var(--text-strong);

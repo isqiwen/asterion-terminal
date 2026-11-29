@@ -9,6 +9,7 @@ import { ServiceUnset } from "../../src/host/components/ServiceUnset";
 import { useWorkspaceDraft } from "../../src/host/workspace/drafts";
 import { ActionError, useActionError } from "../../src/host/action-error";
 import { AccountIdentityBar } from "./AccountIdentityBar";
+import { AccountSummary } from "./AccountSummary";
 import { EmergencyControls } from "./EmergencyControls";
 import { AccountList } from "./LivePanel";
 import { t, type Run } from "./live-shared";
@@ -160,6 +161,7 @@ function AccountStrategies({
             ) : undefined
           }
         />
+        {live && <AccountSummary live={live} />}
         <ActionError error={controlError} namespace="asterion.terminal.trading" />
         {runningUnauthorized && (
           <div className="alert ctp-strategy-unauthorized" role="alert">

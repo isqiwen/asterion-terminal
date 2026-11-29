@@ -618,5 +618,16 @@
   "线性 ICIR": "Linear ICIR",
   "量限触顶率": "Vol-cap hit rate",
   "P95 量占比": "P95 vol share",
-  "批量策略日收益相关性（{days} 日）": "Batch daily return correlation ({days} days)"
+  "批量策略日收益相关性（{days} 日）": "Batch daily return correlation ({days} days)",
+  "调整代码栏宽度": "Resize code pane",
+  "调整参数栏宽度": "Resize parameter pane",
+  "过程风险敞口（占权益 %）": "Exposure over time (% of equity)",
+  "风险敞口": "Exposure",
+  "诊断分节": "Diagnostic sections",
+  "质量摘要": "Summary",
+  "显著性": "Significance",
+  "成本与方向": "Cost & side",
+  "分布与回撤": "Distribution",
+  "归因拆解": "Attribution",
+  "尾部风险": "Tail risk"
 }

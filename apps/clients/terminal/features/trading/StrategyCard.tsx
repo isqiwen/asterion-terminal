@@ -30,6 +30,8 @@ export function StrategyCard({
   open,
   busy = false,
   stopping = false,
+  selectedContract,
+  onSelectContract,
   pause,
   flatten,
   stop,
@@ -39,6 +41,8 @@ export function StrategyCard({
   open: () => void;
   busy?: boolean;
   stopping?: boolean;
+  selectedContract?: string;
+  onSelectContract?: (contract: string) => void;
   pause?: (id: string, paused: boolean) => Promise<boolean>;
   flatten?: (id: string) => Promise<boolean>;
   stop?: (id: string) => Promise<boolean>;
@@ -139,12 +143,27 @@ export function StrategyCard({
             </tr>
           </thead>
           <tbody>
-            {targetRows(instance, live.positions).map(row => (
-              <tr key={row.label} data-off={row.off || undefined}>
+            {targetRows(instance, live.positions, live.workingOrders).map(row => (
+              <tr
+                key={row.label}
+                data-off={row.off || undefined}
+                data-selected={(selectedContract && selectedContract === row.name) || undefined}
+                onClick={onSelectContract ? () => onSelectContract(row.name) : undefined}
+              >
                 <td>{row.label}</td>
                 <td className="numeric">{row.target}</td>
                 <td className="numeric">{row.net}</td>
-                <td className="numeric strategy-delta">{row.delta}</td>
+                <td
+                  className="numeric strategy-delta"
+                  data-drift-state={
+                    row.off && row.working !== undefined && instance.state === InstanceState.READY
+                      ? t(row.working ? "挂单中" : "无挂单")
+                      : undefined
+                  }
+                  data-working={row.working || undefined}
+                >
+                  {row.delta}
+                </td>
               </tr>
             ))}
           </tbody>

@@ -4,6 +4,7 @@ import {
   InstanceEventKind,
   InstanceState,
   type InstanceStatus,
+  type Order,
   type Position,
 } from "../../src/generated/asterion/trading_pb";
 import type { Tone } from "../../src/ui/StatusBadge";
@@ -103,7 +104,11 @@ export function eventTone(kind: InstanceEventKind): Tone {
 
 // Each contract an instance trades with its latest target and the account's net
 // lots. A dominant series lists the months it targets or holds, else its first.
-export function targetRows(instance: InstanceStatus, positions?: readonly Position[]) {
+export function targetRows(
+  instance: InstanceStatus,
+  positions?: readonly Position[],
+  workingOrders?: readonly Pick<Order, "instrument">[],
+) {
   const configuration = instance.instance;
   const targetOf = (name: string): { target: string; lots?: number } => {
     const resolved = instance.resolvedTargets.find(item => key(item.instrument) === name);
@@ -132,13 +137,19 @@ export function targetRows(instance: InstanceStatus, positions?: readonly Positi
     const net = netLots !== undefined ? String(netLots) : "—";
     const diff =
       netLots !== undefined && targetLots !== undefined ? targetLots - netLots : undefined;
+    const off = diff !== undefined && diff !== 0;
+    const working =
+      off && workingOrders !== undefined
+        ? workingOrders.some(item => key(item.instrument) === name)
+        : undefined;
     return {
       name,
       label,
       target,
       net,
       delta: diff === undefined ? "—" : diff > 0 ? `+${diff}` : String(diff),
-      off: diff !== undefined && diff !== 0,
+      off,
+      working,
     };
   };
   return [

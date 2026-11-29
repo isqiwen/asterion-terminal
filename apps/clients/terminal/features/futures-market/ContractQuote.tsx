@@ -3,12 +3,13 @@ import { TermStructureChart } from "@asterion/terminal/charts/TermStructureChart
 import { groupedText, priceTone } from "../../src/bridge/decimal";
 import type { QuoteRow } from "../../src/generated/asterion/market_pb";
 import { rowKey, type MarketView } from "../../src/host/market";
-import { getLocale, translate } from "../../src/i18n";
+import { getLocale, translate, type MessageValues } from "../../src/i18n";
 import { contractName } from "../../src/ui/contract-names";
 import { priceTickOf } from "./price-tick";
 import { quoteChange } from "./QuoteTable";
 import { selectQuote } from "./selected-quote";
-const t = (key: string) => translate("asterion.terminal.futures-market", key);
+const t = (key: string, values?: MessageValues) =>
+  translate("asterion.terminal.futures-market", key, values);
 
 // Months of one product share the exchange and the letters of the symbol.
 export const sameProduct = (a: QuoteRow, b: QuoteRow) =>
@@ -54,6 +55,17 @@ export function ContractQuote({ market, row }: { market: MarketView; row: QuoteR
   );
   const bar = (lots: bigint | undefined) =>
     ({ "--depth": `${(Number(lots ?? 0) / most) * 100}%` }) as CSSProperties;
+  const priceTick = priceTickOf(market, row.instrument!.exchange, row.instrument!.symbol);
+  const ask1 = q?.asks[0]?.price?.text;
+  const bid1 = q?.bids[0]?.price?.text;
+  const spreadText = (() => {
+    if (!ask1 || !bid1) return "";
+    const diff = Number(ask1) - Number(bid1);
+    if (!Number.isFinite(diff) || diff < 0) return "";
+    const tick = Number(priceTick ?? 0);
+    if (tick > 0) return t("价差 {ticks} 跳", { ticks: String(Math.round(diff / tick)) });
+    return t("价差 {value}", { value: String(Number(diff.toFixed(6))) });
+  })();
   return (
     <section className="contract-quote" aria-label={t("盘口")}>
       <table className="contract-depth" aria-label={t("买卖盘")}>
@@ -72,8 +84,16 @@ export function ContractQuote({ market, row }: { market: MarketView; row: QuoteR
               </td>
             </tr>
           ))}
+          <tr className="contract-depth-mid">
+            <td colSpan={3}>
+              <strong data-tone={priceTone(q?.last, q?.previousSettlement)}>
+                {q?.last?.text ?? "—"}
+              </strong>
+              {spreadText && <span>{spreadText}</span>}
+            </td>
+          </tr>
           {[0, 1, 2, 3, 4].map(level => (
-            <tr key={`bid${level}`} data-first-bid={level === 0 || undefined}>
+            <tr key={`bid${level}`}>
               <th>
                 {t("买")}
                 {level + 1}
