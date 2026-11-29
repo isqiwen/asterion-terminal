@@ -10,8 +10,9 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--check", action="store_true")
 options = parser.parse_args()
 version = subprocess.check_output(["clang-format", "--version"], text=True).strip()
-if not re.search(r"\bversion 23\.", version):
-    parser.error(f"clang-format 23.x is required; found: {version}")
+match = re.search(r"\bversion (\d+)\.", version)
+if not match or int(match.group(1)) < 23:
+    parser.error(f"clang-format 23+ is required; found: {version}")
 
 tracked = subprocess.check_output(
     ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], cwd=root
