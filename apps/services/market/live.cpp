@@ -176,7 +176,9 @@ void Live::apply(const ctp::FeedEvent& event)
                 refresh_wanted_ = true;
         }
         out_of_order_ += quote->out_of_order;
-        if (!quote->out_of_order)
+        if (quote->out_of_order)
+            minutes_.mark_unordered(quote->quote.instrument);
+        else
             minutes_.observe(quote->quote);
     }
 }

@@ -24,6 +24,7 @@ TEST(Ctp, MissingNumbersAndSourceClockRemainExplicit)
 {
     EXPECT_FALSE(asterion::ctp::price(std::numeric_limits<double>::max()));
     EXPECT_FALSE(asterion::ctp::price(std::numeric_limits<double>::quiet_NaN()));
+    EXPECT_FALSE(asterion::ctp::traded_price(0.0));
     ASSERT_TRUE(asterion::ctp::price(3510.2));
     EXPECT_EQ(asterion::ctp::price(3510.2)->str(), "3510.2");
     EXPECT_EQ(asterion::ctp::source_time("24:00:00", 0, 1790384400000), 0);
@@ -32,6 +33,7 @@ TEST(Ctp, MissingNumbersAndSourceClockRemainExplicit)
 TEST(Ctp, AQuoteTimeIsItsClockOnTheCivilDayNearestReceipt)
 {
     using asterion::ctp::next_weekday_trading_day;
+    using asterion::ctp::resolve_quote_trading_day;
     using asterion::ctp::source_time;
     constexpr std::int64_t morning = 1790384400000; // 2026-09-26 09:00 Beijing
     EXPECT_EQ(source_time("09:00:00", 0, morning + 1000), morning);
@@ -41,8 +43,20 @@ TEST(Ctp, AQuoteTimeIsItsClockOnTheCivilDayNearestReceipt)
         morning - 86400000LL + 12 * 3600000LL + 5 * 60000LL);
     EXPECT_EQ(next_weekday_trading_day("20260925"), "20260928");
     EXPECT_EQ(next_weekday_trading_day("20260928"), "20260929");
+    // A cached CZCE night snapshot delivered during Monday day session must not advance to Tuesday.
+    const auto mon_morning = morning + 2 * 86400000LL + 35 * 60000LL; // 2026-09-28 09:35 Beijing
+    EXPECT_EQ(
+        resolve_quote_trading_day("CZCE", "20260928", "22:59:00", "20260928", mon_morning),
+        "20260928");
+    EXPECT_EQ(
+        resolve_quote_trading_day("CZCE", "20260925", "22:59:00", "20260928", mon_morning),
+        "20260928");
+    // A live CZCE night quote received after 20:00 Beijing advances to the next trading day.
+    const auto night = morning + 2 * 86400000LL + 12 * 3600000LL; // 2026-09-28 21:00 Beijing
+    EXPECT_EQ(
+        resolve_quote_trading_day("CZCE", "20260928", "21:00:00", "20260928", night + 30),
+        "20260929");
     // A DCE night quote: its ActionDay names the next trading day, the clock does not.
-    const auto night = morning + 2 * 86400000LL + 12 * 3600000LL; // 2026-09-28 21:00
     EXPECT_EQ(source_time("21:00:00", 500, night + 30), night + 500);
     const auto midnight = night + 3 * 3600000LL;
     EXPECT_EQ(source_time("00:00:00", 0, midnight - 100), midnight);

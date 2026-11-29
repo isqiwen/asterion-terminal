@@ -215,4 +215,11 @@ TEST(IntradayBars, ColdStartPreservesOpeningAuctionVolumeAndMarksTruncatedBarsPa
     ASSERT_TRUE(cu && cu->bars.size() == 1U);
     EXPECT_TRUE(cu->bars[0].partial);
     EXPECT_EQ(cu->bars[0].volume, 30);
+
+    // An out-of-order quote marks only its own contract's current bar partial.
+    bars.mark_unordered({"SHFE", "rb2610"});
+    EXPECT_TRUE(bars.series({"SHFE", "rb2610"})->bars[0].partial);
+    EXPECT_TRUE(bars.series({"SHFE", "rb2610"})->interrupted);
+    EXPECT_FALSE(bars.series({"CFFEX", "IF2609"})->bars[0].partial);
+    EXPECT_FALSE(bars.series({"CFFEX", "IF2609"})->interrupted);
 }

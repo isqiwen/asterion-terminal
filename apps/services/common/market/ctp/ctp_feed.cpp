@@ -152,6 +152,33 @@ std::string next_weekday_trading_day(std::string_view day)
     return text;
 }
 
+std::string resolve_quote_trading_day(
+    std::string_view venue,
+    std::string_view tick_day,
+    std::string_view update_time,
+    std::string_view session_day,
+    std::int64_t received_ms)
+{
+    std::string resolved(session_day);
+    if (!valid_trading_day(tick_day))
+        return resolved;
+    std::string candidate(tick_day);
+    if (venue == "CZCE" && update_time >= "20:00:00" && resolved <= candidate) {
+        using namespace std::chrono;
+        const auto now = sys_time<milliseconds>{milliseconds{received_ms}} + hours(8);
+        auto night = floor<days>(now);
+        if (now - night < hours(20))
+            night -= days(1);
+        auto latest_night = format_trading_date(year_month_day{night});
+        std::erase(latest_night, '-');
+        if (candidate == latest_night)
+            candidate = next_weekday_trading_day(candidate);
+    }
+    if (candidate > resolved)
+        resolved = std::move(candidate);
+    return resolved;
+}
+
 // Some counters report 0 before the day's first trade; no future trades at 0.
 std::optional<Decimal> traded_price(double value)
 {
@@ -536,23 +563,22 @@ struct Feed::Impl final
         MarketQuote q;
         q.instrument = s.instrument;
         q.update_time = field(tick->UpdateTime);
-        auto tick_day = field(tick->TradingDay);
-        if (valid_trading_day(tick_day)) {
-            if (s.instrument.venue == "CZCE" && q.update_time >= "20:00:00"
-                && trading_day <= tick_day)
-                tick_day = next_weekday_trading_day(tick_day);
-            trading_day = std::max(trading_day, tick_day);
-        }
+        trading_day = resolve_quote_trading_day(
+            s.instrument.venue,
+            field(tick->TradingDay),
+            q.update_time,
+            trading_day,
+            received_ms);
         q.trading_day = trading_day;
         q.source_ms = source_time(q.update_time, tick->UpdateMillisec, received_ms);
         q.received_ms = received_ms;
         q.last = traded_price(tick->LastPrice);
         q.bid = depth_level(tick->BidPrice1, tick->BidVolume1).price;
         q.ask = depth_level(tick->AskPrice1, tick->AskVolume1).price;
-        q.previous_settlement = price(tick->PreSettlementPrice);
+        q.previous_settlement = traded_price(tick->PreSettlementPrice);
         q.open = traded_price(tick->OpenPrice);
-        q.upper_limit = price(tick->UpperLimitPrice);
-        q.lower_limit = price(tick->LowerLimitPrice);
+        q.upper_limit = traded_price(tick->UpperLimitPrice);
+        q.lower_limit = traded_price(tick->LowerLimitPrice);
         q.high = traded_price(tick->HighestPrice);
         q.low = traded_price(tick->LowestPrice);
         q.open_interest = tick->OpenInterest >= 0 ? price(tick->OpenInterest) : std::nullopt;
@@ -560,7 +586,7 @@ struct Feed::Impl final
             if (const auto before = price(tick->PreOpenInterest))
                 q.open_interest_change = *q.open_interest - *before;
         }
-        q.previous_close = price(tick->PreClosePrice);
+        q.previous_close = traded_price(tick->PreClosePrice);
         const auto multiplier = multipliers.find(s.instrument);
         q.average_price = average_price(
             tick->AveragePrice,

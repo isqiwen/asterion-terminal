@@ -205,6 +205,18 @@ void IntradayBars::observe(const MarketQuote& quote)
     state.revision = ++revision_;
 }
 
+void IntradayBars::mark_unordered(const InstrumentId& instrument)
+{
+    const auto found = states_.find(instrument);
+    if (found == states_.end())
+        return;
+    auto& state = found->second;
+    state.series.interrupted = true;
+    auto& bars = state.series.bars;
+    if (!bars.empty() && !std::exchange(bars.back().partial, true))
+        state.revision = ++revision_;
+}
+
 void IntradayBars::interrupt()
 {
     for (auto& [id, state] : states_) {

@@ -24,6 +24,12 @@ MarketDepthLevel depth_level(double price, int quantity);
 std::int64_t source_time(const std::string& time, int millisecond, std::int64_t received_ms);
 bool valid_trading_day(std::string_view day);
 std::string next_weekday_trading_day(std::string_view day);
+std::string resolve_quote_trading_day(
+    std::string_view venue,
+    std::string_view tick_day,
+    std::string_view update_time,
+    std::string_view session_day,
+    std::int64_t received_ms);
 // CTP reports CZCE AveragePrice per unit and other exchanges as turnover /
 // volume, which includes the contract multiplier.
 std::optional<Decimal>

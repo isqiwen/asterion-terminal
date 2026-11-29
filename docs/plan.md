@@ -17,7 +17,6 @@ flowchart LR
 | Wave 0 | Fix | W0.1 实盘跨时段断线保留早盘腿与连续交易时段门控 | 待做 | |
 | Wave 0 | Fix | W0.2 换月与反向调仓减仓放弃时阻断新腿开仓 | 待做 | |
 | Wave 0 | Fix | W0.3 回测多品种缩仓解耦（避免单品封板冻结全组合开仓） | 待做 | |
-| Wave 0 | Fix | W0.4 行情郑商所夜盘缓存快照日期隔离、空值规范与乱序标记 | 待做 | |
 | Wave 0 | Fix | W0.5 Warehouse 采集调度感知 `quarantine.txt` 触发备选源补采 | 待做 | |
 | Wave 0 | Fix | W0.6 补齐 `GFEX/li`、修正 `INE` 交割月规则及 systemd 内存余量 | 待做 | |
 | Wave 1 | Feat | W1.1 Warehouse 结算与日线关键缺失列跨源回退及采集韧性加固 | 待做 | Wave 0 |

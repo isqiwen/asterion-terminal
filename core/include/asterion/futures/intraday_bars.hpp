@@ -47,7 +47,8 @@ class IntradayBars
 {
 public:
     void observe(const MarketQuote& quote);
-    // Marks every series as incomplete after a lost or unordered observation,
+    void mark_unordered(const InstrumentId& instrument);
+    // Marks every series as incomplete after a lost observation,
     // and its current and next bar as partial.
     void interrupt();
     std::optional<IntradaySeries> series(const InstrumentId& instrument) const;

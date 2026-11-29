@@ -1217,9 +1217,9 @@ struct Trader::Impl final : CThostFtdcTraderSpi
             BrokerQuote quote;
             quote.instrument = answer.instrument;
             quote.last = traded_price(row->LastPrice);
-            quote.pre_settlement = price(row->PreSettlementPrice);
-            quote.upper_limit = price(row->UpperLimitPrice);
-            quote.lower_limit = price(row->LowerLimitPrice);
+            quote.pre_settlement = traded_price(row->PreSettlementPrice);
+            quote.upper_limit = traded_price(row->UpperLimitPrice);
+            quote.lower_limit = traded_price(row->LowerLimitPrice);
             quote.trading_day = field(row->TradingDay);
             quote.update_time = field(row->UpdateTime);
             if (czce_night_of_session(
