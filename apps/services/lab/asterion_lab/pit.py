@@ -1,14 +1,4 @@
-"""Point-in-time (PIT) alignment for exchange fundamental and member-position tables.
-
-Exchange post-close reports (warehouse_receipts, member_positions, inventory)
-dated `report_day` are compiled after the exchange's daytime close (15:15 Beijing
-for CFFEX treasury futures, 15:00 Beijing for commodity exchanges). When a source
-records `published_ms`, visibility starts at `max(published_ms, close + 1ms)`.
-When `published_ms` is absent, visibility falls back to a conservative per-exchange
-post-close release cutoff (18:00 Beijing, after exchange settlement compilation and
-before the 21:00 night session open), preventing same-day intraday or CFFEX 15:15
-lookahead while keeping next-day daily and night-session bars consistent.
-"""
+"""Align published exchange reports and first observations to strategy bar times."""
 from bisect import bisect_right
 import datetime
 import functools
@@ -33,14 +23,6 @@ EXCHANGE_CLOSE_BEIJING: dict[str, tuple[int, int]] = {
     "CFFEX": (15, 15),
 }
 
-# Conservative default post-close release cutoff (Beijing hour, minute) when `published_ms` is absent.
-DEFAULT_RELEASE_BEIJING: dict[tuple[str, str], tuple[int, int]] = {
-    (exchange, table): (18, 0)
-    for exchange in EXCHANGE_CLOSE_BEIJING
-    for table in ("warehouse_receipts", "member_positions", "inventory")
-}
-_FALLBACK_RELEASE_BEIJING = (18, 0)
-
 
 @functools.lru_cache(maxsize=8192)
 def _day_ordinal(day: str) -> int:
@@ -57,15 +39,17 @@ def _close_ms(day: datetime.date, exchange: str = "") -> int:
     return _beijing_ms(day, hour, minute)
 
 
-def available_ms(day: datetime.date, published_ms, exchange: str = "", table: str = "") -> int:
-    post_close = _close_ms(day, exchange) + 1
-    if published_ms is None:
-        hour, minute = DEFAULT_RELEASE_BEIJING.get((exchange, table), _FALLBACK_RELEASE_BEIJING)
-        return max(_beijing_ms(day, hour, minute), post_close)
-    return max(int(published_ms), post_close)
+def available_ms(day: datetime.date, known_ms: int, exchange: str) -> int:
+    return max(known_ms, _close_ms(day, exchange) + 1)
 
 
-_available_ms = available_ms
+def _known_ms() -> pl.Expr:
+    return pl.coalesce(pl.when(pl.col(name) > 0).then(pl.col(name)) for name in ("published_ms", "observed_ms"))
+
+
+def _complete_ms(rows: pl.Expr) -> pl.Expr:
+    times = pl.col("known_ms").filter(rows)
+    return pl.when(times.is_not_null().all()).then(times.max())
 
 
 def _is_summary_expr(*columns: str) -> pl.Expr:
@@ -91,7 +75,7 @@ def _load_detail_or_summary_timeline(
         .select(
             "product",
             "day",
-            pl.col("published_ms"),
+            _known_ms().alias("known_ms"),
             pl.when(valid & ~is_sum).then(val).alias("_detail"),
             pl.when(valid & is_sum).then(val).alias("_summary"),
         )
@@ -101,16 +85,20 @@ def _load_detail_or_summary_timeline(
             pl.col("_detail").sum().alias("detail_sum"),
             pl.col("_summary").count().alias("n_summary"),
             pl.col("_summary").sum().alias("summary_sum"),
-            pl.col("published_ms").max().alias("pub_ms"),
+            _complete_ms(pl.col("_detail").is_not_null()).alias("detail_ms"),
+            _complete_ms(pl.col("_summary").is_not_null()).alias("summary_ms"),
         )
         .filter((pl.col("n_detail") > 0) | (pl.col("n_summary") > 0))
         .collect()
     )
     records: dict[str, list] = {}
-    for product, day, n_detail, detail_sum, _n_summary, summary_sum, pub_ms in df.iter_rows():
+    for product, day, n_detail, detail_sum, _n_summary, summary_sum, detail_ms, summary_ms in df.iter_rows():
+        known = detail_ms if n_detail else summary_ms
+        if known is None:
+            continue
         total = float(detail_sum) if n_detail > 0 else float(summary_sum)
         records.setdefault(product, []).append(
-            (available_ms(day, pub_ms, exchange=exchange, table=table), day.toordinal(), total)
+            (available_ms(day, known, exchange), day.toordinal(), total)
         )
     return _build_timeline(records)
 
@@ -120,9 +108,11 @@ def _build_timeline(records: dict) -> dict:
     out = {}
     for product, items in records.items():
         items.sort(key=lambda item: (item[0], item[1]))
-        # Keep the latest report_day if multiple reports share an identical available_ms.
+        # A late correction to an older report cannot replace a newer visible report.
         deduped = []
         for avail, day_ord, payload in items:
+            if deduped and day_ord < deduped[-1][1]:
+                continue
             if deduped and deduped[-1][0] == avail:
                 deduped[-1] = (avail, day_ord, payload)
             else:
@@ -296,6 +286,8 @@ def load_exchange_pit(warehouse, version, exchange: str, begin: str, end: str) -
         lp_ok = pl.when(lp.is_not_null() & lp.is_finite()).then(lp)
         sp_ok = pl.when(sp.is_not_null() & sp.is_finite()).then(sp)
         is_prod = pl.col("contract").is_null() | (pl.col("contract") == "")
+        # SHFE and INE report all-market membership classes alongside ranked seats.
+        ranked = ~pl.col("member").str.contains(r"^(非?期货公司)(会员)?($|/境外特殊)")
         df = (
             warehouse.scan(version, "member_positions", exchange=exchange, begin=lookback, end=end)
             .filter(
@@ -304,12 +296,14 @@ def load_exchange_pit(warehouse, version, exchange: str, begin: str, end: str) -
                 & pl.col("member").is_not_null()
                 & (pl.col("member") != "")
                 & ~_is_summary_expr("member")
+                & (ranked if exchange in ("SHFE", "INE") else pl.lit(True))
+                & (lp_ok.is_not_null() | sp_ok.is_not_null())
             )
             .select(
                 "product",
                 "day",
                 is_prod.alias("_is_prod"),
-                pl.col("published_ms"),
+                _known_ms().alias("known_ms"),
                 lp_ok.alias("_lp"),
                 sp_ok.alias("_sp"),
             )
@@ -320,12 +314,12 @@ def load_exchange_pit(warehouse, version, exchange: str, begin: str, end: str) -
                 pl.when(pl.col("_is_prod")).then(pl.col("_lp")).sum().alias("p_l"),
                 pl.when(pl.col("_is_prod")).then(pl.col("_sp")).count().alias("p_ns"),
                 pl.when(pl.col("_is_prod")).then(pl.col("_sp")).sum().alias("p_s"),
-                pl.when(pl.col("_is_prod")).then(pl.col("published_ms")).max().alias("p_pub"),
+                _complete_ms(pl.col("_is_prod")).alias("p_pub"),
                 pl.col("_lp").count().alias("a_nl"),
                 pl.col("_lp").sum().alias("a_l"),
                 pl.col("_sp").count().alias("a_ns"),
                 pl.col("_sp").sum().alias("a_s"),
-                pl.col("published_ms").max().alias("a_pub"),
+                _complete_ms(~pl.col("_is_prod")).alias("a_pub"),
             )
             .collect()
         )
@@ -333,9 +327,9 @@ def load_exchange_pit(warehouse, version, exchange: str, begin: str, end: str) -
             nl, l_sum, ns, s_sum, pub = (
                 (p_nl, p_l, p_ns, p_s, p_pub) if has_prod else (a_nl, a_l, a_ns, a_s, a_pub)
             )
-            if nl == 0 and ns == 0:
+            if pub is None:
                 continue
-            avail = available_ms(day, pub, exchange=exchange, table="member_positions")
+            avail = available_ms(day, pub, exchange)
             members_raw.setdefault(product, []).append((
                 avail,
                 day.toordinal(),

@@ -873,26 +873,83 @@ class Backtests(BacktestCase):
         # - DAYS[5] 15:00 bar (>= delayed_pub_ms) sees 2500!
         self.assertEqual(seen[day5_iso].receipt_volume, 2500.0)
 
-        # Exchange-aware PIT cutoffs: CFFEX closes at 15:15 Beijing, and absent published_ms uses 18:00 Beijing.
         from asterion_lab import pit
         d = DAYS[1]
-        t_1455 = int(datetime.datetime.combine(d, datetime.time(14, 55), lab_data.BEIJING).timestamp()) * 1000
-        t_1505 = int(datetime.datetime.combine(d, datetime.time(15, 5), lab_data.BEIJING).timestamp()) * 1000
-        t_1515 = int(datetime.datetime.combine(d, datetime.time(15, 15), lab_data.BEIJING).timestamp()) * 1000
-        t_1540 = int(datetime.datetime.combine(d, datetime.time(15, 40), lab_data.BEIJING).timestamp()) * 1000
-        t_1759 = int(datetime.datetime.combine(d, datetime.time(17, 59), lab_data.BEIJING).timestamp()) * 1000
-        t_1800 = int(datetime.datetime.combine(d, datetime.time(18, 0), lab_data.BEIJING).timestamp()) * 1000
-        # Absent published_ms: hidden during CFFEX 15:15 close and 17:59, visible at 18:00 (before 21:00 night open).
-        avail_default = pit.available_ms(d, None, exchange="CFFEX", table="member_positions")
-        self.assertGreater(avail_default, t_1515)
-        self.assertGreater(avail_default, t_1759)
-        self.assertEqual(avail_default, t_1800)
-        # Explicit pre-close published_ms is clamped strictly after the exchange's close (15:15 for CFFEX).
-        self.assertEqual(pit.available_ms(d, t_1505, exchange="CFFEX", table="member_positions"), t_1515 + 1)
-        self.assertEqual(pit.available_ms(d, t_1455, exchange="SHFE", table="warehouse_receipts"),
-                         int(datetime.datetime.combine(d, datetime.time(15, 0), lab_data.BEIJING).timestamp()) * 1000 + 1)
-        # Explicit post-close published_ms (e.g. SHFE 15:40 update_date) is preserved verbatim.
-        self.assertEqual(pit.available_ms(d, t_1540, exchange="SHFE", table="warehouse_receipts"), t_1540)
+        def stamp(hour, minute):
+            return int(datetime.datetime.combine(d, datetime.time(hour, minute), lab_data.BEIJING).timestamp()) * 1000
+
+        self.assertEqual(pit.available_ms(d, stamp(15, 5), "CFFEX"), stamp(15, 15) + 1)
+        self.assertEqual(pit.available_ms(d, stamp(14, 55), "SHFE"), stamp(15, 0) + 1)
+        self.assertEqual(pit.available_ms(d, stamp(15, 40), "SHFE"), stamp(15, 40))
+
+    def test_ranked_member_positions_follow_the_latest_visible_report_period(self):
+        import numpy as np
+        from asterion_lab import pit
+        from asterion_lab.warehouse import SCHEMAS
+
+        store = Warehouse(self.directory)
+        day1, day2 = (d.isoformat() for d in DAYS[1:3])
+
+        def stamp(day, hour):
+            return int(datetime.datetime.combine(datetime.date.fromisoformat(day),
+                       datetime.time(hour), lab_data.BEIJING).timestamp() * 1000)
+
+        def publish(writer, exchange, day, rows, published, observed):
+            reports = []
+            for member, contract, long, short in rows:
+                row = dict.fromkeys(SCHEMAS["member_positions"])
+                row.update(exchange=exchange, product="p", day=day, member=member, contract=contract,
+                           long_position=long, short_position=short, published_ms=published, observed_ms=observed)
+                reports.append(row)
+            writer.put_rows(f"member_positions/{exchange}/{day}", "member_positions", reports)
+
+        writer = store.writer()
+        shfe_rows = [("期货公司会员/境外特殊经纪参与者", None, 80, 70), ("非期货公司会员", None, 20, 30),
+                     ("席位甲", "SHFE/p/2026-06", 8, 7), ("席位乙", "SHFE/p/2026-07", 2, 1)]
+        czce_rows = [("席位甲", None, 9, 4), ("席位甲", "CZCE/p/2026-06", 6, 3)]
+        publish(writer, "SHFE", day1, shfe_rows, stamp(day2, 21), stamp(day2, 22))
+        publish(writer, "SHFE", day2, shfe_rows, stamp(day2, 16), stamp(day2, 22))
+        publish(writer, "CZCE", day2, czce_rows, None, stamp(day2, 21))
+        original = writer.commit()
+
+        def values(version, exchange, times, expected):
+            reports = pit.load_exchange_pit(store, version, exchange, day1, day2)
+            scalar = [reports.lookup("p", day2, t)[1:3] for t in times]
+            columns = reports.lookup_columns("p", [day2], np.zeros(len(times), dtype=int),
+                                             np.asarray(times, dtype=np.int64) * 1_000_000)
+            np.testing.assert_equal(scalar, expected)
+            np.testing.assert_equal(columns[:, 1:3], expected)
+            return reports.latest_snapshot("p")["member"]
+
+        times = [stamp(day2, h) for h in (15, 16, 20, 21)]
+        missing = (float("nan"), float("nan"))
+        self.assertEqual(values(original, "SHFE", times, [missing, (10, 8), (10, 8), (10, 8)]),
+                         (times[1], day2, 10, 8))
+        self.assertEqual(values(original, "CZCE", times, [missing, missing, missing, (9, 4)]),
+                         (times[3], day2, 9, 4))
+        writer = store.writer()
+        publish(writer, "CZCE", day2, [("席位甲", None, 11, 5)], None, stamp(day2, 22))
+        corrected = writer.commit()
+        self.assertEqual(values(corrected, "CZCE", [times[3], stamp(day2, 22)], [missing, (11, 5)]),
+                         (stamp(day2, 22), day2, 11, 5))
+        self.assertEqual(values(original, "CZCE", [times[3]], [(9, 4)]), (times[3], day2, 9, 4))
+
+    def test_incomplete_timestamps_leave_the_selected_report_unavailable(self):
+        from asterion_lab import pit
+        from asterion_lab.warehouse import SCHEMAS
+
+        store = Warehouse(self.directory)
+        writer = store.writer()
+        day = DAYS[2].isoformat()
+        for table, value in (("member_positions", {"member": "席位甲", "long_position": 2}),
+                             ("warehouse_receipts", {"warehouse": "上海", "volume": 2})):
+            row = dict.fromkeys(SCHEMAS[table])
+            row.update(exchange="SHFE", product="p", day=day, **value)
+            rows = [{**row, "product": "p", "observed_ms": 1}, row, {**row, "product": "q", "observed_ms": 0}]
+            writer.put_rows(f"{table}/SHFE/{day}", table, rows)
+        reports = pit.load_exchange_pit(store, writer.commit(), "SHFE", day, day)
+        for product in ("p", "q"):
+            self.assertIsNone(reports.latest_snapshot(product))
 
     def test_a_contract_and_a_series_from_start_to_record(self):
         for identity, symbols in (("contract", ("SHFE/rb/2026-05",)), ("series", ("SHFE/rb",))):
