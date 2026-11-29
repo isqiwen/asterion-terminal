@@ -35,7 +35,7 @@ HttpReply exchange_fetch(const HttpRequest& request, std::stop_token stop)
     check_stop(stop);
     if (!result)
         throw SourceError("unavailable", "exchange file request failed");
-    return {result->status, std::move(result->body)};
+    return {result->status, std::move(result->body), result->get_header_value("Location")};
 }
 
 Exchange::Exchange(
@@ -106,24 +106,49 @@ std::vector<Inventory> Exchange::inventory(const std::string& exchange, const st
 
 HttpReply Exchange::fetch(const HttpRequest& request)
 {
-    budget_->acquire(stop_);
-    ++requests_;
-    HttpReply reply;
-    try {
-        reply = fetch_(request, stop_);
-    } catch (const SourceError&) {
-        throw;
-    } catch (...) {
-        throw SourceError("unavailable", "exchange transport failed");
+    HttpRequest current = request;
+    for (int redirects = 0;; ++redirects) {
+        budget_->acquire(stop_);
+        ++requests_;
+        HttpReply reply;
+        try {
+            reply = fetch_(current, stop_);
+        } catch (const SourceError&) {
+            throw;
+        } catch (...) {
+            throw SourceError("unavailable", "exchange transport failed");
+        }
+        check_stop(stop_);
+        if ((reply.status == 301 || reply.status == 302 || reply.status == 307
+                || reply.status == 308)
+            && !reply.location.empty() && redirects < 3) {
+            const auto scheme_sep = current.origin.find("://");
+            const auto host = scheme_sep == std::string::npos
+                ? std::string_view{}
+                : std::string_view(current.origin).substr(scheme_sep + 3);
+            const std::string https_origin = "https://" + std::string(host);
+            if (reply.location.starts_with("/") && !reply.location.starts_with("//")) {
+                current.path = reply.location;
+                continue;
+            }
+            if (!host.empty() && reply.location.starts_with(https_origin)
+                && (reply.location.size() == https_origin.size()
+                    || reply.location[https_origin.size()] == '/')) {
+                current.origin = https_origin;
+                current.path = reply.location.size() == https_origin.size()
+                    ? std::string("/")
+                    : reply.location.substr(https_origin.size());
+                continue;
+            }
+        }
+        if (reply.status != 200 && reply.status != 404)
+            throw SourceError(
+                "unavailable",
+                "exchange file refused (HTTP " + std::to_string(reply.status) + ")");
+        if (reply.body.size() > values::response_limit)
+            throw SourceError("invalid_data", "exchange file too large");
+        return reply;
     }
-    check_stop(stop_);
-    if (reply.status != 200 && reply.status != 404)
-        throw SourceError(
-            "unavailable",
-            "exchange file refused (HTTP " + std::to_string(reply.status) + ")");
-    if (reply.body.size() > values::response_limit)
-        throw SourceError("invalid_data", "exchange file too large");
-    return reply;
 }
 
 std::vector<MemberPosition> Exchange::gfex_members(const std::string& day)

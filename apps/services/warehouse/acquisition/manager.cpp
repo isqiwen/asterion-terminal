@@ -96,6 +96,44 @@ void validate(const wire::StartAcquisition& request)
         throw std::invalid_argument("calendars and contracts are acquired by exchange");
 }
 
+// SHFE and INE settlement files omit close-today fees before 2024-07-22.
+bool lacks_settlement_close_today(
+    std::string_view table,
+    std::string_view provider,
+    std::string_view key)
+{
+    if (table != "settlement" || (provider != "shfe" && provider != "ine"))
+        return false;
+    const auto slash = key.rfind('/');
+    return slash != std::string_view::npos && key.substr(slash + 1) < "2024-07-22";
+}
+
+bool rows_incomplete(std::string_view table, const std::vector<warehouse::Row>& rows)
+{
+    const auto missing = [](const warehouse::Cell& c) {
+        return std::holds_alternative<std::monostate>(c);
+    };
+    if (table == "settlement") {
+        return std::ranges::any_of(rows, [&](const warehouse::Row& r) {
+            return missing(r[8]) || missing(r[9]);
+        });
+    }
+    if (table == "daily") {
+        return std::ranges::any_of(rows, [&](const warehouse::Row& r) {
+            const bool traded = [&] {
+                if (const auto* d = std::get_if<Decimal>(&r[11]))
+                    return *d > Decimal{};
+                if (const auto* s = std::get_if<std::string>(&r[11]))
+                    return !s->empty() && (*s)[0] != '-'
+                        && s->find_first_of("123456789") != std::string::npos;
+                return false;
+            }();
+            return traded && (missing(r[4]) || missing(r[5]) || missing(r[6]) || missing(r[7]));
+        });
+    }
+    return false;
+}
+
 constexpr const char* all_exchanges[] = {"SHFE", "INE", "DCE", "CZCE", "CFFEX", "GFEX"};
 
 wire::AcquisitionOptions build_options(const std::map<std::string, Factory>& sources)
@@ -479,8 +517,12 @@ std::set<std::string> Manager::planned_keys(
             for (const auto& [provider, ver] : providers->second) {
                 if (quarantine.contains({provider, key}))
                     continue;
-                if (refetch || (!ver->partitions.contains(key) && !answered.contains(key)))
+                if (refetch || (!ver->partitions.contains(key) && !answered.contains(key))) {
                     result.insert(std::move(key));
+                    return;
+                }
+                if (lacks_settlement_close_today(name, provider, key))
+                    continue;
                 return;
             }
         };
@@ -525,7 +567,7 @@ bool Manager::acquire_table(
     }
     // A source that fails leaves the next ones to fill what it lacks.
     const auto quarantine = warehouse::load_quarantine(directory_.parent_path());
-    std::set<std::string> covered, empty, counted;
+    std::set<std::string> covered, partial_covered, empty, counted;
     const auto answered = warehouse::empty_keys(directory_.parent_path(), name);
     bool offered = false;
     bool step_failed = false;
@@ -542,6 +584,7 @@ bool Manager::acquire_table(
             return !current.supports(name, id.substr(0, id.find('/')));
         });
         auto& store = *stores_.at(provider);
+        std::set<std::string> provider_incomplete;
         const bool any = name == "minutes" ? !part.contracts.empty() : !part.exchanges.empty();
         offered = offered || any;
         if (any) {
@@ -562,6 +605,8 @@ bool Manager::acquire_table(
                         today,
                         quarantine,
                         covered,
+                        partial_covered,
+                        provider_incomplete,
                         answered,
                         empty);
                 } catch (const SourceError& error) {
@@ -591,9 +636,15 @@ bool Manager::acquire_table(
                         failure = std::move(failed);
                 }
         }
-        for (const auto& [key, stored] : store.current().partitions)
-            if (!quarantine.contains({provider, key}))
+        for (const auto& [key, stored] : store.current().partitions) {
+            if (quarantine.contains({provider, key}))
+                continue;
+            if (lacks_settlement_close_today(name, provider, key)
+                || provider_incomplete.contains(key))
+                partial_covered.insert(key);
+            else
                 covered.insert(key);
+        }
     }
     // A day every source still answers empty after two more of its
     // exchange's trading days will not come later; a provider may publish
@@ -606,7 +657,7 @@ bool Manager::acquire_table(
         for (const auto& key : empty) {
             const auto exchange = key.find('/') + 1, day = key.find('/', exchange) + 1;
             const auto days = open.find(key.substr(exchange, day - exchange - 1));
-            if (!covered.contains(key) && days != open.end()
+            if (!covered.contains(key) && !partial_covered.contains(key) && days != open.end()
                 && days->second.end()
                         - std::upper_bound(
                             days->second.begin(),
@@ -616,7 +667,7 @@ bool Manager::acquire_table(
                 record.insert(key);
         }
         std::erase_if(record, [&](const auto& key) {
-            return covered.contains(key);
+            return covered.contains(key) || partial_covered.contains(key);
         });
         if (record != recorded) {
             std::string text;
@@ -844,6 +895,8 @@ void Manager::run(
     std::chrono::sys_days today,
     const warehouse::Quarantine& quarantine,
     const std::set<std::string>& covered,
+    std::set<std::string>& partial_covered,
+    std::set<std::string>& provider_incomplete,
     const std::set<std::string>& answered,
     std::set<std::string>& empty)
 {
@@ -962,9 +1015,18 @@ void Manager::run(
             if (!contract.empty())
                 key += "/" + contract.substr(exchange.size() + 1);
             const bool is_quarantined = quarantine.contains({store.provider(), key});
+            const bool is_last = [&] {
+                const auto last_it = last_provider.find(exchange);
+                return last_it != last_provider.end() && last_it->second == store.provider();
+            }();
             const bool need_fetch = !is_quarantined && !covered.contains(key)
                 && (refetch || (!version.partitions.contains(key) && !answered.contains(key)));
-            bool resolved = !is_quarantined && !need_fetch;
+            const bool stored_incomplete = !is_quarantined && !need_fetch && !covered.contains(key)
+                && version.partitions.contains(key)
+                && lacks_settlement_close_today(name, store.provider(), key);
+            if (stored_incomplete)
+                partial_covered.insert(key);
+            bool resolved = !is_quarantined && !need_fetch && (!stored_incomplete || is_last);
             if (need_fetch) {
                 using warehouse::rows;
                 if (name == "price_ticks" && !verified_price_ticks_.empty()) {
@@ -972,10 +1034,9 @@ void Manager::run(
                     check_stop(stop);
                     if (ticks.empty()) {
                         empty.insert(key);
-                        if (const auto last_it = last_provider.find(exchange);
-                            last_it != last_provider.end() && last_it->second == store.provider()) {
+                        if (is_last) {
                             resolved = true;
-                            if (primary)
+                            if (primary && !partial_covered.contains(key))
                                 task.set_items_empty(task.items_empty() + 1);
                         }
                     } else {
@@ -994,16 +1055,22 @@ void Manager::run(
                     check_stop(stop);
                     if (fetched.empty()) {
                         empty.insert(key);
-                        if (const auto last_it = last_provider.find(exchange);
-                            last_it != last_provider.end() && last_it->second == store.provider()) {
+                        if (is_last) {
                             resolved = true;
-                            if (primary)
+                            if (primary && !partial_covered.contains(key))
                                 task.set_items_empty(task.items_empty() + 1);
                         }
                     } else {
                         writer->put(key, fetched, {day});
                         ++unpublished;
-                        resolved = true;
+                        if (!is_last
+                            && (lacks_settlement_close_today(name, store.provider(), key)
+                                || rows_incomplete(name, fetched))) {
+                            provider_incomplete.insert(key);
+                            partial_covered.insert(key);
+                        } else {
+                            resolved = true;
+                        }
                     }
                 }
             }

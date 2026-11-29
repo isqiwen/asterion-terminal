@@ -1263,4 +1263,36 @@ TEST_F(ExchangeSources, PublicFilesPublishThroughNativeTaskManager)
                          << (selected_table ? selected_table : "the requested tables");
 }
 
+TEST_F(ExchangeSources, FollowsSameHostHttpsAndRelativeRedirectsWhileRefusingForeignRedirects)
+{
+    std::vector<ac::HttpRequest> seen;
+    ac::Exchange gfex("GFEX", budget, {}, [&](const ac::HttpRequest& req, auto) {
+        seen.push_back(req);
+        if (req.origin == "http://www.gfex.com.cn")
+            return ac::HttpReply{308, {}, "https://www.gfex.com.cn" + req.path};
+        return ac::HttpReply{
+            200,
+            R"({"code":"0","param":{"trade_date":["20261030"]},"data":[
+            {"variety":"工业硅","varietyOrder":"si","delivMonth":"2701",
+            "open":1200,"high":1250,"low":1190,"close":1210,"clearPrice":1208,
+            "lastClear":1200,"volumn":100,"openInterest":300}]})"
+        };
+    });
+    EXPECT_EQ(gfex.daily("GFEX", "2026-10-30").size(), 1U);
+    ASSERT_EQ(seen.size(), 2U);
+    EXPECT_EQ(seen[1].origin, "https://www.gfex.com.cn");
+    EXPECT_EQ(seen[1].method, "POST");
+    EXPECT_EQ(seen[1].body, seen[0].body);
+
+    ac::Exchange foreign("SHFE", budget, {}, [](const ac::HttpRequest&, auto) {
+        return ac::HttpReply{302, {}, "https://evil.example.com/kx20261030.dat"};
+    });
+    EXPECT_THROW(foreign.daily("SHFE", "2026-10-30"), ac::SourceError);
+
+    ac::Exchange downgrade("SHFE", budget, {}, [](const ac::HttpRequest&, auto) {
+        return ac::HttpReply{301, {}, "http://www.shfe.com.cn/kx20261030.dat"};
+    });
+    EXPECT_THROW(downgrade.daily("SHFE", "2026-10-30"), ac::SourceError);
+}
+
 } // namespace

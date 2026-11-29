@@ -105,6 +105,8 @@ private:
         std::chrono::sys_days today,
         const warehouse::Quarantine& quarantine,
         const std::set<std::string>& covered,
+        std::set<std::string>& partial_covered,
+        std::set<std::string>& provider_incomplete,
         const std::set<std::string>& answered,
         std::set<std::string>& empty);
     // The calendar the first calendar source holds now, and its open days

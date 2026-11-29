@@ -929,7 +929,7 @@ std::vector<MinuteBar> Tushare::minutes(const std::string& contract, const std::
                     throw std::invalid_argument("invalid minute identity or time");
                 const auto hour = std::stoi(label.substr(11, 2)),
                            minute = std::stoi(label.substr(14, 2));
-                if (hour > 23 || minute > 59 || (exchange != "CFFEX" && hour == 10 && minute == 30))
+                if (hour > 23 || minute > 59)
                     throw std::invalid_argument("invalid minute-end label");
                 const sys_seconds end =
                     day_of(label.substr(0, 10)) + hours(hour) + std::chrono::minutes(minute);
@@ -938,6 +938,11 @@ std::vector<MinuteBar> Tushare::minutes(const std::string& contract, const std::
                 const auto volume = numeric(at("vol"));
                 if (volume.starts_with('-') || volume.find('.') != std::string::npos)
                     throw std::invalid_argument("minute volume must be nonnegative whole lots");
+                if (exchange != "CFFEX" && hour == 10 && minute == 30) {
+                    if (volume != "0")
+                        throw std::invalid_argument("invalid minute-end label");
+                    continue;
+                }
                 const auto traded = trading_day(exchange, end);
                 if (traded >= pending.first && traded <= pending.last) {
                     const auto timestamp = duration_cast<milliseconds>(

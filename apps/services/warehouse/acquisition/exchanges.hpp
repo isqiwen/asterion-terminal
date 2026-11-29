@@ -15,6 +15,7 @@ struct HttpReply
 {
     int status;
     std::string body;
+    std::string location = {};
 };
 
 using Fetch = std::function<HttpReply(const HttpRequest&, std::stop_token)>;

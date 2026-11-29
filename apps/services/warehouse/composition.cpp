@@ -27,6 +27,115 @@ bool same_price_ticks(const std::vector<Row>& stored, const std::vector<PriceTic
     return true;
 }
 
+bool cell_missing(const Cell& cell)
+{
+    return std::holds_alternative<std::monostate>(cell);
+}
+
+bool positive_number(const Cell& cell)
+{
+    if (const auto* d = std::get_if<Decimal>(&cell))
+        return *d > Decimal{};
+    if (const auto* s = std::get_if<std::string>(&cell))
+        return !s->empty() && (*s)[0] != '-' && s->find_first_of("123456789") != std::string::npos;
+    return false;
+}
+
+bool nonneg_decimal_le(std::string_view a, std::string_view b)
+{
+    if (a.empty() || b.empty() || a.starts_with('-') || b.starts_with('-'))
+        return false;
+    const auto da = a.find('.'), db = b.find('.');
+    const auto ia = a.substr(0, da), ib = b.substr(0, db);
+    if (ia.size() != ib.size())
+        return ia.size() < ib.size();
+    if (ia != ib)
+        return ia < ib;
+    const auto fa = da == std::string_view::npos ? std::string_view{} : a.substr(da + 1);
+    const auto fb = db == std::string_view::npos ? std::string_view{} : b.substr(db + 1);
+    const auto n = std::max(fa.size(), fb.size());
+    for (std::size_t i = 0; i < n; ++i) {
+        const char ca = i < fa.size() ? fa[i] : '0';
+        const char cb = i < fb.size() ? fb[i] : '0';
+        if (ca != cb)
+            return ca < cb;
+    }
+    return true;
+}
+
+bool rows_lack_fallback_columns(std::string_view table, const std::vector<Row>& rows)
+{
+    if (table == "settlement") {
+        return std::ranges::any_of(rows, [](const Row& r) {
+            return cell_missing(r[4]) || cell_missing(r[5]) || cell_missing(r[6])
+                || cell_missing(r[7]) || cell_missing(r[8]) || cell_missing(r[9]);
+        });
+    }
+    return std::ranges::any_of(rows, [](const Row& r) {
+        const bool traded = positive_number(r[11]);
+        const bool ohlc_missing = traded
+            && (cell_missing(r[4]) || cell_missing(r[5]) || cell_missing(r[6])
+                || cell_missing(r[7]));
+        return ohlc_missing || cell_missing(r[8]) || cell_missing(r[9]) || cell_missing(r[10])
+            || cell_missing(r[12]) || cell_missing(r[13]) || cell_missing(r[14])
+            || cell_missing(r[15]) || cell_missing(r[16]) || cell_missing(r[17]);
+    });
+}
+
+bool fill_missing_columns(std::string_view table, Row& dst, const Row& src)
+{
+    bool filled = false;
+    if (table == "settlement") {
+        for (const std::size_t col : {4U, 5U})
+            if (cell_missing(dst[col]) && !cell_missing(src[col])) {
+                dst[col] = src[col];
+                filled = true;
+            }
+        for (const auto [rate_col, lot_col] : {std::pair{6U, 7U}, std::pair{8U, 9U}})
+            if ((cell_missing(dst[rate_col]) || cell_missing(dst[lot_col]))
+                && !cell_missing(src[rate_col]) && !cell_missing(src[lot_col])) {
+                dst[rate_col] = src[rate_col];
+                dst[lot_col] = src[lot_col];
+                filled = true;
+            }
+        return filled;
+    }
+    if ((cell_missing(dst[4]) || cell_missing(dst[5]) || cell_missing(dst[6])
+            || cell_missing(dst[7]))
+        && !cell_missing(src[4]) && !cell_missing(src[5]) && !cell_missing(src[6])
+        && !cell_missing(src[7])) {
+        const bool within_limits = cell_missing(dst[16]) || cell_missing(dst[17])
+            || (nonneg_decimal_le(std::get<std::string>(dst[16]), std::get<std::string>(src[6]))
+                && nonneg_decimal_le(
+                    std::get<std::string>(src[5]),
+                    std::get<std::string>(dst[17])));
+        if (within_limits) {
+            for (const std::size_t col : {4U, 5U, 6U, 7U})
+                dst[col] = src[col];
+            filled = true;
+        }
+    }
+    for (const std::size_t col : {8U, 9U, 10U, 12U, 13U, 14U, 15U})
+        if (cell_missing(dst[col]) && !cell_missing(src[col])) {
+            dst[col] = src[col];
+            filled = true;
+        }
+    if ((cell_missing(dst[16]) || cell_missing(dst[17])) && !cell_missing(src[16])
+        && !cell_missing(src[17])) {
+        const bool covers_ohlc = cell_missing(dst[5]) || cell_missing(dst[6])
+            || (nonneg_decimal_le(std::get<std::string>(src[16]), std::get<std::string>(dst[6]))
+                && nonneg_decimal_le(
+                    std::get<std::string>(dst[5]),
+                    std::get<std::string>(src[17])));
+        if (covers_ohlc) {
+            dst[16] = src[16];
+            dst[17] = src[17];
+            filled = true;
+        }
+    }
+    return filled;
+}
+
 } // namespace
 
 const std::vector<std::string>& sources_of(std::string_view table)
@@ -115,7 +224,10 @@ Version compose(
             "warehouse_receipts",
             "member_positions",
             "inventory"}) {
+        const bool merge_columns =
+            std::string_view(table) == "daily" || std::string_view(table) == "settlement";
         std::set<std::string> taken;
+        std::map<std::string, std::vector<std::string>> candidates;
         const auto prefix = std::string(table) + "/";
         for (const auto& provider : sources_of(table)) {
             auto& source = sources[provider];
@@ -173,9 +285,44 @@ Version compose(
                 ++at) {
                 if (quarantined.contains({provider, at->first}))
                     continue;
-                if (taken.insert(at->first).second)
+                if (merge_columns)
+                    candidates[at->first].push_back(provider);
+                else if (taken.insert(at->first).second)
                     writer.adopt(at->first, *source.store, version);
             }
+        }
+        for (const auto& [key, providers] : candidates) {
+            const auto& first = sources.at(providers.front());
+            if (providers.size() == 1) {
+                writer.adopt(key, *first.store, first.version);
+                continue;
+            }
+            auto merged = first.store->read(first.version, key);
+            if (!rows_lack_fallback_columns(table, merged)) {
+                writer.adopt(key, *first.store, first.version);
+                continue;
+            }
+            std::map<std::string, std::size_t> by_contract;
+            for (std::size_t i = 0; i < merged.size(); ++i)
+                by_contract.emplace(std::get<std::string>(merged[i][2]), i);
+            std::string provenance = providers.front();
+            for (std::size_t p = 1;
+                p < providers.size() && rows_lack_fallback_columns(table, merged);
+                ++p) {
+                const auto& secondary = sources.at(providers[p]);
+                bool used = false;
+                for (const auto& src_row : secondary.store->read(secondary.version, key)) {
+                    const auto it = by_contract.find(std::get<std::string>(src_row[2]));
+                    if (it != by_contract.end())
+                        used = fill_missing_columns(table, merged[it->second], src_row) || used;
+                }
+                if (used)
+                    provenance += "+" + providers[p];
+            }
+            if (provenance == providers.front())
+                writer.adopt(key, *first.store, first.version);
+            else
+                writer.put(key, merged, first.version.partitions.at(key).days, provenance);
         }
     }
     const auto& catalogue = sources.at("tushare");

@@ -1536,4 +1536,107 @@ TEST_F(Warehouse, QuarantineExcludesBadSourcePartitionsAndFallsBackToCleanSource
     EXPECT_THROW(wh::load_quarantine(root), std::invalid_argument);
 }
 
+TEST_F(Warehouse, SettlementAndDailyPartitionsFillMissingColumnsFromSecondarySources)
+{
+    wh::Store shfe(wh::source_directory(root, "shfe"), "shfe");
+    wh::Store dce(wh::source_directory(root, "dce"), "dce");
+    wh::Store tushare(wh::source_directory(root, "tushare"), "tushare");
+    wh::Store research(wh::source_directory(root, "research"), "research");
+    {
+        auto w = shfe.writer();
+        w.put(
+            "settlement/SHFE/2023-05-10",
+            wh::rows(
+                std::vector<wh::Settlement>{
+                    {.exchange = "SHFE",
+                        .product = "cu",
+                        .contract = "SHFE/cu/2023-06",
+                        .day = "2023-05-10",
+                        .long_margin_rate = std::string("0.10"),
+                        .short_margin_rate = std::string("0.11"),
+                        .fee_rate = std::string("0.00005"),
+                        .fee_per_lot = std::string("0")}
+                }),
+            {"2023-05-10"});
+        w.commit();
+    }
+    {
+        auto w = tushare.writer();
+        w.put(
+            "settlement/SHFE/2023-05-10",
+            wh::rows(
+                std::vector<wh::Settlement>{
+                    {.exchange = "SHFE",
+                        .product = "cu",
+                        .contract = "SHFE/cu/2023-06",
+                        .day = "2023-05-10",
+                        .long_margin_rate = std::string("0.15"),
+                        .short_margin_rate = std::string("0.15"),
+                        .fee_rate = std::string("0.00008"),
+                        .fee_per_lot = std::string("0"),
+                        .close_today_fee_rate = std::string("0.000025"),
+                        .close_today_fee_per_lot = std::string("0")}
+                }),
+            {"2023-05-10"});
+        w.put(
+            "daily/DCE/2024-05-10",
+            wh::rows(
+                std::vector<wh::DailyBar>{
+                    {.exchange = "DCE",
+                        .product = "m",
+                        .contract = "DCE/m/2024-09",
+                        .day = "2024-05-10",
+                        .settlement = std::string("3510"),
+                        .previous_settlement = std::string("3480"),
+                        .volume = std::string("1200"),
+                        .amount = std::string("42120000"),
+                        .open_interest = std::string("5000"),
+                        .lower_limit = std::string("3200"),
+                        .upper_limit = std::string("3760")}
+                }),
+            {"2024-05-10"});
+        w.commit();
+    }
+    {
+        auto w = dce.writer();
+        w.put(
+            "daily/DCE/2024-05-10",
+            wh::rows(
+                std::vector<wh::DailyBar>{
+                    {.exchange = "DCE",
+                        .product = "m",
+                        .contract = "DCE/m/2024-09",
+                        .day = "2024-05-10",
+                        .open = std::string("3490"),
+                        .high = std::string("3525"),
+                        .low = std::string("3485"),
+                        .close = std::string("3515"),
+                        .settlement = std::string("3510"),
+                        .previous_settlement = std::string("3480"),
+                        .volume = std::string("1200"),
+                        .open_interest = std::string("5000")}
+                }),
+            {"2024-05-10"});
+        w.commit();
+    }
+
+    const auto composed = wh::compose(root, research, wh::source_versions(root));
+    EXPECT_EQ(composed.partitions.at("settlement/SHFE/2023-05-10").source, "shfe+tushare");
+    const auto settle = research.read(composed, "settlement/SHFE/2023-05-10");
+    ASSERT_EQ(settle.size(), 1U);
+    EXPECT_EQ(std::get<std::string>(settle[0][4]), "0.100000");
+    EXPECT_EQ(std::get<std::string>(settle[0][6]), "0.000050");
+    EXPECT_EQ(std::get<std::string>(settle[0][8]), "0.000025");
+    EXPECT_EQ(std::get<std::string>(settle[0][9]), "0.000000");
+
+    EXPECT_EQ(composed.partitions.at("daily/DCE/2024-05-10").source, "tushare+dce");
+    const auto daily = research.read(composed, "daily/DCE/2024-05-10");
+    ASSERT_EQ(daily.size(), 1U);
+    EXPECT_EQ(std::get<std::string>(daily[0][4]), "3490.000000");
+    EXPECT_EQ(std::get<std::string>(daily[0][7]), "3515.000000");
+    EXPECT_EQ(std::get<std::string>(daily[0][12]), "42120000.000000");
+    EXPECT_EQ(std::get<std::string>(daily[0][16]), "3200.000000");
+    EXPECT_EQ(std::get<std::string>(daily[0][17]), "3760.000000");
+}
+
 } // namespace

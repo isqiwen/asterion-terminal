@@ -1779,6 +1779,81 @@ TEST_F(Acquisition, InvalidMinuteLabelsVolumesAndContractIdentityAreRejected)
             factory(vendor)({})->minutes("SHFE/rb/2026-05", "2026-01-06"),
             ac::SourceError);
     }
+
+    // Zero-volume 10:30:00 morning-break noise is filtered without failing the window.
+    auto vendor = std::make_shared<Vendor>();
+    auto break_noise = minute_row("2026-01-06 10:30:00");
+    break_noise[6] = 0;
+    vendor->minutes = {
+        minute_row("2026-01-06 10:15:00", 3100),
+        break_noise,
+        minute_row("2026-01-06 10:31:00", 3102)
+    };
+    const auto kept = factory(vendor)({})->minutes("SHFE/rb/2026-05", "2026-01-06");
+    ASSERT_EQ(kept.size(), 2U);
+    EXPECT_EQ(std::get<std::string>(kept[0].close), "3100");
+    EXPECT_EQ(std::get<std::string>(kept[1].close), "3102");
+}
+
+TEST_F(Acquisition, Pre2024ShanghaiSettlementAutomaticallyFetchesTushareCloseTodayFallback)
+{
+    auto vendor = std::make_shared<Vendor>();
+    vendor->full_calendar = true;
+    std::vector<std::string> shfe_days;
+    const std::string pre_2024 = R"({"report_date":"20230510","o_code":0,"o_cursor":[
+        {"INSTRUMENTID":"cu1811","SPECLONGMARGINRATIO":0.10,"SPECSHORTMARGINRATIO":0.11,
+        "TRADEFEERATIO":0.04,"TRADEFEEUNIT":0}]})";
+    const std::string post_2024 = R"({"report_date":"20241030","o_code":"0000","o_cursor":[
+        {"INSTRUMENTID":"cu1811","SPECLONGMARGINRATIO":0.10,"SPECSHORTMARGINRATIO":0.11,
+        "TRADEFEERATIO":0.04,"TRADEFEEUNIT":0,"TTRADEFEERATIO":0.02,"TTRADEFEEUNIT":0}]})";
+    auto budget = std::make_shared<ac::Budget>(500);
+    ac::Manager manager(
+        root,
+        {{"shfe",
+             [&](auto stop) {
+                 return std::make_unique<ac::Exchange>(
+                     "SHFE",
+                     budget,
+                     stop,
+                     [&](const ac::HttpRequest& req, auto) {
+                         if (req.path.find("20230510") != std::string::npos) {
+                             shfe_days.push_back("2023-05-10");
+                             return ac::HttpReply{200, pre_2024};
+                         }
+                         shfe_days.push_back("2024-10-30");
+                         return ac::HttpReply{200, post_2024};
+                     });
+             }},
+            {"tushare", factory(vendor)}});
+
+    ac::wire::StartAcquisition early;
+    early.set_id("early");
+    early.set_table(::warehouse::TABLE_SETTLEMENT);
+    early.add_exchanges("SHFE");
+    early.set_first_day("2023-05-10");
+    early.set_last_day("2023-05-10");
+    manager.submit(early);
+    const auto early_done = finished(manager, "early");
+    ASSERT_EQ(early_done.state(), ac::wire::TASK_STATE_SUCCEEDED) << early_done.error().message();
+    EXPECT_EQ(early_done.items(), 1);
+    EXPECT_EQ(early_done.items_done(), 1);
+
+    vendor->calls.clear();
+    ac::wire::StartAcquisition modern;
+    modern.set_id("modern");
+    modern.set_table(::warehouse::TABLE_SETTLEMENT);
+    modern.add_exchanges("SHFE");
+    modern.set_first_day("2024-10-30");
+    modern.set_last_day("2024-10-30");
+    manager.submit(modern);
+    const auto modern_done = finished(manager, "modern");
+    ASSERT_EQ(modern_done.state(), ac::wire::TASK_STATE_SUCCEEDED) << modern_done.error().message();
+    EXPECT_EQ(std::ranges::count(vendor->calls, "fut_settle"), 0);
+
+    wh::Store research(wh::source_directory(root, "research"), "research");
+    const auto composed = wh::compose(root, research, wh::source_versions(root));
+    EXPECT_EQ(composed.partitions.at("settlement/SHFE/2023-05-10").source, "shfe+tushare");
+    EXPECT_EQ(composed.partitions.at("settlement/SHFE/2024-10-30").source, "shfe");
 }
 
 // An update's market tasks, without the reports that follow them.
