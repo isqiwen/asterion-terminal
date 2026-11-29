@@ -1,5 +1,5 @@
 import { listSeparator } from "../../src/i18n";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { clone, create } from "@bufbuild/protobuf";
 import { Period } from "../../src/generated/asterion/common_pb";
 import {
@@ -180,7 +180,7 @@ export function StrategyInstance({
     setMinRebalanceWeight(source?.weightLimits?.minRebalanceWeight?.text ?? "");
     setSelected([]);
   };
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!ended || id.trim()) return;
     const nextId = suggestInstanceId(ended.packageName, ended.id);
     autoIdRef.current = nextId;
