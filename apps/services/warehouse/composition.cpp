@@ -1,5 +1,6 @@
 #include "composition.hpp"
 #include "contract_dates.hpp"
+#include <algorithm>
 #include <fstream>
 #include <map>
 #include <memory>
@@ -91,7 +92,7 @@ bool fill_missing_columns(std::string_view table, Row& dst, const Row& src)
                 dst[col] = src[col];
                 filled = true;
             }
-        for (const auto [rate_col, lot_col] : {std::pair{6U, 7U}, std::pair{8U, 9U}})
+        for (const auto& [rate_col, lot_col] : {std::pair{6U, 7U}, std::pair{8U, 9U}})
             if ((cell_missing(dst[rate_col]) || cell_missing(dst[lot_col]))
                 && !cell_missing(src[rate_col]) && !cell_missing(src[lot_col])
                 && (cell_missing(dst[rate_col]) || dst[rate_col] == src[rate_col])
