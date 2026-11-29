@@ -14,6 +14,7 @@ import datetime
 import functools
 import math
 
+import numpy as np
 import polars as pl
 
 _EPOCH_ORDINAL = 719163
@@ -160,6 +161,71 @@ class ExchangePit:
             m_short,
             inv if inv is not None else math.nan,
         )
+
+    def lookup_columns(
+        self,
+        product: str,
+        day_list: list[str],
+        bar_day_idx: np.ndarray,
+        ts_ns: np.ndarray,
+    ) -> np.ndarray | None:
+        """Vectorized `(N, 4)` float64 lookup `(receipt, member_long, member_short, inventory)`; None when all NaN."""
+        n = int(ts_ns.size)
+        if n == 0 or self.empty():
+            return None
+        r_tl = self._receipts.get(product)
+        m_tl = self._members.get(product)
+        i_tl = self._inventory.get(product)
+        if r_tl is None and m_tl is None and i_tl is None:
+            return None
+        unique_ords = np.array([_day_ordinal(d) for d in day_list], dtype=np.int32)
+        bar_day_ords = unique_ords[bar_day_idx]
+        bar_end_ms = ts_ns // 1_000_000
+        out = np.full((n, 4), np.nan, dtype=np.float64)
+        if r_tl is not None:
+            out[:, 0] = self._latest_scalar_col(r_tl, bar_day_ords, bar_end_ms, _DAILY_MAX_AGE_DAYS)
+        if m_tl is not None:
+            ml, ms = self._latest_pair_col(m_tl, bar_day_ords, bar_end_ms, _DAILY_MAX_AGE_DAYS)
+            out[:, 1] = ml
+            out[:, 2] = ms
+        if i_tl is not None:
+            out[:, 3] = self._latest_scalar_col(i_tl, bar_day_ords, bar_end_ms, _WEEKLY_MAX_AGE_DAYS)
+        return out if np.isfinite(out).any() else None
+
+    @staticmethod
+    def _latest_scalar_col(timeline: tuple, bar_day_ords: np.ndarray, bar_end_ms: np.ndarray, max_age_days: int):
+        times, day_ords, payloads = timeline
+        out = np.full(bar_end_ms.shape, np.nan, dtype=np.float64)
+        if not times:
+            return out
+        t_arr = np.asarray(times, dtype=np.int64)
+        d_arr = np.asarray(day_ords, dtype=np.int32)
+        p_arr = np.asarray(payloads, dtype=np.float64)
+        idx = np.searchsorted(t_arr, bar_end_ms, side="right") - 1
+        clamped = np.maximum(idx, 0)
+        valid = (idx >= 0) & ((bar_day_ords - d_arr[clamped]) <= max_age_days)
+        if np.any(valid):
+            out[valid] = p_arr[clamped[valid]]
+        return out
+
+    @staticmethod
+    def _latest_pair_col(timeline: tuple, bar_day_ords: np.ndarray, bar_end_ms: np.ndarray, max_age_days: int):
+        times, day_ords, payloads = timeline
+        out_l = np.full(bar_end_ms.shape, np.nan, dtype=np.float64)
+        out_s = np.full(bar_end_ms.shape, np.nan, dtype=np.float64)
+        if not times:
+            return out_l, out_s
+        t_arr = np.asarray(times, dtype=np.int64)
+        d_arr = np.asarray(day_ords, dtype=np.int32)
+        p_arr = np.asarray(payloads, dtype=np.float64)
+        idx = np.searchsorted(t_arr, bar_end_ms, side="right") - 1
+        clamped = np.maximum(idx, 0)
+        valid = (idx >= 0) & ((bar_day_ords - d_arr[clamped]) <= max_age_days)
+        if np.any(valid):
+            sel = clamped[valid]
+            out_l[valid] = p_arr[sel, 0]
+            out_s[valid] = p_arr[sel, 1]
+        return out_l, out_s
 
     @staticmethod
     def _latest(table: dict, product: str, day_ord: int, bar_end_ms: int, max_age_days: int):

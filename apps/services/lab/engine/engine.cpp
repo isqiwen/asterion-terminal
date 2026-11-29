@@ -117,27 +117,34 @@ ContractBars contract_of(const py::dict& item, std::vector<DaySettlement>& days)
             contract.price_limits.push_back({row[0].cast<std::string>(), raw(row[1]), raw(row[2])});
         }
     }
-    // (trading_day, timestamp_ns, open, high, low, close, volume)
+    // (trading_day, timestamp_ns, open, high, low, close, volume) or
+    // (day_table, day_idx_i32, timestamp_ns, open, high, low, close, volume)
     if (item.contains("bars_columns")) {
         const auto cols = item["bars_columns"].cast<py::tuple>();
-        if (cols.size() != 7)
-            throw std::invalid_argument("bars_columns has seven fields");
+        if (cols.size() != 7 && cols.size() != 8)
+            throw std::invalid_argument("bars_columns has seven or eight fields");
+        const bool dict_days = cols.size() == 8;
+        const std::size_t base = dict_days ? 2 : 1;
         const auto days_list = cols[0].cast<py::list>();
         const auto ts =
-            cols[1].cast<py::array_t<std::int64_t, py::array::c_style | py::array::forcecast>>();
+            cols[base].cast<py::array_t<std::int64_t, py::array::c_style | py::array::forcecast>>();
         const auto op =
-            cols[2].cast<py::array_t<std::int64_t, py::array::c_style | py::array::forcecast>>();
+            cols[base + 1]
+                .cast<py::array_t<std::int64_t, py::array::c_style | py::array::forcecast>>();
         const auto hi =
-            cols[3].cast<py::array_t<std::int64_t, py::array::c_style | py::array::forcecast>>();
+            cols[base + 2]
+                .cast<py::array_t<std::int64_t, py::array::c_style | py::array::forcecast>>();
         const auto lo =
-            cols[4].cast<py::array_t<std::int64_t, py::array::c_style | py::array::forcecast>>();
+            cols[base + 3]
+                .cast<py::array_t<std::int64_t, py::array::c_style | py::array::forcecast>>();
         const auto cl =
-            cols[5].cast<py::array_t<std::int64_t, py::array::c_style | py::array::forcecast>>();
+            cols[base + 4]
+                .cast<py::array_t<std::int64_t, py::array::c_style | py::array::forcecast>>();
         const auto vo =
-            cols[6].cast<py::array_t<std::int64_t, py::array::c_style | py::array::forcecast>>();
-        const auto n = static_cast<py::ssize_t>(days_list.size());
-        if (ts.size() != n || op.size() != n || hi.size() != n || lo.size() != n || cl.size() != n
-            || vo.size() != n)
+            cols[base + 5]
+                .cast<py::array_t<std::int64_t, py::array::c_style | py::array::forcecast>>();
+        const auto n = ts.size();
+        if (op.size() != n || hi.size() != n || lo.size() != n || cl.size() != n || vo.size() != n)
             throw std::invalid_argument("bars_columns arrays must have equal length");
         contract.bars.reserve(static_cast<std::size_t>(n));
         const auto* ts_p = ts.data();
@@ -146,15 +153,43 @@ ContractBars contract_of(const py::dict& item, std::vector<DaySettlement>& days)
         const auto* lo_p = lo.data();
         const auto* cl_p = cl.data();
         const auto* vo_p = vo.data();
-        for (py::ssize_t i = 0; i < n; ++i) {
-            contract.bars.push_back(
-                {days_list[i].cast<std::string>(),
-                    ts_p[i],
-                    Decimal::from_raw(op_p[i]),
-                    Decimal::from_raw(hi_p[i]),
-                    Decimal::from_raw(lo_p[i]),
-                    Decimal::from_raw(cl_p[i]),
-                    Decimal::from_raw(vo_p[i])});
+        if (dict_days) {
+            const auto day_idx =
+                cols[1]
+                    .cast<py::array_t<std::int32_t, py::array::c_style | py::array::forcecast>>();
+            if (day_idx.size() != n)
+                throw std::invalid_argument("bars_columns arrays must have equal length");
+            std::vector<std::string> unique_days;
+            unique_days.reserve(days_list.size());
+            for (const auto& d : days_list)
+                unique_days.push_back(d.cast<std::string>());
+            const auto* d_p = day_idx.data();
+            const auto n_unique = static_cast<std::int32_t>(unique_days.size());
+            for (py::ssize_t i = 0; i < n; ++i) {
+                if (d_p[i] < 0 || d_p[i] >= n_unique)
+                    throw std::invalid_argument("bars_columns day index out of bounds");
+                contract.bars.push_back(
+                    {unique_days[static_cast<std::size_t>(d_p[i])],
+                        ts_p[i],
+                        Decimal::from_raw(op_p[i]),
+                        Decimal::from_raw(hi_p[i]),
+                        Decimal::from_raw(lo_p[i]),
+                        Decimal::from_raw(cl_p[i]),
+                        Decimal::from_raw(vo_p[i])});
+            }
+        } else {
+            if (static_cast<py::ssize_t>(days_list.size()) != n)
+                throw std::invalid_argument("bars_columns arrays must have equal length");
+            for (py::ssize_t i = 0; i < n; ++i) {
+                contract.bars.push_back(
+                    {days_list[i].cast<std::string>(),
+                        ts_p[i],
+                        Decimal::from_raw(op_p[i]),
+                        Decimal::from_raw(hi_p[i]),
+                        Decimal::from_raw(lo_p[i]),
+                        Decimal::from_raw(cl_p[i]),
+                        Decimal::from_raw(vo_p[i])});
+            }
         }
     } else {
         const auto bars_list = item["bars"].cast<py::list>();

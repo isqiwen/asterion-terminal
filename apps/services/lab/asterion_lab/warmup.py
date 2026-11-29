@@ -223,17 +223,7 @@ def build_warmup(request, *, dataset, data_version) -> Warmup:
                 if len(months) < 2:
                     raise ValueError(f"dominant warmup for {contract} requires at least two months")
                 dom_plan = dominant.plan(months, traded=True)
-                day_segment = {}
-                for seg_idx, seg in enumerate(dom_plan.segments):
-                    end_bound = (
-                        dom_plan.segments[seg_idx + 1].begin
-                        if seg_idx + 1 < len(dom_plan.segments)
-                        else ""
-                    )
-                    m_contract = months[seg.month].contract
-                    for d in dom_plan.days:
-                        if d >= seg.begin and (not end_bound or d < end_bound):
-                            day_segment[d] = (seg_idx, m_contract)
+                day_segment = dominant.day_segments(dom_plan, months)
                 bars = []
                 emitted_rolls = set()
                 if period == "day":
@@ -268,12 +258,10 @@ def build_warmup(request, *, dataset, data_version) -> Warmup:
                             emitted_rolls.add(seg_idx)
                         near_px = Decimal(close)
                         prev_near = prev_daily_close.get(m_contract, {}).get(d)
-                        if prev_near is not None and near_px > 0:
-                            nr = dominant.simple_return(near_px, prev_near)
-                            if nr is not None:
-                                extra["near_return"] = _decimal(nr)
+                        sub_px = prev_sub = None
+                        sub_month = ""
                         sub_idx = dom_plan.second.get(d)
-                        if sub_idx is not None and near_px > 0:
+                        if sub_idx is not None:
                             sub_contract = months[sub_idx].contract
                             sub_row = by_contract[sub_contract].get(d)
                             if (
@@ -282,20 +270,12 @@ def build_warmup(request, *, dataset, data_version) -> Warmup:
                                 and Decimal(sub_row[4]) > 0
                             ):
                                 sub_px = Decimal(sub_row[4])
-                                extra["far_close"] = _decimal(sub_px)
-                                extra["roll_yield"] = _decimal(
-                                    dominant.annualized_roll_yield(
-                                        near_px,
-                                        sub_px,
-                                        m_contract.rsplit("/", 1)[1],
-                                        months[sub_idx].delivery_month,
-                                    )
-                                )
+                                sub_month = months[sub_idx].delivery_month
                                 prev_sub = prev_daily_close.get(sub_contract, {}).get(d)
-                                if prev_sub is not None:
-                                    fr = dominant.simple_return(sub_px, prev_sub)
-                                    if fr is not None:
-                                        extra["far_return"] = _decimal(fr)
+                        for k, v in dominant.term_fields(
+                            near_px, prev_near, sub_px, prev_sub, m_contract.rsplit("/", 1)[1], sub_month
+                        ).items():
+                            extra[k] = _decimal(v)
                         bars.append(
                             Bar(
                                 instrument=m_inst,
@@ -386,24 +366,14 @@ def build_warmup(request, *, dataset, data_version) -> Warmup:
                             emitted_rolls.add(seg_idx)
                         near_px = Decimal(bar["close"])
                         prev_near = prev_min_close.get(m_contract)
-                        if prev_near is not None and near_px > 0:
-                            nr = dominant.simple_return(near_px, prev_near)
-                            if nr is not None:
-                                extra["near_return"] = _decimal(nr)
+                        prev_sub = prev_min_close.get(sub_contract) if sub_close is not None and sub_close > 0 else None
+                        for k, v in dominant.term_fields(
+                            near_px, prev_near, sub_close, prev_sub, m_contract.rsplit("/", 1)[1], sub_month
+                        ).items():
+                            extra[k] = _decimal(v)
                         if near_px > 0:
                             prev_min_close[m_contract] = near_px
                         if sub_close is not None and sub_close > 0 and near_px > 0:
-                            extra["far_close"] = _decimal(sub_close)
-                            extra["roll_yield"] = _decimal(
-                                dominant.annualized_roll_yield(
-                                    near_px, sub_close, m_contract.rsplit("/", 1)[1], sub_month
-                                )
-                            )
-                            prev_sub = prev_min_close.get(sub_contract)
-                            if prev_sub is not None:
-                                fr = dominant.simple_return(sub_close, prev_sub)
-                                if fr is not None:
-                                    extra["far_return"] = _decimal(fr)
                             prev_min_close[sub_contract] = sub_close
                         bars.append(
                             Bar(

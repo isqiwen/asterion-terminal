@@ -26,6 +26,10 @@ class _SubView:
     def contracts(self):
         return self.parent.contracts
 
+    @property
+    def rolls(self):
+        return self.parent.rolls
+
     def history(self, symbol: str, field: str, count: int | None = None) -> np.ndarray:
         return self.parent.history(symbol, field, count)
 

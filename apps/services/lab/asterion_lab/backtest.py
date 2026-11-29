@@ -28,7 +28,7 @@ import numpy as np
 import polars as pl
 
 from asterion_lab import chart, diagnostics, repository
-from asterion_lab.data import BEIJING, R, open_data, prepare, raw, spans
+from asterion_lab.data import BEIJING, ContractEntry, R, open_data, prepare, raw, spans
 from asterion_lab.runs import AMOUNT, TABLES, Plan, Runs
 from asterion_strategy import Bar, CombinedStrategy, Context, quantize_weight, step
 
@@ -101,6 +101,7 @@ class Config:
     holdout_day: str = ""
     # Bars of this many minutes, or daily bars when 0; settlements and rolls stay daily.
     minutes: int = 0
+    roll_hysteresis: Decimal = Decimal(0)
     dataset_version: str = ""
     # The copy of the repository's code taken at admission, and its revision.
     source: str = ""
@@ -114,23 +115,113 @@ def rolls(contracts: list) -> dict:
 
 
 def _contract_views(contracts: list) -> list:
-    return [
-        (
-            item["symbol"],
-            item["open_interest"],
-            item.get("roll_yield") or _EMPTY_DICT,
-            item.get("far_close") or _EMPTY_DICT,
-            item.get("near_return") or _EMPTY_DICT,
-            item.get("far_return") or _EMPTY_DICT,
-            item.get("pit") or _EMPTY_DICT,
+    views = []
+    for item in contracts:
+        if dict.__contains__(item, "bars_columns") and dict.__contains__(item, "oi_column"):
+            bcols = dict.__getitem__(item, "bars_columns")
+            ts_arr = bcols[2] if len(bcols) == 8 else bcols[1]
+            oi_arr = dict.__getitem__(item, "oi_column")
+            ry_arr = dict.get(item, "roll_yield_column")
+            fc_arr = dict.get(item, "far_close_column")
+            nr_arr = dict.get(item, "near_return_column")
+            fr_arr = dict.get(item, "far_return_column")
+            pit_arr = dict.get(item, "pit_column")
+            views.append(
+                (
+                    True,
+                    item["symbol"],
+                    ts_arr,
+                    memoryview(ts_arr),
+                    int(ts_arr.size),
+                    memoryview(oi_arr),
+                    memoryview(ry_arr) if ry_arr is not None else None,
+                    memoryview(fc_arr) if fc_arr is not None else None,
+                    memoryview(nr_arr) if nr_arr is not None else None,
+                    memoryview(fr_arr) if fr_arr is not None else None,
+                    memoryview(pit_arr.ravel()) if pit_arr is not None else None,
+                )
+            )
+        else:
+            views.append(
+                (
+                    False,
+                    item["symbol"],
+                    item["open_interest"],
+                    item.get("roll_yield") or _EMPTY_DICT,
+                    item.get("far_close") or _EMPTY_DICT,
+                    item.get("near_return") or _EMPTY_DICT,
+                    item.get("far_return") or _EMPTY_DICT,
+                    item.get("pit") or _EMPTY_DICT,
+                )
+            )
+    return views
+
+
+def _bar_from_view(view: tuple, unit_sym: str, cached_dt, time_ns: int, o: int, h: int, lo: int, c: int, v: int, cursors: list | None = None, c_idx: int = 0) -> Bar:
+    inv_r = 1.0 / R
+    if view[0]:
+        _, sym, ts_arr, ts_mv, n_ts, oi_mv, ry_mv, fc_mv, nr_mv, fr_mv, pit_mv = view
+        if cursors is not None:
+            idx = cursors[c_idx]
+            if idx >= n_ts or ts_mv[idx] != time_ns:
+                while idx + 1 < n_ts and ts_mv[idx] < time_ns:
+                    idx += 1
+                if idx >= n_ts or ts_mv[idx] != time_ns:
+                    idx = int(np.searchsorted(ts_arr, time_ns))
+            cursors[c_idx] = idx + 1
+        else:
+            idx = int(np.searchsorted(ts_arr, time_ns))
+        if pit_mv is not None:
+            base = idx * 4
+            rv, ml, ms, inv = pit_mv[base], pit_mv[base + 1], pit_mv[base + 2], pit_mv[base + 3]
+        else:
+            rv, ml, ms, inv = _NAN4
+        return Bar(
+            unit_sym,
+            sym,
+            cached_dt,
+            o * inv_r,
+            h * inv_r,
+            lo * inv_r,
+            c * inv_r,
+            v * inv_r,
+            oi_mv[idx],
+            ry_mv[idx] if ry_mv is not None else math.nan,
+            fc_mv[idx] if fc_mv is not None else math.nan,
+            nr_mv[idx] if nr_mv is not None else math.nan,
+            fr_mv[idx] if fr_mv is not None else math.nan,
+            rv,
+            ml,
+            ms,
+            inv,
         )
-        for item in contracts
-    ]
+    _, sym, oi_map, ry_map, fc_map, nr_map, fr_map, pit_map = view
+    rv, ml, ms, inv = pit_map.get(time_ns, _NAN4) if pit_map else _NAN4
+    return Bar(
+        unit_sym,
+        sym,
+        cached_dt,
+        o * inv_r,
+        h * inv_r,
+        lo * inv_r,
+        c * inv_r,
+        v * inv_r,
+        oi_map[time_ns],
+        ry_map.get(time_ns, math.nan) if ry_map else math.nan,
+        fc_map.get(time_ns, math.nan) if fc_map else math.nan,
+        nr_map.get(time_ns, math.nan) if nr_map else math.nan,
+        fr_map.get(time_ns, math.nan) if fr_map else math.nan,
+        rv,
+        ml,
+        ms,
+        inv,
+    )
 
 
-def visible(replayed, symbols: dict, contracts: list) -> list:
+def visible(replayed, symbols: dict, contracts: list, views: list | None = None) -> list:
     """What a strategy reads of one timestamp's bars: those of the months its
     symbols trade now."""
+    active_views = views if views is not None else _contract_views(contracts)
     bars = []
     cached_ns = None
     cached_dt = None
@@ -139,34 +230,7 @@ def visible(replayed, symbols: dict, contracts: list) -> list:
             if time_ns != cached_ns:
                 cached_ns = time_ns
                 cached_dt = _bar_time(time_ns)
-            item = contracts[contract]
-            pit_map = item.get("pit")
-            rv, ml, ms, inv = pit_map.get(time_ns, _NAN4) if pit_map else _NAN4
-            ry_map = item.get("roll_yield")
-            fc_map = item.get("far_close")
-            nr_map = item.get("near_return")
-            fr_map = item.get("far_return")
-            bars.append(
-                Bar(
-                    symbols[unit],
-                    item["symbol"],
-                    cached_dt,
-                    o / R,
-                    h / R,
-                    lo / R,
-                    c / R,
-                    v / R,
-                    item["open_interest"][time_ns],
-                    ry_map.get(time_ns, math.nan) if ry_map else math.nan,
-                    fc_map.get(time_ns, math.nan) if fc_map else math.nan,
-                    nr_map.get(time_ns, math.nan) if nr_map else math.nan,
-                    fr_map.get(time_ns, math.nan) if fr_map else math.nan,
-                    rv,
-                    ml,
-                    ms,
-                    inv,
-                )
-            )
+            bars.append(_bar_from_view(active_views[contract], symbols[unit], cached_dt, time_ns, o, h, lo, c, v))
     return bars
 
 
@@ -174,14 +238,12 @@ def observations(engine, symbols: dict, contracts: list):
     """Replay the same visible bars for research and strategy warmup, without
     submitting targets. The caller decides whether a bar should trade."""
     views = _contract_views(contracts)
+    cursors = [0] * len(contracts)
     has_fast = hasattr(engine, "next_leading")
-    nan = math.nan
-    nan4 = _NAN4
-    inv_r = 1.0 / R
     while not engine.finished:
         while not engine.day_done:
             if not has_fast:
-                yield visible(engine.next(), symbols, contracts)
+                yield visible(engine.next(), symbols, contracts, views)
                 continue
             replayed = engine.next_leading()
             if not replayed:
@@ -194,28 +256,8 @@ def observations(engine, symbols: dict, contracts: list):
                 if time_ns != cached_ns:
                     cached_ns = time_ns
                     cached_dt = _bar_time(time_ns)
-                sym, oi_map, ry_map, fc_map, nr_map, fr_map, pit_map = views[contract]
-                rv, ml, ms, inv = pit_map.get(time_ns, nan4) if pit_map else nan4
                 bars.append(
-                    Bar(
-                        symbols[unit],
-                        sym,
-                        cached_dt,
-                        o * inv_r,
-                        h * inv_r,
-                        lo * inv_r,
-                        c * inv_r,
-                        v * inv_r,
-                        oi_map[time_ns],
-                        ry_map.get(time_ns, nan) if ry_map else nan,
-                        fc_map.get(time_ns, nan) if fc_map else nan,
-                        nr_map.get(time_ns, nan) if nr_map else nan,
-                        fr_map.get(time_ns, nan) if fr_map else nan,
-                        rv,
-                        ml,
-                        ms,
-                        inv,
-                    )
+                    _bar_from_view(views[contract], symbols[unit], cached_dt, time_ns, o, h, lo, c, v, cursors, contract)
                 )
             yield bars
         engine.settle()
@@ -611,7 +653,10 @@ def rejections_record(engine, contracts: list) -> list:
 
 
 def bars_record(config: Config) -> dict:
-    return {"period": f"{config.minutes}m" if config.minutes else "day"}
+    out = {"period": f"{config.minutes}m" if config.minutes else "day"}
+    if config.roll_hysteresis > 0:
+        out["roll_hysteresis"] = format(config.roll_hysteresis.normalize(), "f")
+    return out
 
 
 def plan(config: Config, version: str) -> Plan:
@@ -659,6 +704,7 @@ def run(directory: Path, identity: str, config: Config, started=lambda: None, *,
             config.begin_day,
             config.end_day,
             config.minutes,
+            config.roll_hysteresis,
             config.fee_multiplier,
             config.margin_multiplier,
             config.costs,
@@ -666,7 +712,9 @@ def run(directory: Path, identity: str, config: Config, started=lambda: None, *,
         if cache is not None and cache.get("prep_key") == prep_key:
             cached_contracts, series, first = cache["prepared"]
             if cached_contracts and cached_contracts[0]["slippage_ticks"] != config.slippage_ticks:
-                contracts = [{**item, "slippage_ticks": config.slippage_ticks} for item in cached_contracts]
+                contracts = [
+                    ContractEntry(item, slippage_ticks=config.slippage_ticks) for item in cached_contracts
+                ]
             else:
                 contracts = cached_contracts
         else:

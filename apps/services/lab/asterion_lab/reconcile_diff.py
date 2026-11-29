@@ -59,12 +59,18 @@ def replay_backtest(
 
     data = lab_data.Data(dataset, config.begin_day, config.end_day, version=config.dataset_version)
     contracts, series, first = lab_data.prepare(data, config)
-    for contract in contracts:
-        contract["bars"] = [
-            bar for bar in contract["bars"]
-            if (begin_ms is None or bar[1] // 10**6 >= begin_ms)
-            and (end_ms is None or bar[1] // 10**6 <= end_ms)
-        ]
+    if begin_ms is not None or end_ms is not None:
+        for contract in contracts:
+            if hasattr(contract, "slice_time_ms"):
+                contract.slice_time_ms(begin_ms, end_ms)
+            else:
+                contract["bars"] = [
+                    bar
+                    for bar in contract["bars"]
+                    if (begin_ms is None or bar[1] // 10**6 >= begin_ms)
+                    and (end_ms is None or bar[1] // 10**6 <= end_ms)
+                ]
+    contract_views = backtest._contract_views(contracts)
     engine = asterion_engine.Replay(
         lab_data.raw(config.deposit),
         contracts,
@@ -113,7 +119,7 @@ def replay_backtest(
                         )
                     seeded = True
             replayed = engine.next()
-            bars = backtest.visible(replayed, symbols, contracts)
+            bars = backtest.visible(replayed, symbols, contracts, contract_views)
             if not bars:
                 continue
             raw_by_symbol = {}

@@ -7,7 +7,16 @@ import sys
 import unittest
 
 sys.path.insert(0, sys.argv.pop(1))
-from asterion_lab.dominant import Month, annualized_roll_yield, plan  # noqa: E402
+from asterion_lab.dominant import (  # noqa: E402
+    Month,
+    annualized_roll_yield,
+    day_segments,
+    plan,
+    roll_yield_array,
+    simple_return,
+    simple_return_array,
+    term_fields,
+)
 
 DAYS = ["2026-03-02", "2026-03-03", "2026-03-04", "2026-03-05", "2026-03-06", "2026-03-09"]
 
@@ -113,6 +122,53 @@ class Dominant(unittest.TestCase):
         june_extra.delist_date = "2026-06-15"
         kept = plan([april, june_extra], traded=True, end="2026-03-04")
         self.assertEqual([(s.month, s.begin) for s in kept.segments], [(0, "2026-03-03")])
+
+    def test_roll_hysteresis_suppresses_narrow_oi_crossover_until_threshold_or_expiry(self):
+        import numpy as np
+
+        may = month(
+            "SHFE/rb/2026-05",
+            ["3100", "3110", "3120", "3130", "3140", "3150"],
+            [500, 450, 420, 400, 350, 300],
+        )
+        october = month(
+            "SHFE/rb/2026-10",
+            ["3200", "3210", "3220", "3230", "3240", "3250"],
+            [300, 460, 450, 445, 500, 550],
+        )
+        # Without hysteresis, 460 > 450 on day 1 rolls on day 2 ("2026-03-04").
+        no_hyst = plan([may, october], traded=True)
+        self.assertEqual([(s.month, s.begin) for s in no_hyst.segments], [(0, "2026-03-03"), (1, "2026-03-04")])
+        # With 15% hysteresis: day 1 (460 <= 450*1.15=517.5), day 2 (450 <= 483),
+        # day 3 (445 <= 460) stay on May; day 4 (500 > 350*1.15=402.5) rolls on day 5 ("2026-03-09").
+        with_hyst = plan([may, october], traded=True, hysteresis=Decimal("0.15"))
+        self.assertEqual([(s.month, s.begin) for s in with_hyst.segments], [(0, "2026-03-03"), (1, "2026-03-09")])
+        self.assertEqual(
+            day_segments(with_hyst, [may, october])[DAYS[4]],
+            (0, "SHFE/rb/2026-05"),
+        )
+        self.assertEqual(
+            day_segments(with_hyst, [may, october])[DAYS[5]],
+            (1, "SHFE/rb/2026-10"),
+        )
+        # Delist expiry still forces handover even when challenger OI is below hysteresis threshold.
+        may.delist_date = "2026-03-05"
+        october.delist_date = "2026-10-15"
+        expiry_roll = plan([may, october], traded=True, hysteresis=Decimal("0.50"))
+        self.assertEqual([(s.month, s.begin) for s in expiry_roll.segments], [(0, "2026-03-03"), (1, "2026-03-05")])
+
+        # Shared scalar term_fields and vectorized array helpers agree to 8 decimals.
+        fields = term_fields(
+            Decimal("3535"), Decimal("3500"), Decimal("3400"), Decimal("3380"), "2026-05", "2026-10"
+        )
+        self.assertEqual(fields["near_return"], simple_return(Decimal("3535"), Decimal("3500")))
+        self.assertEqual(fields["far_return"], simple_return(Decimal("3400"), Decimal("3380")))
+        self.assertEqual(fields["roll_yield"], annualized_roll_yield(Decimal("3535"), Decimal("3400"), "2026-05", "2026-10"))
+        arr_ret = simple_return_array(np.array([3535 * 10**8, 3400 * 10**8]), np.array([3500 * 10**8, 3380 * 10**8]))
+        self.assertAlmostEqual(arr_ret[0], float(fields["near_return"]), places=8)
+        self.assertAlmostEqual(arr_ret[1], float(fields["far_return"]), places=8)
+        arr_ry = roll_yield_array(np.array([3535 * 10**8]), np.array([3400 * 10**8]), "2026-05", "2026-10")
+        self.assertAlmostEqual(arr_ry[0], float(fields["roll_yield"]), places=8)
 
 
 if __name__ == "__main__":

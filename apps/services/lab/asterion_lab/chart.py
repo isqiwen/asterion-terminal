@@ -253,7 +253,7 @@ def minute_bars_raw(frame: pl.DataFrame, minutes: int, contract: str):
     return [day_list[i] for i in bar_day.tolist()], bar_end_ms, bar_close, bar_partial
 
 
-def minute_coverage_raw(
+def minute_coverage_columns(
     frame: pl.DataFrame,
     settled_days: list[str],
     minutes: int,
@@ -261,7 +261,7 @@ def minute_coverage_raw(
     calendar: dict,
     listed: datetime.date | None = None,
 ):
-    """Fast C++ minute aggregation + coverage across all settled trading days in one pass."""
+    """Fast C++ minute aggregation + coverage returning contiguous NumPy columns without Python tuples."""
     if not frame.is_empty():
         settled_set = set(settled_days)
         frame = frame.filter(pl.col("day").is_in(list(settled_set)))
@@ -301,30 +301,47 @@ def minute_coverage_raw(
         if unchecked:
             coverage["unchecked_days"].append(day)
 
-    stored_days = {day_list[i] for i in bar_day.tolist()}
+    stored_days = {day_list[i] for i in np.unique(bar_day).tolist()} if bar_day.size else set()
+    if bar_partial.size and np.any(bar_partial):
+        keep = bar_partial == 0
+        bar_day = np.ascontiguousarray(bar_day[keep], dtype=np.int32)
+        bar_end_ms = np.ascontiguousarray(bar_end_ms[keep], dtype=np.int64)
+        bar_open = np.ascontiguousarray(bar_open[keep], dtype=np.int64)
+        bar_high = np.ascontiguousarray(bar_high[keep], dtype=np.int64)
+        bar_low = np.ascontiguousarray(bar_low[keep], dtype=np.int64)
+        bar_close = np.ascontiguousarray(bar_close[keep], dtype=np.int64)
+        bar_vol = np.ascontiguousarray(bar_vol[keep], dtype=np.int64)
+        bar_oi = np.ascontiguousarray(bar_oi[keep], dtype=np.float64)
+    ts_ns = bar_end_ms * 1_000_000
+    bars_columns = (day_list, bar_day, ts_ns, bar_open, bar_high, bar_low, bar_close, bar_vol)
+    return bars_columns, bar_oi, stored_days, excluded, coverage
+
+
+def minute_coverage_raw(
+    frame: pl.DataFrame,
+    settled_days: list[str],
+    minutes: int,
+    contract: str,
+    calendar: dict,
+    listed: datetime.date | None = None,
+):
+    """Fast C++ minute aggregation + coverage across all settled trading days in one pass."""
+    bars_columns, bar_oi, stored_days, excluded, coverage = minute_coverage_columns(
+        frame, settled_days, minutes, contract, calendar, listed
+    )
+    day_list, bar_day, ts_ns, bar_open, bar_high, bar_low, bar_close, bar_vol = bars_columns
     bars = [
-        (
-            day_list[d_idx],
-            end_ms * 10**6,
-            o,
-            h,
-            lo,
-            c,
-            v,
-            oi,
-        )
-        for d_idx, end_ms, o, h, lo, c, v, oi, is_part in zip(
+        (day_list[d_idx], t_ns, o, h, lo, c, v, oi)
+        for d_idx, t_ns, o, h, lo, c, v, oi in zip(
             bar_day.tolist(),
-            bar_end_ms.tolist(),
+            ts_ns.tolist(),
             bar_open.tolist(),
             bar_high.tolist(),
             bar_low.tolist(),
             bar_close.tolist(),
             bar_vol.tolist(),
             bar_oi.tolist(),
-            bar_partial.tolist(),
         )
-        if not is_part
     ]
     return bars, stored_days, excluded, coverage
 

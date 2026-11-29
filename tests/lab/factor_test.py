@@ -184,6 +184,70 @@ class Evaluation(unittest.TestCase):
         self.assertEqual(result["horizons"][1]["days"], 1)
         self.assertAlmostEqual(result["horizons"][1]["mean"], 1.0)
 
+    def test_columnar_dominant_bars_skip_tuple_materialization_and_segment_copies(self):
+        from asterion_lab import backtest, data as lab_data
+        from asterion_strategy import scale_invariant
+        import asterion_engine
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            warehouse(root)
+            cfg = backtest.Config(
+                repository="",
+                strategy="",
+                params={},
+                symbols=("SHFE/rb",),
+                begin_day=DAYS[0].isoformat(),
+                end_day=DAYS[-1].isoformat(),
+                deposit=Decimal(1_000_000),
+                costs=None,
+                slippage_ticks=0,
+                max_order_lots=Decimal(10),
+                max_gross_lots=Decimal(10),
+                max_contract_lots=Decimal(10),
+                max_working_orders=10,
+            )
+            d = lab_data.Data(Warehouse(root), cfg.begin_day, cfg.end_day)
+            contracts, series, first = lab_data.prepare(d, cfg)
+            # Columnar ContractEntry keeps NumPy columns without materializing Python tuple lists or OI dicts.
+            for entry in contracts:
+                self.assertTrue(dict.__contains__(entry, "bars_columns"))
+                self.assertTrue(dict.__contains__(entry, "oi_column"))
+                self.assertFalse(dict.__contains__(entry, "bars"))
+                self.assertFalse(dict.__contains__(entry, "open_interest"))
+            engine = asterion_engine.Replay(
+                lab_data.raw(cfg.deposit),
+                contracts,
+                series,
+                (10 * lab_data.R, 10 * lab_data.R, 10, 10 * lab_data.R),
+            )
+            seen = [b for b in backtest.observations(engine, {engine.unit(i): s for s, i in first.items()}, contracts) if b]
+            self.assertEqual(len(seen), len(DAYS) - 1)
+            for entry in contracts:
+                self.assertFalse(dict.__contains__(entry, "bars"))
+                self.assertFalse(dict.__contains__(entry, "open_interest"))
+
+            # Factor bars with keep_raw_prices=False retain zero _raw_prices or segment snapshots.
+            prepared = lab_data.prepare(d, factor.config(d, ("SHFE/rb",)), leading_only=True)
+            fast_bars = factor.bars(d, "SHFE/rb", prepared, keep_raw_prices=False)
+            self.assertNotIn("_raw_prices", fast_bars)
+            self.assertNotIn("segments", fast_bars)
+            self.assertGreater(len(fast_bars["roll_steps"]), 1)
+
+            @scale_invariant
+            def ret1(close):
+                out = np.full(len(close), np.nan)
+                out[1:] = close[1:] / close[:-1] - 1.0
+                return out
+
+            full_bars = factor.bars(d, "SHFE/rb", prepared, keep_raw_prices=True)
+            v_fast = factor.values(ret1, ["close"], {}, {"SHFE/rb": fast_bars})["value"].to_list()
+            v_pit = factor.values(lambda close: close, ["close"], {}, {"SHFE/rb": full_bars})["value"].to_list()
+            self.assertEqual(len(v_fast), len(DAYS) - 1)
+            # Segment 0 (before roll on DAYS[16]) keeps unscaled May closes; final segment has October closes.
+            self.assertAlmostEqual(v_pit[0], seen[0][0].close, places=6)
+            self.assertAlmostEqual(v_pit[-1], seen[-1][0].close, places=6)
+
     def test_open_to_open_returns_liquidity_neutralize_vol_adjust_orthogonalize_and_costs(self):
         # Build 4 symbols across 2 sectors (black: SHFE/rb, DCE/i; nonferrous: SHFE/cu, SHFE/al)
         # over 8 days with distinct open vs close trajectories.

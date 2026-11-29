@@ -20,6 +20,7 @@ import functools
 import math
 from pathlib import Path
 
+import numpy as np
 import polars as pl
 
 from asterion_lab import chart, dominant, pit
@@ -27,6 +28,158 @@ from asterion_lab.warehouse_client import Dataset
 
 R = 10**8
 BEIJING = datetime.timezone(datetime.timedelta(hours=8))
+_COLUMN_FOR_KEY = {
+    "open_interest": "oi_column",
+    "roll_yield": "roll_yield_column",
+    "far_close": "far_close_column",
+    "near_return": "near_return_column",
+    "far_return": "far_return_column",
+    "pit": "pit_column",
+}
+_SLICEABLE_COLUMNS = tuple(_COLUMN_FOR_KEY.values())
+
+
+class ContractEntry(dict):
+    """Columnar contract payload that materializes legacy tuple/dict views only on demand."""
+
+    def _ts_ns_array(self) -> np.ndarray:
+        if dict.__contains__(self, "bars_columns"):
+            bcols = dict.__getitem__(self, "bars_columns")
+            return bcols[2] if len(bcols) == 8 else bcols[1]
+        if dict.__contains__(self, "_orig_ts_ns"):
+            return dict.__getitem__(self, "_orig_ts_ns")
+        return np.array([b[1] for b in dict.__getitem__(self, "bars")], dtype=np.int64)
+
+    def _materialize(self, key: str) -> bool:
+        if key == "bars" and dict.__contains__(self, "bars_columns"):
+            bcols = dict.__getitem__(self, "bars_columns")
+            if len(bcols) == 8:
+                day_list, bar_day, ts_ns, op, hi, lo, cl, vo = bcols
+                bars = [
+                    (day_list[d], t, o, h, lw, c, v)
+                    for d, t, o, h, lw, c, v in zip(
+                        bar_day.tolist(),
+                        ts_ns.tolist(),
+                        op.tolist(),
+                        hi.tolist(),
+                        lo.tolist(),
+                        cl.tolist(),
+                        vo.tolist(),
+                    )
+                ]
+            else:
+                days, ts_ns, op, hi, lo, cl, vo = bcols
+                bars = list(
+                    zip(days, ts_ns.tolist(), op.tolist(), hi.tolist(), lo.tolist(), cl.tolist(), vo.tolist())
+                )
+            dict.__setitem__(self, "_orig_ts_ns", ts_ns)
+            dict.__setitem__(self, "bars", bars)
+            self.pop("bars_columns", None)
+            return True
+        col_key = _COLUMN_FOR_KEY.get(key)
+        if col_key is not None and dict.__contains__(self, col_key):
+            ts_list = self._ts_ns_array().tolist()
+            col = dict.__getitem__(self, col_key)
+            if col is None:
+                mapping = {}
+            elif key == "open_interest":
+                mapping = dict(zip(ts_list, col.tolist()))
+            elif key == "pit":
+                mapping = {
+                    t: (r0, r1, r2, r3)
+                    for t, (r0, r1, r2, r3) in zip(ts_list, col.tolist())
+                    if math.isfinite(r0) or math.isfinite(r1) or math.isfinite(r2) or math.isfinite(r3)
+                }
+            else:
+                mapping = {t: v for t, v in zip(ts_list, col.tolist()) if math.isfinite(v)}
+            dict.__setitem__(self, key, mapping)
+            self.pop(col_key, None)
+            return True
+        return False
+
+    def __getitem__(self, key):
+        if not dict.__contains__(self, key):
+            self._materialize(key)
+        return dict.__getitem__(self, key)
+
+    def get(self, key, default=None):
+        if not dict.__contains__(self, key):
+            self._materialize(key)
+        return dict.get(self, key, default)
+
+    def __contains__(self, key):
+        if dict.__contains__(self, key):
+            return True
+        if key == "bars":
+            return dict.__contains__(self, "bars_columns")
+        col_key = _COLUMN_FOR_KEY.get(key)
+        return col_key is not None and dict.__contains__(self, col_key)
+
+    def __setitem__(self, key, value):
+        if key == "bars":
+            self.pop("bars_columns", None)
+        elif key in _COLUMN_FOR_KEY:
+            self.pop(_COLUMN_FOR_KEY[key], None)
+        dict.__setitem__(self, key, value)
+
+    def slice_time_ms(self, begin_ms: int | None, end_ms: int | None):
+        if begin_ms is None and end_ms is None:
+            return
+        if dict.__contains__(self, "bars_columns"):
+            bcols = dict.__getitem__(self, "bars_columns")
+            ts_ns = bcols[2] if len(bcols) == 8 else bcols[1]
+            ts_ms = ts_ns // 1_000_000
+            mask = np.ones(ts_ns.shape, dtype=bool)
+            if begin_ms is not None:
+                mask &= ts_ms >= begin_ms
+            if end_ms is not None:
+                mask &= ts_ms <= end_ms
+            if np.all(mask):
+                return
+            if len(bcols) == 8:
+                day_list, bar_day, ts, op, hi, lo, cl, vo = bcols
+                dict.__setitem__(
+                    self,
+                    "bars_columns",
+                    (
+                        day_list,
+                        np.ascontiguousarray(bar_day[mask], dtype=np.int32),
+                        np.ascontiguousarray(ts[mask], dtype=np.int64),
+                        np.ascontiguousarray(op[mask], dtype=np.int64),
+                        np.ascontiguousarray(hi[mask], dtype=np.int64),
+                        np.ascontiguousarray(lo[mask], dtype=np.int64),
+                        np.ascontiguousarray(cl[mask], dtype=np.int64),
+                        np.ascontiguousarray(vo[mask], dtype=np.int64),
+                    ),
+                )
+            else:
+                days, ts, op, hi, lo, cl, vo = bcols
+                kept_days = [d for d, k in zip(days, mask.tolist()) if k]
+                dict.__setitem__(
+                    self,
+                    "bars_columns",
+                    (
+                        kept_days,
+                        np.ascontiguousarray(ts[mask], dtype=np.int64),
+                        np.ascontiguousarray(op[mask], dtype=np.int64),
+                        np.ascontiguousarray(hi[mask], dtype=np.int64),
+                        np.ascontiguousarray(lo[mask], dtype=np.int64),
+                        np.ascontiguousarray(cl[mask], dtype=np.int64),
+                        np.ascontiguousarray(vo[mask], dtype=np.int64),
+                    ),
+                )
+            for col_key in _SLICEABLE_COLUMNS:
+                if dict.__contains__(self, col_key):
+                    arr = dict.__getitem__(self, col_key)
+                    if arr is not None:
+                        dict.__setitem__(self, col_key, np.ascontiguousarray(arr[mask]))
+            return
+        self["bars"] = [
+            bar
+            for bar in self["bars"]
+            if (begin_ms is None or bar[1] // 10**6 >= begin_ms)
+            and (end_ms is None or bar[1] // 10**6 <= end_ms)
+        ]
 _DAILY_RAW_COLS = (
     "open",
     "high",
@@ -710,8 +863,14 @@ def spans(missing: list, days: list) -> str:
 
 
 def contract_input(
-    data: Data, config, contract: str, begin: str, end: str, prices_until: str = ""
-) -> dict:
+    data: Data,
+    config,
+    contract: str,
+    begin: str,
+    end: str,
+    prices_until: str = "",
+    minute_until: str = "",
+) -> ContractEntry:
     """After handover, missing prices matter only while the outgoing month is held."""
     exchange, product, _ = contract.split("/")
     month = data.product(exchange, product).get(contract)
@@ -750,9 +909,11 @@ def contract_input(
     excluded = []
     coverage = dict(contract=contract, missing={}, zero_volume_minutes=0, unchecked_days=[])
     if config.minutes:
-        bars, stored, excluded, coverage = chart.minute_coverage_raw(
-            data.minute_raw_frame(contract, begin, end),
-            days,
+        scan_end = minute_until or end
+        scan_days = [day for day in days if day <= scan_end] if scan_end < end else days
+        bars_columns, oi_col, stored, excluded, coverage = chart.minute_coverage_columns(
+            data.minute_raw_frame(contract, begin, scan_end),
+            scan_days,
             config.minutes,
             contract,
             data.calendar(exchange),
@@ -763,27 +924,30 @@ def contract_input(
         missing = [day for day in missing if day <= (prices_until or end)]
         if missing:
             raise ValueError(f"minutes of {contract} are not stored on {spans(missing, days)}")
-        if not bars:
+        day_list, bar_day_idx, ts_ns, *_ = bars_columns
+        if ts_ns.size == 0:
             raise ValueError(f"no stored minutes of {contract} fall inside the requested trading days")
+        bar_days_sorted = sorted({day_list[i] for i in np.unique(bar_day_idx).tolist()})
+        first_bar_day = day_list[int(bar_day_idx[0])]
     else:
-        bars = [
-            (
-                day,
-                close_ns(day),
-                rows_by_day[day][1],
-                rows_by_day[day][2],
-                rows_by_day[day][3],
-                rows_by_day[day][4],
-                rows_by_day[day][6],
-                rows_by_day[day][7],
-            )
-            for day in days
-        ]
+        day_list = list(days)
+        n_days = len(day_list)
+        bar_day_idx = np.arange(n_days, dtype=np.int32)
+        ts_ns = np.array([close_ns(d) for d in day_list], dtype=np.int64)
+        op = np.array([rows_by_day[d][1] for d in day_list], dtype=np.int64)
+        hi = np.array([rows_by_day[d][2] for d in day_list], dtype=np.int64)
+        lo = np.array([rows_by_day[d][3] for d in day_list], dtype=np.int64)
+        cl = np.array([rows_by_day[d][4] for d in day_list], dtype=np.int64)
+        vo = np.array([rows_by_day[d][6] for d in day_list], dtype=np.int64)
+        oi_col = np.array([rows_by_day[d][7] for d in day_list], dtype=np.float64)
+        bars_columns = (day_list, bar_day_idx, ts_ns, op, hi, lo, cl, vo)
+        bar_days_sorted = day_list
+        first_bar_day = day_list[0]
     settlements = month.settlements_raw(begin, end)
     if config.costs is None:
-        tick_days = sorted({bar[0] for bar in bars} | {day for day, _ in settlements if day >= bars[0][0]})
+        tick_days = sorted(set(bar_days_sorted) | {day for day, _ in settlements if day >= first_bar_day})
         increments = data.price_increments(exchange, contract, tick_days)
-        initial = current = increments[bars[0][0]]
+        initial = current = increments[first_bar_day]
         changes = []
         for day in tick_days[1:]:
             if increments[day] != current:
@@ -807,7 +971,7 @@ def contract_input(
             )
         ]
     price_limits = []
-    for day in sorted({bar[0] for bar in bars}):
+    for day in bar_days_sorted:
         row = rows_by_day[day]
         lower, upper = row[8], row[9]
         if lower is None and upper is None:
@@ -817,13 +981,8 @@ def contract_input(
         tick = increments[day] if config.costs is None else 1
         price_limits.append((day, _limit_units_raw(lower, tick), _limit_units_raw(upper, tick)))
     pit_exchange = data.pit_fundamentals(exchange)
-    pit_map = {}
-    if not pit_exchange.empty():
-        for bar in bars:
-            vals = pit_exchange.lookup(product, bar[0], bar[1] // 10**6)
-            if any(math.isfinite(v) for v in vals):
-                pit_map[bar[1]] = vals
-    return dict(
+    pit_col = pit_exchange.lookup_columns(product, day_list, bar_day_idx, ts_ns)
+    return ContractEntry(
         venue=exchange,
         symbol=contract,
         price_increment=initial,
@@ -833,12 +992,10 @@ def contract_input(
         increments=changes,
         slippage_ticks=config.slippage_ticks,
         price_limits=price_limits,
-        bars=[bar[:7] for bar in bars],
+        bars_columns=bars_columns,
         settlements=settlements,
-        # Not the engine's: what a strategy reads besides prices, by bar time,
-        # and the trading day of each bar left out.
-        open_interest={bar[1]: bar[7] for bar in bars},
-        pit=pit_map,
+        oi_column=oi_col,
+        pit_column=pit_col,
         excluded=excluded,
         unpriced=unpriced,
         minute_coverage=coverage,
@@ -878,7 +1035,8 @@ def series_input(data: Data, config, exchange: str, product: str, *, leading_onl
                 delist_date=life[1].isoformat() if life else "",
             )
         )
-    plan = dominant.plan(months, traded=True, end=config.end_day)
+    hysteresis = getattr(config, "roll_hysteresis", Decimal(0))
+    plan = dominant.plan(months, traded=True, end=config.end_day, hysteresis=hysteresis)
     # Precompute previous auction close only for months used as dominant or next-dominant.
     used_contracts = {months[seg.month].contract for seg in plan.segments} | {
         months[sub_idx].contract for sub_idx in plan.second.values()
@@ -886,8 +1044,7 @@ def series_input(data: Data, config, exchange: str, product: str, *, leading_onl
     prev_daily_close = {
         c_name: product_months[c_name].prev_auction_closes_raw() for c_name in used_contracts
     }
-    sub_minute_closes = {}
-    sub_minute_prev = {}
+    sub_minute_arrays: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
     if config.minutes:
         needed_days = {}
         for day, sub_idx in plan.second.items():
@@ -900,81 +1057,117 @@ def series_input(data: Data, config, exchange: str, product: str, *, leading_onl
             )
             if not stored:
                 continue
-            closes, prevs, last_sub = {}, {}, None
             raw_frame = data.minute_raw_frame(sub_contract, stored[0], stored[-1])
             if not raw_frame.is_empty():
                 raw_frame = raw_frame.filter(pl.col("day").is_in(stored))
             _, bar_end_ms, bar_close, bar_partial = chart.minute_bars_raw(
                 raw_frame, config.minutes, sub_contract
             )
-            for end_ms, c_val, is_part in zip(
-                bar_end_ms.tolist(), bar_close.tolist(), bar_partial.tolist()
-            ):
-                if not is_part:
-                    t_ns = end_ms * 10**6
-                    closes[t_ns] = c_val
-                    if last_sub is not None and last_sub > 0:
-                        prevs[t_ns] = last_sub
-                    last_sub = c_val
-            sub_minute_closes[sub_contract] = closes
-            sub_minute_prev[sub_contract] = prevs
+            keep = bar_partial == 0
+            sub_ts = np.ascontiguousarray(bar_end_ms[keep] * 1_000_000, dtype=np.int64)
+            sub_cl = np.ascontiguousarray(bar_close[keep], dtype=np.int64)
+            sub_prev = np.zeros_like(sub_cl)
+            if sub_cl.size > 1:
+                pos_idx = np.where(sub_cl > 0, np.arange(sub_cl.size), -1)
+                np.maximum.accumulate(pos_idx, out=pos_idx)
+                prev_idx = pos_idx[:-1]
+                sub_prev[1:] = np.where(prev_idx >= 0, sub_cl[prev_idx], 0)
+            sub_minute_arrays[sub_contract] = (sub_ts, sub_cl, sub_prev)
     contracts, rolls = [], []
+    inv_r = 1.0 / R
     for i, segment in enumerate(plan.segments):
         month = months[segment.month]
         # A paused strategy can keep the old month until it gives a new target.
         begin = segment.before if i else segment.begin
         next_begin = plan.segments[i + 1].begin if i + 1 < len(plan.segments) else ""
         # A month that hands over trades through its bar on or after the roll day, and the next.
-        until = ""
+        until = minute_until = ""
         if next_begin:
             bars = traded[month.contract]
             closed = next(n for n, day in enumerate(bars) if day >= next_begin)
             until = bars[min(closed + 1, len(bars) - 1)]
+            minute_until = until if leading_only else bars[min(closed + 4, len(bars) - 1)]
         contract_end = until if (leading_only and until) else config.end_day
-        entry = contract_input(data, config, month.contract, begin, contract_end, until)
+        entry = contract_input(data, config, month.contract, begin, contract_end, until, minute_until)
         entry["roll_ratio"] = float(plan.ratios[i])
-        ry_map, far_close_map, near_ret_map, far_ret_map = {}, {}, {}, {}
-        prev_near_min = None
-        near_prev_daily = prev_daily_close.get(month.contract, {})
-        for day, time_ns, _, _, _, close_raw, _ in entry["bars"]:
-            near_close = close_raw if close_raw > 0 else None
-            if config.minutes:
-                prev_near = prev_near_min
-                if near_close is not None:
-                    prev_near_min = near_close
-            else:
-                prev_near = near_prev_daily.get(day)
-            if day < segment.begin or (next_begin and day >= next_begin):
-                continue
-            if near_close is not None and prev_near is not None:
-                n_ret = dominant.simple_return(near_close, prev_near)
-                if n_ret is not None:
-                    near_ret_map[time_ns] = float(n_ret)
-            sub_idx = plan.second.get(day)
-            if sub_idx is None or near_close is None:
-                continue
-            sub_month = months[sub_idx]
-            if config.minutes:
-                sub_close = sub_minute_closes.get(sub_month.contract, {}).get(time_ns)
-                prev_sub = sub_minute_prev.get(sub_month.contract, {}).get(time_ns)
-            else:
-                sub_close = product_months[sub_month.contract].auction_close_raw(day)
-                prev_sub = prev_daily_close.get(sub_month.contract, {}).get(day)
-            if sub_close is not None and sub_close > 0:
-                far_close_map[time_ns] = sub_close / R
-                ry_map[time_ns] = float(
-                    dominant.annualized_roll_yield(
-                        near_close, sub_close, month.delivery_month, sub_month.delivery_month
-                    )
+        day_list, bar_day_idx, ts_ns, _op, _hi, _lo, close_raw, _vo = dict.__getitem__(entry, "bars_columns")
+        n = int(ts_ns.size)
+        ry_col = np.full(n, np.nan, dtype=np.float64)
+        fc_col = np.full(n, np.nan, dtype=np.float64)
+        nr_col = np.full(n, np.nan, dtype=np.float64)
+        fr_col = np.full(n, np.nan, dtype=np.float64)
+        if n > 0:
+            day_active = np.array(
+                [(d >= segment.begin and (not next_begin or d < next_begin)) for d in day_list],
+                dtype=bool,
+            )
+            active = day_active[bar_day_idx]
+            if np.any(active):
+                if config.minutes:
+                    prev_near = np.zeros(n, dtype=np.int64)
+                    if n > 1:
+                        pos_idx = np.where(close_raw > 0, np.arange(n), -1)
+                        np.maximum.accumulate(pos_idx, out=pos_idx)
+                        prev_idx = pos_idx[:-1]
+                        prev_near[1:] = np.where(prev_idx >= 0, close_raw[prev_idx], 0)
+                else:
+                    near_prev_daily = prev_daily_close.get(month.contract, {})
+                    near_prev_by_day = np.array([near_prev_daily.get(d) or 0 for d in day_list], dtype=np.int64)
+                    prev_near = near_prev_by_day[bar_day_idx]
+                nr_col[active] = dominant.simple_return_array(close_raw[active], prev_near[active])
+
+                day_sub = np.array(
+                    [plan.second.get(d, -1) if day_active[d_i] else -1 for d_i, d in enumerate(day_list)],
+                    dtype=np.int32,
                 )
-                if prev_sub is not None:
-                    f_ret = dominant.simple_return(sub_close, prev_sub)
-                    if f_ret is not None:
-                        far_ret_map[time_ns] = float(f_ret)
-        entry["roll_yield"] = ry_map
-        entry["far_close"] = far_close_map
-        entry["near_return"] = near_ret_map
-        entry["far_return"] = far_ret_map
+                bar_sub = day_sub[bar_day_idx]
+                for sub_idx in np.unique(bar_sub[bar_sub >= 0]).tolist():
+                    sub_month = months[sub_idx]
+                    sub_mask = (bar_sub == sub_idx) & (close_raw > 0)
+                    if not np.any(sub_mask):
+                        continue
+                    if config.minutes:
+                        sub_arrs = sub_minute_arrays.get(sub_month.contract)
+                        if sub_arrs is None or sub_arrs[0].size == 0:
+                            continue
+                        sub_ts, sub_cl_all, sub_prev_all = sub_arrs
+                        target_ts = ts_ns[sub_mask]
+                        pos = np.searchsorted(sub_ts, target_ts)
+                        clamped = np.minimum(pos, sub_ts.size - 1)
+                        matched = (pos < sub_ts.size) & (sub_ts[clamped] == target_ts) & (sub_cl_all[clamped] > 0)
+                        if not np.any(matched):
+                            continue
+                        bar_indices = np.flatnonzero(sub_mask)[matched]
+                        sub_indices = clamped[matched]
+                        sub_cl = sub_cl_all[sub_indices]
+                        sub_pr = sub_prev_all[sub_indices]
+                    else:
+                        sub_daily_obj = product_months[sub_month.contract]
+                        sub_prev_map = prev_daily_close.get(sub_month.contract, {})
+                        sub_cl_by_day = np.array(
+                            [sub_daily_obj.auction_close_raw(d) or 0 for d in day_list], dtype=np.int64
+                        )
+                        sub_pr_by_day = np.array(
+                            [sub_prev_map.get(d) or 0 for d in day_list], dtype=np.int64
+                        )
+                        all_idx = np.flatnonzero(sub_mask)
+                        d_idx_sel = bar_day_idx[all_idx]
+                        sub_cl_cand = sub_cl_by_day[d_idx_sel]
+                        ok = sub_cl_cand > 0
+                        if not np.any(ok):
+                            continue
+                        bar_indices = all_idx[ok]
+                        sub_cl = sub_cl_cand[ok]
+                        sub_pr = sub_pr_by_day[d_idx_sel[ok]]
+                    fc_col[bar_indices] = sub_cl * inv_r
+                    ry_col[bar_indices] = dominant.roll_yield_array(
+                        close_raw[bar_indices], sub_cl, month.delivery_month, sub_month.delivery_month
+                    )
+                    fr_col[bar_indices] = dominant.simple_return_array(sub_cl, sub_pr)
+        entry["roll_yield_column"] = ry_col if np.isfinite(ry_col).any() else None
+        entry["far_close_column"] = fc_col if np.isfinite(fc_col).any() else None
+        entry["near_return_column"] = nr_col if np.isfinite(nr_col).any() else None
+        entry["far_return_column"] = fr_col if np.isfinite(fr_col).any() else None
         contracts.append(entry)
         rolls.append((segment.begin, i))
     return contracts, rolls

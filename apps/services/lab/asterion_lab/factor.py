@@ -26,6 +26,7 @@ FactorResult to standard output:
 from bisect import bisect_left
 import datetime
 from decimal import Decimal
+import functools
 import math
 import os
 from pathlib import Path
@@ -120,107 +121,213 @@ def config(data: Data, symbols, minutes: int = 0) -> Config:
                   max_contract_lots=Decimal(0), max_working_orders=0, minutes=minutes)
 
 
+_EPOCH_ORDINAL = 719163
+_HHMM = tuple(f" {m // 60:02d}:{m % 60:02d}" for m in range(1440))
+
+
+@functools.lru_cache(maxsize=4096)
+def _epoch_day_iso(epoch_day: int) -> str:
+    return datetime.date.fromordinal(_EPOCH_ORDINAL + epoch_day).isoformat()
+
+
+def _format_beijing_minutes(ts_ns: np.ndarray) -> list[str]:
+    total_min = (ts_ns // 1_000_000_000 + 28_800) // 60
+    epoch_days = total_min // 1440
+    mins = total_min % 1440
+    return [_epoch_day_iso(d) + _HHMM[m] for d, m in zip(epoch_days.tolist(), mins.tolist())]
+
+
 def _readonly(array: np.ndarray) -> np.ndarray:
     view = array.view()
     view.flags.writeable = False
     return view
 
 
-def bars(data: Data, symbol: str, prepared=None, minutes: int = 0) -> dict:
+def _needs_raw_prices(function, inputs) -> bool:
+    return bool(set(inputs) & set(PRICES)) and not bool(getattr(function, "scale_invariant", False))
+
+
+def bars(
+    data: Data,
+    symbol: str,
+    prepared=None,
+    minutes: int = 0,
+    *,
+    keep_raw_prices: bool = True,
+) -> dict:
     """A symbol's bars as a strategy sees them: its timestamps and an array of each
-    field. Builds leading segments directly with point-in-time roll back-adjustment,
-    matching Context.observe without running a trading Replay."""
+    field. Builds leading segments directly from columnar arrays without eager per-roll
+    deep copies, matching Context.observe without running a trading Replay."""
     contracts, series, _ = prepared or prepare(data, config(data, (symbol,), minutes), leading_only=True)
     schedule = series[0] if series else [("", 0)]
     active = []
     for k, (seg_begin, c_idx) in enumerate(schedule):
         next_begin = schedule[k + 1][0] if k + 1 < len(schedule) else ""
         entry = contracts[c_idx]
+        if dict.__contains__(entry, "bars_columns") and dict.__contains__(entry, "oi_column"):
+            bcols = dict.__getitem__(entry, "bars_columns")
+            if len(bcols) == 8:
+                day_list, bar_day_idx, ts_ns, op, hi, lo, cl, vo = bcols
+                day_keep = np.array(
+                    [(not seg_begin or d >= seg_begin) and (not next_begin or d < next_begin) for d in day_list],
+                    dtype=bool,
+                )
+                idx = np.flatnonzero(day_keep[bar_day_idx])
+                if idx.size:
+                    sl = slice(int(idx[0]), int(idx[-1]) + 1) if (idx[-1] - idx[0] + 1 == idx.size) else idx
+                    active.append((True, entry, sl, int(idx.size)))
+                continue
         seg_bars = [
             bar
             for bar in entry["bars"]
             if (not seg_begin or bar[0] >= seg_begin) and (not next_begin or bar[0] < next_begin)
         ]
         if seg_bars:
-            active.append((entry, seg_bars))
+            active.append((False, entry, seg_bars, len(seg_bars)))
 
-    total = sum(len(seg_bars) for _, seg_bars in active)
+    total = sum(seg_len for *_, seg_len in active)
     cols = {field: np.full(total, np.nan, dtype=float) for field in FIELDS}
-    days, segments, start, offset, prev_contract = [], [], 0, 0, None
-    for entry, seg_bars in active:
+    days: list[str] = []
+    roll_steps: list[tuple[int, int, float]] = []
+    start, offset, prev_contract, seg_ratio = 0, 0, None, 1.0
+    inv_r = 1.0 / R
+    for is_col, entry, seg_data, seg_len in active:
         if offset and entry["symbol"] != prev_contract:
-            snap = {
-                field: _readonly(cols[field][:offset].copy() if field in PRICES else cols[field][:offset])
-                for field in FIELDS
-            }
-            segments.append((start, snap))
-            ratio = entry["roll_ratio"]
-            for field in PRICES:
-                cols[field][:offset] *= ratio
+            roll_steps.append((start, offset, seg_ratio))
+            seg_ratio = float(entry["roll_ratio"])
             start = offset
         prev_contract = entry["symbol"]
-        end = offset + len(seg_bars)
-        if minutes:
-            days.extend(
-                datetime.datetime.fromtimestamp(bar[1] / 10**9, BEIJING).strftime("%Y-%m-%d %H:%M")
-                for bar in seg_bars
-            )
+        end = offset + seg_len
+        if is_col:
+            sl = seg_data
+            day_list, bar_day_idx, ts_ns, op, hi, lo, cl, vo = dict.__getitem__(entry, "bars_columns")
+            if minutes:
+                days.extend(_format_beijing_minutes(ts_ns[sl]))
+            else:
+                days.extend(day_list[i] for i in bar_day_idx[sl].tolist())
+            cols["open"][offset:end] = op[sl] * inv_r
+            cols["high"][offset:end] = hi[sl] * inv_r
+            cols["low"][offset:end] = lo[sl] * inv_r
+            cols["close"][offset:end] = cl[sl] * inv_r
+            cols["volume"][offset:end] = vo[sl] * inv_r
+            cols["open_interest"][offset:end] = dict.__getitem__(entry, "oi_column")[sl]
+            for name in ("roll_yield", "far_close", "near_return", "far_return"):
+                col_arr = dict.get(entry, f"{name}_column")
+                if col_arr is not None:
+                    cols[name][offset:end] = col_arr[sl]
+            pit_arr = dict.get(entry, "pit_column")
+            if pit_arr is not None:
+                pit_slice = pit_arr[sl]
+                cols["receipt_volume"][offset:end] = pit_slice[:, 0]
+                cols["member_long"][offset:end] = pit_slice[:, 1]
+                cols["member_short"][offset:end] = pit_slice[:, 2]
+                cols["inventory_total"][offset:end] = pit_slice[:, 3]
         else:
-            days.extend(bar[0] for bar in seg_bars)
-        cols["open"][offset:end] = np.fromiter((bar[2] for bar in seg_bars), float, len(seg_bars)) / R
-        cols["high"][offset:end] = np.fromiter((bar[3] for bar in seg_bars), float, len(seg_bars)) / R
-        cols["low"][offset:end] = np.fromiter((bar[4] for bar in seg_bars), float, len(seg_bars)) / R
-        cols["close"][offset:end] = np.fromiter((bar[5] for bar in seg_bars), float, len(seg_bars)) / R
-        cols["volume"][offset:end] = np.fromiter((bar[6] for bar in seg_bars), float, len(seg_bars)) / R
-        oi_map = entry["open_interest"]
-        cols["open_interest"][offset:end] = np.fromiter(
-            (oi_map[bar[1]] for bar in seg_bars), float, len(seg_bars)
-        )
-        for name in ("roll_yield", "far_close", "near_return", "far_return"):
-            mapping = entry.get(name)
-            if mapping:
-                cols[name][offset:end] = np.fromiter(
-                    (mapping.get(bar[1], math.nan) for bar in seg_bars), float, len(seg_bars)
+            seg_bars = seg_data
+            if minutes:
+                days.extend(
+                    datetime.datetime.fromtimestamp(bar[1] / 10**9, BEIJING).strftime("%Y-%m-%d %H:%M")
+                    for bar in seg_bars
                 )
-        pit_map = entry.get("pit")
-        if pit_map:
-            pit_rows = [pit_map.get(bar[1]) for bar in seg_bars]
-            if any(row is not None for row in pit_rows):
-                for idx, name in enumerate(("receipt_volume", "member_long", "member_short", "inventory_total")):
+            else:
+                days.extend(bar[0] for bar in seg_bars)
+            cols["open"][offset:end] = np.fromiter((bar[2] for bar in seg_bars), float, seg_len) * inv_r
+            cols["high"][offset:end] = np.fromiter((bar[3] for bar in seg_bars), float, seg_len) * inv_r
+            cols["low"][offset:end] = np.fromiter((bar[4] for bar in seg_bars), float, seg_len) * inv_r
+            cols["close"][offset:end] = np.fromiter((bar[5] for bar in seg_bars), float, seg_len) * inv_r
+            cols["volume"][offset:end] = np.fromiter((bar[6] for bar in seg_bars), float, seg_len) * inv_r
+            oi_map = entry["open_interest"]
+            cols["open_interest"][offset:end] = np.fromiter(
+                (oi_map[bar[1]] for bar in seg_bars), float, seg_len
+            )
+            for name in ("roll_yield", "far_close", "near_return", "far_return"):
+                mapping = entry.get(name)
+                if mapping:
                     cols[name][offset:end] = np.fromiter(
-                        (math.nan if row is None else row[idx] for row in pit_rows), float, len(seg_bars)
+                        (mapping.get(bar[1], math.nan) for bar in seg_bars), float, seg_len
                     )
+            pit_map = entry.get("pit")
+            if pit_map:
+                pit_rows = [pit_map.get(bar[1]) for bar in seg_bars]
+                if any(row is not None for row in pit_rows):
+                    for idx, name in enumerate(("receipt_volume", "member_long", "member_short", "inventory_total")):
+                        cols[name][offset:end] = np.fromiter(
+                            (math.nan if row is None else row[idx] for row in pit_rows), float, seg_len
+                        )
         offset = end
 
+    if offset > start or not roll_steps:
+        roll_steps.append((start, offset, seg_ratio))
+    raw_prices = (
+        {field: cols[field].copy() for field in PRICES}
+        if keep_raw_prices and len(roll_steps) > 1
+        else None
+    )
+    for seg_start, _seg_end, ratio in roll_steps[1:]:
+        for field in PRICES:
+            cols[field][:seg_start] *= ratio
+
     snapshot = {field: _readonly(cols[field]) for field in FIELDS}
-    segments.append((start, snapshot))
-    return {"day": days, "segments": segments, **snapshot}
+    out = {"day": days, "roll_steps": roll_steps, **snapshot}
+    if raw_prices is not None:
+        out["_raw_prices"] = raw_prices
+    return out
 
 
 def values(function, inputs, settings, symbols: dict) -> pl.DataFrame:
     """The factor's value and the close of every symbol's bars."""
-    uses_prices = bool(set(inputs) & set(PRICES))
-    single_pass = not uses_prices or bool(getattr(function, "scale_invariant", False))
+    single_pass = not _needs_raw_prices(function, inputs)
     frames = []
     for symbol, columns in symbols.items():
         count = len(columns["day"])
-        segments = columns.get("segments") or [(0, columns)]
-        # Non-price and verified scale-invariant price factors are exact in one pass over the full series.
-        if single_pass and len(segments) > 1:
-            segments = [(0, segments[-1][1])]
-        parts = []
-        for start, snapshot in segments:
-            end = len(snapshot["close"])
+        explicit_segments = columns.get("segments")
+        roll_steps = columns.get("roll_steps") or ()
+        if explicit_segments is not None:
+            segments = [(0, explicit_segments[-1][1])] if single_pass and len(explicit_segments) > 1 else explicit_segments
+            parts = []
+            for start, snapshot in segments:
+                end = len(snapshot["close"])
+                try:
+                    computed = function(**{name: snapshot[name] for name in inputs}, **settings)
+                    part = np.asarray(computed, dtype=float)
+                except Exception as error:
+                    raise ValueError(f"the factor failed on {symbol}: {type(error).__name__}: {error}")
+                if part.shape != (end,):
+                    raise ValueError(
+                        f"the factor gave {part.shape} values for the {end} bars of {symbol}")
+                parts.append(part[start:end])
+            result = np.concatenate(parts) if parts else np.empty(0, dtype=float)
+        elif single_pass or len(roll_steps) <= 1:
             try:
-                computed = function(**{name: snapshot[name] for name in inputs}, **settings)
-                part = np.asarray(computed, dtype=float)
+                computed = function(**{name: columns[name] for name in inputs}, **settings)
+                result = np.asarray(computed, dtype=float)
             except Exception as error:
                 raise ValueError(f"the factor failed on {symbol}: {type(error).__name__}: {error}")
-            if part.shape != (end,):
+            if result.shape != (count,):
                 raise ValueError(
-                    f"the factor gave {part.shape} values for the {end} bars of {symbol}")
-            parts.append(part[start:end])
-        result = np.concatenate(parts) if parts else np.empty(0, dtype=float)
+                    f"the factor gave {result.shape} values for the {count} bars of {symbol}")
+        else:
+            raw_prices = columns["_raw_prices"]
+            work = {name: raw_prices[name].copy() for name in inputs if name in PRICES}
+            parts = []
+            for seg_start, seg_end, ratio in roll_steps:
+                if seg_start > 0:
+                    for arr in work.values():
+                        arr[:seg_start] *= ratio
+                snap = {
+                    name: _readonly(work[name][:seg_end] if name in work else columns[name][:seg_end])
+                    for name in inputs
+                }
+                try:
+                    computed = function(**snap, **settings)
+                    part = np.asarray(computed, dtype=float)
+                except Exception as error:
+                    raise ValueError(f"the factor failed on {symbol}: {type(error).__name__}: {error}")
+                if part.shape != (seg_end,):
+                    raise ValueError(
+                        f"the factor gave {part.shape} values for the {seg_end} bars of {symbol}")
+                parts.append(part[seg_start:seg_end].copy())
+            result = np.concatenate(parts) if parts else np.empty(0, dtype=float)
         opening = columns["open"] if "open" in columns else columns["close"]
         vol = columns["volume"] if "volume" in columns else np.full(count, np.nan)
         oi = columns["open_interest"] if "open_interest" in columns else np.full(count, np.nan)
@@ -810,7 +917,21 @@ def run(directory: Path, admitted, reply, *, cache: dict | None = None):
                 raise ValueError(skipped[0][1])
             kind = f"{minutes}m" if minutes else "daily"
             raise ValueError(f"no symbol has {kind} bars in the range")
-        symbol_bars = {symbol: bars(data, symbol, prepared[symbol], minutes=minutes) for symbol in symbols}
+        keep_raw = cache is not None or (
+            _needs_raw_prices(function, inputs)
+            or any(_needs_raw_prices(fn, inp) for _, fn, inp, _ in extras)
+            or any(_needs_raw_prices(fn, inp) for _, fn, inp, _ in controls)
+        )
+        symbol_bars = {
+            symbol: bars(
+                data,
+                symbol,
+                prepared.pop(symbol),
+                minutes=minutes,
+                keep_raw_prices=keep_raw,
+            )
+            for symbol in symbols
+        }
         if cache is not None:
             cache["key"] = cache_key
             cache["value"] = (symbols, skipped, symbol_bars)
