@@ -1258,15 +1258,35 @@ void LiveAccountState::poll_broker()
                             : (long_lots == desired_long && short_lots == desired_short);
                     }
                 }
+                if (const auto ao = strategy_->batch->active_orders.find(id);
+                    ao != strategy_->batch->active_orders.end()) {
+                    const auto bo = std::ranges::find_if(state.orders, [&](const BrokerOrder& o) {
+                        return o.order_id == ao->second;
+                    });
+                    if (bo != state.orders.end() && bo->status == BrokerOrderStatus::filled
+                        && strategy_->batch->extended_orders.insert(bo->order_id).second) {
+                        const auto cap = strategy_->batch->accepted_at + std::chrono::minutes{5};
+                        const auto step_ms = std::chrono::milliseconds{
+                            10000
+                            + (strategy_->batch->flattening ? 0U
+                                                            : strategy_->execution.twap_interval_ms)
+                        };
+                        it->second = std::min(cap, std::max(it->second, now + step_ms));
+                    }
+                }
                 if (settled) {
                     strategy_->batch->active_orders.erase(id);
                     strategy_->batch->active_order_prices.erase(id);
                     strategy_->batch->active_order_sides.erase(id);
                     strategy_->batch->active_order_sent_at.erase(id);
                     strategy_->batch->reprice_cancelling.erase(id);
+                    strategy_->batch->spread_withheld.erase(id);
                     it = strategy_->batch->deadlines.erase(it);
                 } else if (now >= it->second) {
-                    contract_abandons.emplace_back(id, "strategy target expired before completion");
+                    const auto* reason = strategy_->batch->spread_withheld.contains(id)
+                        ? "strategy target expired: bid-ask spread exceeded max_spread_ticks"
+                        : "strategy target expired before completion";
+                    contract_abandons.emplace_back(id, reason);
                     ++it;
                 } else {
                     ++it;

@@ -402,6 +402,7 @@ function TerminalWorkbench({ settingsWindow = false }: { settingsWindow?: boolea
                 ? `${marketEndpoint.host}:${marketEndpoint.port}/${marketEndpoint.fingerprint}`
                 : ""
             }
+            active={view === "workspace.market" || view === "workspace.trading"}
           >
             <WarehouseProvider
               endpoint={

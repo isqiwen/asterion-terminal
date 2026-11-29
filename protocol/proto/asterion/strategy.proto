@@ -119,6 +119,8 @@ message ExecutionOptions {
   uint32 twap_slices = 4;
   // Milliseconds between TWAP slices (1000-60000; 0 defaults to 5000 when enabled).
   uint32 twap_interval_ms = 5;
+  // Maximum bid-ask spread in price ticks before withholding aggressive crosses (0 disables; 1-50 when enabled; emergency flatten exempt).
+  uint32 max_spread_ticks = 6;
 }
 
 message PitProductSnapshot {

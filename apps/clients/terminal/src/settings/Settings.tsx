@@ -5,6 +5,8 @@ import { SettingsSection } from "./Section";
 import version from "../../../../../VERSION?raw";
 import { categoryKey, selectedPageKey, settingsPage, type SettingsPage } from "./window";
 import { translate, useLocale, type MessageValues } from "../i18n";
+import { ActionError } from "../host/action-error";
+import { asDisplayError, type DisplayError } from "../i18n/errors";
 const t = (key: string, values?: MessageValues) => translate("host", key, values);
 import { useState, useEffect, useRef } from "react";
 import { savePreferences, usePreferences } from "../ui/preferences";
@@ -32,6 +34,8 @@ export function Settings({
 }) {
   const [page, setPage] = useState<SettingsPage>(initialPage);
   const [unsaved, setUnsaved] = useState(false);
+  const [confirmRotate, setConfirmRotate] = useState(false);
+  const [rotateError, setRotateError] = useState<DisplayError>("");
   const seenNonce = useRef<number | null>(null);
   useEffect(() => {
     const applyCategory = (raw: string | null) => {
@@ -181,6 +185,54 @@ export function Settings({
               <dt title={t("在行情服务、数据服务和交易主机登记这个指纹")}>{t("本机证书指纹")}</dt>
               <dd>
                 <code className="client-fingerprint">{snapshot?.client_fingerprint}</code>
+                {!confirmRotate ? (
+                  <div>
+                    <button
+                      type="button"
+                      disabled={busy || !snapshot}
+                      onClick={() => {
+                        setRotateError("");
+                        setConfirmRotate(true);
+                      }}
+                    >
+                      {t("轮换本机证书")}
+                    </button>
+                  </div>
+                ) : (
+                  <div role="region" aria-label={t("确认轮换本机证书")}>
+                    <p className="action-error" role="alert">
+                      {t(
+                        "轮换后原有客户端证书立即作废；请将新指纹登记至行情、数据与交易主机后再移除旧指纹。",
+                      )}
+                    </p>
+                    <div className="settings-actions">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          setConfirmRotate(false);
+                          setRotateError("");
+                        }}
+                      >
+                        {t("取消")}
+                      </button>
+                      <button
+                        type="button"
+                        className="danger"
+                        disabled={busy}
+                        onClick={() => {
+                          setRotateError("");
+                          void trade("client.tls.rotate")
+                            .then(() => setConfirmRotate(false))
+                            .catch(reason => setRotateError(asDisplayError(reason)));
+                        }}
+                      >
+                        {t("确认轮换")}
+                      </button>
+                    </div>
+                  </div>
+                )}
+                <ActionError error={rotateError} />
               </dd>
               {/* The chart library's licence asks for this credit; here instead of under every chart. */}
               <dt>{t("图表")}</dt>

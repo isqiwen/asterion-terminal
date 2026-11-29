@@ -1,5 +1,15 @@
 import { fromBinary, fromJson, type JsonValue } from "@bufbuild/protobuf";
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import { useWorkspaceActive } from "./polling";
 import sessionFile from "../../../../../core/config/futures-sessions.json";
 import { call } from "../bridge/client";
 import { desktop, nativeDesktop } from "../bridge/desktop";
@@ -126,8 +136,49 @@ export type MarketView = {
   rowIndex?: Map<string, number>;
 };
 
-const Market = createContext<MarketView | null>(null);
-export const useMarket = () => useContext(Market);
+export type MarketStore = {
+  get: () => MarketView | null;
+  subscribe: (listener: () => void) => () => void;
+};
+
+export function createMarketStore(initial: MarketView | null = null): MarketStore & {
+  set: (next: MarketView | null) => void;
+} {
+  let value = initial;
+  const listeners = new Set<() => void>();
+  return {
+    get: () => value,
+    set: next => {
+      if (Object.is(value, next)) return;
+      value = next;
+      for (const listener of listeners) listener();
+    },
+    subscribe: listener => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+}
+
+export const MarketStoreContext = createContext<MarketStore | null>(null);
+const noopSubscribe = () => () => {};
+
+export function useMarket(): MarketView | null {
+  const store = useContext(MarketStoreContext);
+  const active = useWorkspaceActive();
+  const frozen = useRef<MarketView | null>(null);
+  return useSyncExternalStore(active && store ? store.subscribe : noopSubscribe, () => {
+    if (!store) return null;
+    const live = store.get();
+    if (active || live === null || frozen.current === null) {
+      frozen.current = live;
+    }
+    return active ? live : frozen.current;
+  });
+}
+
 const MarketCatalog = createContext<Catalog | undefined>(undefined);
 export const useMarketCatalog = () => useContext(MarketCatalog);
 const MarketAvailable = createContext(false);
@@ -281,9 +332,24 @@ const RECOVERABLE_CATALOG_PREFIXES = [
 ];
 
 // The open watch's frames are read twice a second, hidden window or not.
-export function MarketProvider({ endpoint, children }: { endpoint: string; children: ReactNode }) {
+export function MarketProvider({
+  endpoint,
+  active = true,
+  children,
+}: {
+  endpoint: string;
+  active?: boolean;
+  children: ReactNode;
+}) {
   const [view, setView] = useState<MarketView | null>(null);
+  const store = useMemo(() => createMarketStore(null), []);
   const [openError, setOpenError] = useState<DisplayError>("");
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const flushRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (active) flushRef.current?.();
+  }, [active]);
   const namespace = "asterion.terminal.futures-market";
   const inSession = isMarketSessionOpen();
   useErrorNotification(openError, namespace);
@@ -325,7 +391,11 @@ export function MarketProvider({ endpoint, children }: { endpoint: string; child
     catalogRecoverable ? "warning" : "error",
   );
   useEffect(() => {
-    setView(null);
+    const updateView = (next: MarketView | null) => {
+      store.set(next);
+      setView(next);
+    };
+    updateView(null);
     setOpenError("");
     if (!endpoint) {
       return;
@@ -351,29 +421,42 @@ export function MarketProvider({ endpoint, children }: { endpoint: string; child
     let restart = true;
     let current: MarketView | null = null;
     let published: MarketView | null = null;
+    let lastPublishedMs = 0;
+    const refusedCount = (v: MarketView | null) =>
+      v?.board.rows.filter(row => row.subscription === Subscription.FAILED).length ?? 0;
     const statusChanged = (next: MarketView | null, prev: MarketView | null) =>
       Boolean(next) !== Boolean(prev) ||
       next?.online !== prev?.online ||
       next?.error !== prev?.error ||
       next?.board.feed?.state !== prev?.board.feed?.state ||
-      next?.board.catalog?.status?.state !== prev?.board.catalog?.status?.state;
+      next?.board.catalog?.status?.state !== prev?.board.catalog?.status?.state ||
+      refusedCount(next) !== refusedCount(prev);
     const publish = (next: MarketView | null) => {
-      if (document.hidden && !statusChanged(next, published)) {
+      const changed = statusChanged(next, published);
+      if (document.hidden && !changed) {
+        deferredRender = true;
+        return;
+      }
+      const nowMs = Date.now();
+      if (!activeRef.current && !changed && nowMs - lastPublishedMs < 5000) {
         deferredRender = true;
         return;
       }
       deferredRender = false;
       published = next;
-      setView(next);
+      lastPublishedMs = nowMs;
+      updateView(next);
     };
-    const onVisibility = () => {
+    const flushDeferred = () => {
       if (!stopped && !document.hidden && deferredRender) {
         deferredRender = false;
         published = current;
-        setView(current);
+        lastPublishedMs = Date.now();
+        updateView(current);
       }
     };
-    document.addEventListener("visibilitychange", onVisibility);
+    flushRef.current = flushDeferred;
+    document.addEventListener("visibilitychange", flushDeferred);
     const read = async () => {
       if (reading) return;
       reading = true;
@@ -430,16 +513,17 @@ export function MarketProvider({ endpoint, children }: { endpoint: string; child
     const timer = window.setInterval(read, 500);
     return () => {
       stopped = true;
-      document.removeEventListener("visibilitychange", onVisibility);
+      flushRef.current = null;
+      document.removeEventListener("visibilitychange", flushDeferred);
       window.clearInterval(timer);
     };
-  }, [endpoint]);
+  }, [endpoint, store]);
   return (
     <MarketAvailable.Provider value={view !== null}>
       <MarketCatalog.Provider value={view?.board.catalog}>
-        <Market.Provider value={view}>
+        <MarketStoreContext.Provider value={store}>
           <OpenError.Provider value={openError}>{children}</OpenError.Provider>
-        </Market.Provider>
+        </MarketStoreContext.Provider>
       </MarketCatalog.Provider>
     </MarketAvailable.Provider>
   );

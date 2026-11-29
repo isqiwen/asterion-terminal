@@ -49,6 +49,7 @@ public:
     // Persistent keep-alive RPC clients for idempotent read-only queries; owner thread only.
     std::shared_ptr<ipc::RpcClient> shared_client(const std::string& key) const;
     void store_shared_client(std::string key, std::shared_ptr<ipc::RpcClient> client);
+    void clear_shared_clients();
     ServiceIo();
     ~ServiceIo() noexcept;
     // Close admission and drain operations before their owning state is released.

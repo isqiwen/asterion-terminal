@@ -24,6 +24,7 @@ struct StrategyExecutionOptions
     std::uint32_t reprice_interval_ms = 0;
     std::uint32_t twap_slices = 1;
     std::uint32_t twap_interval_ms = 0;
+    std::uint32_t max_spread_ticks = 0;
 };
 
 StrategyExecutionOptions normalize_execution_options(StrategyExecutionOptions options);

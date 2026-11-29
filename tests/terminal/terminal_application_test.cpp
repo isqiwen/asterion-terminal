@@ -896,6 +896,42 @@ TEST(TerminalApplication, SnapshotRejectsMalformedQueriesBeforeReadingState)
     EXPECT_TRUE(app.dispatch(request("runtime.snapshot")).is_object());
 }
 
+TEST(TerminalApplication, ClientTlsRotateAtomicallyReplacesIdentityAndPreservesSavedSettings)
+{
+    terminal::Application app;
+    const auto initial = app.dispatch(request("runtime.snapshot"));
+    const auto fp1 = initial.at("client_fingerprint").get<std::string>();
+    ASSERT_EQ(fp1.size(), 64U);
+
+    const std::string server_fp(64, 'a');
+    (void)app.dispatch(request(
+        "market.endpoint.save",
+        {{"host", "127.0.0.1"}, {"port", 7451U}, {"fingerprint", server_fp}}));
+    (void)app.dispatch(request(
+        "trading.connections.save",
+        {{"id", "sim-rotate"},
+            {"host", "127.0.0.1"},
+            {"port", 7460U},
+            {"instance", "sim"},
+            {"fingerprint", server_fp},
+            {"revision", ""}}));
+
+    const auto rotated = app.dispatch(request("client.tls.rotate"));
+    const auto fp2 = rotated.at("client_fingerprint").get<std::string>();
+    EXPECT_EQ(fp2.size(), 64U);
+    EXPECT_NE(fp2, fp1);
+    EXPECT_EQ(rotated.at("market_endpoint").at("port"), 7451);
+    bool found_conn = false;
+    for (const auto& item : rotated.at("trading_connections"))
+        if (item.is_object() && item.value("id", "") == "sim-rotate")
+            found_conn = true;
+    EXPECT_TRUE(found_conn);
+
+    for (const auto& entry :
+        std::filesystem::directory_iterator(terminal::program_directory("terminal") / "data"))
+        EXPECT_FALSE(entry.path().filename().string().starts_with(".tls-"));
+}
+
 TEST(TerminalApplication, StopIsIdempotentAndRejectsSubsequentRequests)
 {
     terminal::Application app;

@@ -164,6 +164,11 @@ void ServiceIo::store_shared_client(std::string key, std::shared_ptr<ipc::RpcCli
     impl_->shared_clients.insert_or_assign(std::move(key), std::move(client));
 }
 
+void ServiceIo::clear_shared_clients()
+{
+    impl_->shared_clients.clear();
+}
+
 std::future<void> ServiceIo::read_work(std::function<void()> process, ReadLane lane)
 {
     auto& pool = lane == ReadLane::response ? impl_->responses : impl_->readers;

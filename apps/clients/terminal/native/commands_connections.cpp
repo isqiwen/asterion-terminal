@@ -104,6 +104,15 @@ void Application::Impl::register_connection_commands()
         });
         co_return snapshot();
     });
+    command("client.tls.rotate", [this](const json& p) -> PolledTask<Response> {
+        fields(p, {});
+        co_await settings<void>([&] {
+            (void)trading_connections.rotate_identity();
+        });
+        service_io.clear_shared_clients();
+        watch.reset();
+        co_return snapshot();
+    });
 }
 
 } // namespace asterion::terminal

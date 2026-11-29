@@ -1830,3 +1830,121 @@ TEST_F(StrategyTarget, AbandonedReductionWithholdsDependentOpeningsToPreventDoub
         return ev.text().find("openings withheld") != std::string::npos;
     }));
 }
+
+TEST_F(StrategyTarget, SpreadWidthGuardWithholdsWideBookTightensOrExpiresAndExemptsFlatten)
+{
+    using asterion::trading::StrategyExecutionOptions;
+    auto m = manifest(4);
+    m["policy"]["contracts"].push_back(contract("rb2701", "rb", "2027-01"));
+    LiveSession session(directory.path, ASTERION_TEST_CTP_TRADER, owners.path, m);
+    ASSERT_EQ(ready(session).at("phase"), "ready");
+    act(session, authorize("auth-spread"));
+
+    StrategyExecutionOptions exec;
+    exec.max_spread_ticks = 3;
+    auto owner = session
+                     .register_strategy(
+                         "spread-guard",
+                         {{"SHFE", "rb2610"}, {"SHFE", "rb2701"}},
+                         std::nullopt,
+                         exec)
+                     .get();
+
+    ::strategy::Decision dec1;
+    dec1.set_sequence(1);
+    dec1.set_ready(true);
+    auto* t1 = dec1.add_targets();
+    t1->mutable_instrument()->set_exchange("SHFE");
+    t1->mutable_instrument()->set_symbol("rb2610");
+    t1->set_lots(2);
+    auto* t2 = dec1.add_targets();
+    t2->mutable_instrument()->set_exchange("SHFE");
+    t2->mutable_instrument()->set_symbol("rb2701");
+    t2->set_lots(1);
+
+    // rb2610 has a 10-tick wide book (3495 / 3505 > 3 ticks); rb2701 has a 1-tick book (3500 / 3501).
+    auto wide_rb10 = quote();
+    wide_rb10.bid = Decimal::parse("3495");
+    wide_rb10.ask = Decimal::parse("3505");
+    auto tight_rb01 = quote();
+    tight_rb01.instrument = {"SHFE", "rb2701"};
+
+    session.accept_target(owner, dec1, {wide_rb10, tight_rb01});
+    session.advance_target(owner, {wide_rb10, tight_rb01}).get();
+    const auto after_first = progress(session, owner, filled(1));
+    ASSERT_EQ(after_first.at("orders").size(), 1U);
+    EXPECT_EQ(after_first.at("orders")[0].at("symbol"), "rb2701");
+
+    // 2 seconds later rb2610 tightens to 2 ticks (3499 / 3501 <= 3): now executes and fills!
+    test_clock->advance(2s);
+    auto tight_rb10 = quote();
+    tight_rb10.bid = Decimal::parse("3499");
+    tight_rb10.ask = Decimal::parse("3501");
+    session.advance_target(owner, {tight_rb10}).get();
+    const auto after_tight = progress(session, owner, filled(2));
+    ASSERT_EQ(after_tight.at("orders").size(), 2U);
+    EXPECT_EQ(after_tight.at("orders")[1].at("symbol"), "rb2610");
+    session.advance_target(owner, {tight_rb10, tight_rb01}).get();
+
+    // Persistently wide book on sequence 2 expires after 10s with an explicit spread-width reason.
+    ::strategy::Decision dec2 = dec1;
+    dec2.set_sequence(2);
+    dec2.mutable_targets(0)->set_lots(4);
+    wide_rb10 = quote();
+    wide_rb10.bid = Decimal::parse("3490");
+    wide_rb10.ask = Decimal::parse("3505");
+    session.accept_target(owner, dec2, {wide_rb10, tight_rb01});
+    session.advance_target(owner, {wide_rb10}).get();
+    EXPECT_EQ(session.snapshot().at("orders").size(), 2U);
+    test_clock->advance(11s);
+    wide_rb10.source_ms = wide_rb10.received_ms = utc_now_ms(*test_clock);
+    session.advance_target(owner, {wide_rb10}).get();
+    const auto events = session.strategy_events(owner);
+    EXPECT_TRUE(std::ranges::any_of(events, [](const auto& ev) {
+        return ev.text().find("bid-ask spread exceeded max_spread_ticks") != std::string::npos;
+    }));
+
+    // Emergency flatten is exempt from max_spread_ticks even when the book remains 15 ticks wide.
+    wide_rb10 = quote();
+    wide_rb10.bid = Decimal::parse("3490");
+    wide_rb10.ask = Decimal::parse("3505");
+    tight_rb01 = quote();
+    tight_rb01.instrument = {"SHFE", "rb2701"};
+    session.flatten_strategy(owner, {wide_rb10, tight_rb01});
+    const auto flattened = progress(session, owner, filled(4));
+    EXPECT_EQ(flattened.at("orders").size(), 4U);
+    EXPECT_EQ(held(flattened), "0");
+}
+
+TEST_F(StrategyTarget, MultiLegSplitExtendsDeadlineAcrossSlowPositionReconciliations)
+{
+    auto m = manifest(4);
+    m["policy"]["risk"]["max_order_quantity"] = "2";
+    m["policy"]["risk"]["max_contract_quantity"] = "10";
+    m["policy"]["risk"]["max_gross_quantity"] = "10";
+    LiveSession session(directory.path, ASTERION_TEST_CTP_TRADER, owners.path, m);
+    ASSERT_EQ(ready(session).at("phase"), "ready");
+    act(session, authorize("auth-multileg"));
+
+    auto owner = session.register_strategy("multileg-run", {{"SHFE", "rb2610"}}).get();
+    // Target 6 lots in 2-lot legs (3 sequential legs); initial deadline is +10s.
+    // Advance 4.5s on each leg before filling -> total elapsed 13.5s > 10s initial window,
+    // succeeding because each leg fill extends the contract deadline by 10s.
+    session.accept_target(owner, lots(6), {quote()});
+    for (int leg_idx = 0; leg_idx < 3; ++leg_idx) {
+        // Quantity 2 with ask=3501 fills immediately in fake trader unless resting; use 3-lot limit!
+        // Wait: in fake trader, 1 or 2 lots fill immediately, so advance 4.5s between legs!
+        ASSERT_EQ(
+            progress(session, owner, filled(static_cast<std::size_t>(leg_idx + 1)))
+                .at("orders")
+                .size(),
+            static_cast<std::size_t>(leg_idx + 1));
+        test_clock->advance(4500ms);
+        auto fresh = quote();
+        session.advance_target(owner, {fresh}).get();
+    }
+    const auto final_state = session.snapshot();
+    EXPECT_EQ(held(final_state), "6");
+    for (const auto& ev : session.strategy_events(owner))
+        EXPECT_NE(ev.kind(), ::trading::INSTANCE_EVENT_KIND_BATCH_ABANDONED) << ev.text();
+}

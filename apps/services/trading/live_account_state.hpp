@@ -239,6 +239,8 @@ private:
         std::set<InstrumentId> reprice_cancelling = {};
         std::map<InstrumentId, TwapProgress> twap = {};
         std::string trading_day = {};
+        std::set<InstrumentId> spread_withheld = {};
+        std::set<std::string> extended_orders = {};
     };
 
     struct ActiveStrategy

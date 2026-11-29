@@ -143,6 +143,31 @@ bool contract_has_position(const BrokerSnapshot& state, const InstrumentId& id)
     return result;
 }
 
+bool spread_within_limit(
+    const MarketQuote& uq,
+    const Instrument& terms,
+    Side side,
+    std::uint32_t max_spread_ticks)
+{
+    if (max_spread_ticks == 0)
+        return true;
+    const auto opp = side == Side::buy ? uq.ask : uq.bid;
+    const auto opp_qty = side == Side::buy ? uq.ask_quantity : uq.bid_quantity;
+    if (!opp || *opp <= Decimal{} || opp_qty <= 0)
+        return false;
+    // Buying at limit-down or selling at limit-up executes at the exchange bound with zero spread loss.
+    if (side == Side::buy && uq.lower_limit && *uq.lower_limit > Decimal{}
+        && *opp <= *uq.lower_limit)
+        return true;
+    if (side == Side::sell && uq.upper_limit && *uq.upper_limit > Decimal{}
+        && *opp >= *uq.upper_limit)
+        return true;
+    if (!uq.bid || *uq.bid <= Decimal{} || uq.bid_quantity <= 0 || !uq.ask || *uq.ask <= Decimal{}
+        || uq.ask_quantity <= 0 || *uq.ask < *uq.bid)
+        return false;
+    return (*uq.ask - *uq.bid) <= terms.price_increment * Decimal::from_integer(max_spread_ticks);
+}
+
 std::optional<Decimal> aggressive_limit_price(
     const MarketQuote& uq,
     const Instrument& terms,
@@ -196,6 +221,8 @@ StrategyExecutionOptions normalize_execution_options(StrategyExecutionOptions op
         throw std::invalid_argument("twap_interval_ms must be between 1000 and 60000");
     if (options.twap_slices == 1 && options.twap_interval_ms > 60000)
         throw std::invalid_argument("twap_interval_ms must be at most 60000");
+    if (options.max_spread_ticks > 50)
+        throw std::invalid_argument("max_spread_ticks must be between 0 and 50");
     return options;
 }
 
@@ -793,6 +820,16 @@ AccountCommand LiveAccountState::advance_strategy_target(
                 };
                 if (found->status == BrokerOrderStatus::filled) {
                     advance_twap(found->filled);
+                    if (batch.extended_orders.insert(found->order_id).second) {
+                        if (auto dl = batch.deadlines.find(contract); dl != batch.deadlines.end()) {
+                            const auto cap = batch.accepted_at + std::chrono::minutes{5};
+                            const auto step_ms = std::chrono::milliseconds{
+                                10000
+                                + (batch.flattening ? 0U : strategy_->execution.twap_interval_ms)
+                            };
+                            dl->second = std::min(cap, std::max(dl->second, now + step_ms));
+                        }
+                    }
                     batch.active_order_prices.erase(contract);
                     batch.active_order_sides.erase(contract);
                     batch.active_order_sent_at.erase(contract);
@@ -854,7 +891,10 @@ AccountCommand LiveAccountState::advance_strategy_target(
             }
         }
         for (const auto& contract : expired) {
-            abandon_strategy_contract(contract, "strategy target expired before completion");
+            const auto* reason = batch.spread_withheld.contains(contract)
+                ? "strategy target expired: bid-ask spread exceeded max_spread_ticks"
+                : "strategy target expired before completion";
+            abandon_strategy_contract(contract, reason);
             if (!strategy_->batch)
                 co_return;
         }
@@ -891,9 +931,16 @@ AccountCommand LiveAccountState::advance_strategy_target(
                 const auto uq = usable_quote(batch.quotes, contract, state.trading_day, wall);
                 if (!uq)
                     continue;
+                const auto terms = allowed(contract);
+                if (!spread_within_limit(
+                        *uq,
+                        terms,
+                        side_it->second,
+                        strategy_->execution.max_spread_ticks))
+                    continue;
                 const auto fresh_price = aggressive_limit_price(
                     *uq,
-                    allowed(contract),
+                    terms,
                     side_it->second,
                     strategy_->execution.aggressive_ticks);
                 if (!fresh_price)
@@ -1029,6 +1076,20 @@ AccountCommand LiveAccountState::advance_strategy_target(
                 if (tw != batch.twap.end() && !tw->second.slice_active
                     && now < tw->second.next_slice_at)
                     continue;
+            }
+            if (!batch.flattening && strategy_->execution.max_spread_ticks > 0) {
+                const auto cq =
+                    usable_quote(batch.quotes, candidate.instrument, state.trading_day, wall);
+                if (!cq
+                    || !spread_within_limit(
+                        *cq,
+                        allowed(candidate.instrument),
+                        candidate.side,
+                        strategy_->execution.max_spread_ticks)) {
+                    batch.spread_withheld.insert(candidate.instrument);
+                    continue;
+                }
+                batch.spread_withheld.erase(candidate.instrument);
             }
             chosen = &candidate;
             break;
@@ -1349,6 +1410,7 @@ void LiveAccountState::abandon_strategy_contract(
     strategy_->batch->active_order_sent_at.erase(contract);
     strategy_->batch->reprice_cancelling.erase(contract);
     strategy_->batch->twap.erase(contract);
+    strategy_->batch->spread_withheld.erase(contract);
     strategy_->batch->deadlines.erase(contract);
     strategy_->pending_weights.erase(contract);
     strategy_->events.push_back(event(

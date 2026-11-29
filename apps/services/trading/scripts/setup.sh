@@ -4,6 +4,7 @@
 #   sudo bash Asterion-Trading-VERSION-linux-x86_64.sh   首次安装或离线升级（升级前须停止全部账户）
 #   sudo asterion-trading                                打开账户管理面板（或 sudo /opt/asterion/trading/bin/setup.sh）
 #   sudo asterion-trading fingerprint                    查看本机证书指纹
+#   sudo asterion-trading rotate-tls                     轮换本机服务端 TLS 证书
 set -euo pipefail
 
 NAME=Trading

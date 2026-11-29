@@ -97,6 +97,7 @@ export function StrategyInstance({
   const [repriceIntervalMs, setRepriceIntervalMs] = useState("3000");
   const [twapSlices, setTwapSlices] = useState("1");
   const [twapIntervalMs, setTwapIntervalMs] = useState("5000");
+  const [maxSpreadTicks, setMaxSpreadTicks] = useState("0");
   const [warmupBars, setWarmupBars] = useState("");
   const [localBars, setLocalBars] = useState(false);
   const [review, setReview] = useState<{ configuration: Instance; policy: string }>();
@@ -264,6 +265,7 @@ export function StrategyInstance({
     const repriceMs = Number(repriceIntervalMs.trim() || "0");
     const slices = Number(twapSlices.trim() || "1");
     const sliceMs = Number(twapIntervalMs.trim() || "0");
+    const spreadTicks = Number(maxSpreadTicks.trim() || "0");
     if (!Number.isInteger(agg) || agg < 0 || agg > 5)
       throw new Error(t("超价跳数须为 0–5 的整数。"));
     if (!Number.isInteger(reprices) || reprices < 0 || reprices > 5)
@@ -274,13 +276,16 @@ export function StrategyInstance({
       throw new Error(t("TWAP 切片数须为 1–10 的整数。"));
     if (slices > 1 && (!Number.isInteger(sliceMs) || sliceMs < 1000 || sliceMs > 60000))
       throw new Error(t("切片间隔须为 1000–60000 毫秒的整数。"));
-    if (agg === 0 && reprices === 0 && slices <= 1) return undefined;
+    if (!Number.isInteger(spreadTicks) || spreadTicks < 0 || spreadTicks > 50)
+      throw new Error(t("最大买卖价差跳数须为 0–50 的整数。"));
+    if (agg === 0 && reprices === 0 && slices <= 1 && spreadTicks === 0) return undefined;
     return {
       aggressiveTicks: agg,
       maxReprices: reprices,
       repriceIntervalMs: reprices > 0 ? repriceMs : 0,
       twapSlices: slices,
       twapIntervalMs: slices > 1 ? sliceMs : 0,
+      maxSpreadTicks: spreadTicks,
     };
   };
 
@@ -302,6 +307,8 @@ export function StrategyInstance({
           ms: String(exec.twapIntervalMs || 5000),
         }),
       );
+    if (exec.maxSpreadTicks > 0)
+      parts.push(t("价差上限 {n} 跳", { n: String(exec.maxSpreadTicks) }));
     return parts.join(" · ");
   };
 
@@ -873,6 +880,16 @@ export function StrategyInstance({
                     max={60000}
                     value={twapIntervalMs}
                     onChange={event => setTwapIntervalMs(event.target.value)}
+                  />
+                </label>
+                <label>
+                  {t("最大买卖价差（跳）")}
+                  <input
+                    type="number"
+                    min={0}
+                    max={50}
+                    value={maxSpreadTicks}
+                    onChange={event => setMaxSpreadTicks(event.target.value)}
                   />
                 </label>
               </div>

@@ -806,7 +806,8 @@ struct StrategyHost::State
                       configuration.execution().max_reprices(),
                       configuration.execution().reprice_interval_ms(),
                       configuration.execution().twap_slices(),
-                      configuration.execution().twap_interval_ms()})
+                      configuration.execution().twap_interval_ms(),
+                      configuration.execution().max_spread_ticks()})
             : StrategyExecutionOptions{};
         authority = execution
                         ->register_strategy(

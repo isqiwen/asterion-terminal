@@ -372,7 +372,8 @@ void validate_strategy_instance(const wire::Instance& instance)
                 instance.execution().max_reprices(),
                 instance.execution().reprice_interval_ms(),
                 instance.execution().twap_slices(),
-                instance.execution().twap_interval_ms()});
+                instance.execution().twap_interval_ms(),
+                instance.execution().max_spread_ticks()});
     }
     auto stripped = instance;
     if (stripped.has_warmup())
