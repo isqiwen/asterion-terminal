@@ -204,6 +204,10 @@ class PostCloseTest(unittest.TestCase):
                 wire_bar.roll_ratio.CopyFrom(_wdec(b["roll_ratio"]))
             if b["roll_yield"] is not None:
                 wire_bar.roll_yield.CopyFrom(_wdec(b["roll_yield"]))
+            if seq > 1 and b.get("near_return") is not None:
+                wire_bar.near_return.CopyFrom(_wdec(b["near_return"]))
+            if seq > 1 and b.get("far_return") is not None:
+                wire_bar.far_return.CopyFrom(_wdec(b["far_return"]))
             decision = Decision(sequence=seq, ready=dec["ready"])
             for target in dec["targets"].values():
                 decision.targets.add(instrument=_native_symbol(b["contract"]), lots=int(target["value"]))

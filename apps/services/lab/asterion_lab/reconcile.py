@@ -180,6 +180,7 @@ def _extract_live_window(
         "begin_day": window_begin_day,
         "end_day": window_end_day,
         "execute_from_ms": execute_from_ms,
+        "warmup_steps": warmup_steps,
         "fill_begin_day": max(window_begin_day, first_live.trading_day) if first_live else window_begin_day,
         "warmup_only": window_last_ms < execute_from_ms,
     }
@@ -454,8 +455,13 @@ def reconcile_records(
         if window["first_ms"] <= end_ms <= window["last_ms"]
     }
     bar_summary, bar_diffs = reconcile_diff.compare_bar_maps(
-        window["step_bars"], bt_step_bars, price_tol, volume_tol, roll_yield_tol,
+        window["step_bars"],
+        bt_step_bars,
+        price_tol,
+        volume_tol,
+        roll_yield_tol,
         include_series_fields=True,
+        cold_start_ms=steps[0][1].bars[0].end_ms if window["warmup_steps"] == 0 else None,
     )
     bar_diff_times = {item["end_ms"] for item in bar_diffs}
     decision_summary, decision_diffs = reconcile_diff.compare_decisions(

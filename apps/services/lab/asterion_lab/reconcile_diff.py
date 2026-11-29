@@ -289,6 +289,8 @@ def compare_bar_maps(
     volume_tol: Decimal,
     roll_yield_tol: Decimal,
     include_series_fields: bool,
+    *,
+    cold_start_ms: int | None = None,
 ) -> tuple[dict, list]:
     diffs = []
     matched = missing_in_live = extra_in_live = mismatched = 0
@@ -350,6 +352,13 @@ def compare_bar_maps(
             }
         if include_series_fields:
             for series_field in ("roll_ratio", "roll_yield", "near_return", "far_return"):
+                if (
+                    cold_start_ms is not None
+                    and end_ms == cold_start_ms
+                    and series_field in ("near_return", "far_return")
+                    and live.get(series_field) is None
+                ):
+                    continue
                 ok_s, s_delta = compare_decimal(
                     live.get(series_field), bt.get(series_field), roll_yield_tol
                 )
