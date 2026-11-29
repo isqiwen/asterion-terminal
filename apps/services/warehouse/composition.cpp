@@ -93,7 +93,9 @@ bool fill_missing_columns(std::string_view table, Row& dst, const Row& src)
             }
         for (const auto [rate_col, lot_col] : {std::pair{6U, 7U}, std::pair{8U, 9U}})
             if ((cell_missing(dst[rate_col]) || cell_missing(dst[lot_col]))
-                && !cell_missing(src[rate_col]) && !cell_missing(src[lot_col])) {
+                && !cell_missing(src[rate_col]) && !cell_missing(src[lot_col])
+                && (cell_missing(dst[rate_col]) || dst[rate_col] == src[rate_col])
+                && (cell_missing(dst[lot_col]) || dst[lot_col] == src[lot_col])) {
                 dst[rate_col] = src[rate_col];
                 dst[lot_col] = src[lot_col];
                 filled = true;
@@ -146,7 +148,7 @@ const std::vector<std::string>& sources_of(std::string_view table)
         {"calendar", {"tushare"}},
         {"daily", {"tushare", "shfe", "ine", "czce", "dce", "cffex", "gfex", "sina"}},
         {"minutes", {"tushare", "sina"}},
-        {"settlement", {"shfe", "ine", "czce", "gfex", "tushare"}},
+        {"settlement", {"shfe", "ine", "czce", "gfex", "tushare", "cffex"}},
         {"price_ticks", {"verified", "czce", "gtja"}},
         {"warehouse_receipts", {"shfe", "ine", "tushare"}},
         {"member_positions", {"shfe", "ine", "gfex", "czce", "tushare"}},

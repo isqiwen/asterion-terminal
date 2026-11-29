@@ -53,6 +53,9 @@ Exchange::Parsed parse_text_rows(
     const std::string& raw,
     bool archive = false);
 
+std::vector<Settlement>
+cffex_settlement(const std::string& day, std::string_view report, const std::string& raw);
+
 Exchange::Parsed parse_portal(
     const std::string& exchange,
     const std::string& day,

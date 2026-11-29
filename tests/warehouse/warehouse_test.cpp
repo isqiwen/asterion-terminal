@@ -1554,8 +1554,7 @@ TEST_F(Warehouse, SettlementAndDailyPartitionsFillMissingColumnsFromSecondarySou
                         .day = "2023-05-10",
                         .long_margin_rate = std::string("0.10"),
                         .short_margin_rate = std::string("0.11"),
-                        .fee_rate = std::string("0.00005"),
-                        .fee_per_lot = std::string("0")}
+                        .fee_rate = std::string("0.00005")}
                 }),
             {"2023-05-10"});
         w.commit();
@@ -1626,6 +1625,7 @@ TEST_F(Warehouse, SettlementAndDailyPartitionsFillMissingColumnsFromSecondarySou
     ASSERT_EQ(settle.size(), 1U);
     EXPECT_EQ(std::get<std::string>(settle[0][4]), "0.100000");
     EXPECT_EQ(std::get<std::string>(settle[0][6]), "0.000050");
+    EXPECT_TRUE(std::holds_alternative<std::monostate>(settle[0][7]));
     EXPECT_EQ(std::get<std::string>(settle[0][8]), "0.000025");
     EXPECT_EQ(std::get<std::string>(settle[0][9]), "0.000000");
 

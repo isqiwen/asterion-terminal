@@ -64,7 +64,7 @@ bool Exchange::supports(std::string_view table, std::string_view exchange) const
                 && (exchange == "SHFE" || exchange == "INE"))
             || (table == "settlement"
                 && (exchange == "SHFE" || exchange == "INE" || exchange == "CZCE"
-                    || exchange == "GFEX")));
+                    || exchange == "GFEX" || exchange == "CFFEX")));
 }
 
 std::vector<DailyBar> Exchange::daily(const std::string& exchange, const std::string& day)
@@ -72,9 +72,45 @@ std::vector<DailyBar> Exchange::daily(const std::string& exchange, const std::st
     return read("daily", exchange, day).daily;
 }
 
+std::string_view cffex_fee_report(std::string_view day)
+{
+    // The next publication on October 19 ends the last verified interval.
+    if (day < "2026-08-28" || day >= "2026-10-19")
+        return {};
+    if (day < "2026-09-14")
+        return "20260828";
+    if (day < "2026-09-21")
+        return "20260914";
+    return "20260921";
+}
+
 std::vector<Settlement> Exchange::settlement(const std::string& exchange, const std::string& day)
 {
-    return read("settlement", exchange, day).settlement;
+    if (exchange_ != "CFFEX" || exchange != exchange_)
+        return read("settlement", exchange, day).settlement;
+    day_of(day);
+    const auto report = cffex_fee_report(day);
+    if (report.empty())
+        return {};
+    if (archive_key_ != report) {
+        const std::string date(report);
+        auto reply = fetch(
+            {"http://www.cffex.com.cn",
+                "/sj/jscs/" + date.substr(0, 6) + "/" + date.substr(6) + "/" + date + "_1.csv",
+                {},
+                {}});
+        if (reply.status == 404)
+            return {};
+        archive_ = std::move(reply.body);
+        archive_key_ = report;
+    }
+    try {
+        return detail::cffex_settlement(day, report, archive_);
+    } catch (const std::exception& error) {
+        throw SourceError(
+            "invalid_data",
+            "invalid CFFEX settlement file: " + std::string(error.what()));
+    }
 }
 
 std::vector<PriceTick> Exchange::price_ticks(const std::string& exchange, const std::string& day)
@@ -251,7 +287,7 @@ Exchange::read(const std::string& table, const std::string& exchange, const std:
     if (exchange == "GFEX" && table == "member_positions")
         return {.member_positions = gfex_members(day)};
     const bool archived = exchange == "CZCE" && table == "daily" && day <= "2010-08-24";
-    if (archived && archive_year_ == day.substr(0, 4)) {
+    if (archived && archive_key_ == day.substr(0, 4)) {
         try {
             return archive_.empty() ? Parsed{}
                                     : detail::parse_text_rows(exchange, day, table, archive_, true);
@@ -332,7 +368,7 @@ Exchange::read(const std::string& table, const std::string& exchange, const std:
     }
     if (reply.status == 404) {
         if (archived) {
-            archive_year_ = day.substr(0, 4);
+            archive_key_ = day.substr(0, 4);
             archive_.clear();
         }
         return {};
@@ -354,7 +390,7 @@ Exchange::read(const std::string& table, const std::string& exchange, const std:
             auto decoded =
                 detail::utf8(archive_member(reply.body, "datahistory" + day.substr(0, 4) + ".txt"));
             auto result = detail::parse_text_rows(exchange, day, table, decoded, true);
-            archive_year_ = day.substr(0, 4);
+            archive_key_ = day.substr(0, 4);
             archive_ = std::move(decoded);
             return result;
         }

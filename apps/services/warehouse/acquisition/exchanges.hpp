@@ -20,6 +20,7 @@ struct HttpReply
 
 using Fetch = std::function<HttpReply(const HttpRequest&, std::stop_token)>;
 HttpReply exchange_fetch(const HttpRequest&, std::stop_token);
+std::string_view cffex_fee_report(std::string_view day);
 
 class Exchange final : public Source
 {
@@ -59,7 +60,7 @@ private:
     std::shared_ptr<Budget> budget_;
     std::stop_token stop_;
     Fetch fetch_;
-    std::string archive_year_, archive_;
+    std::string archive_key_, archive_;
 };
 
 } // namespace asterion::warehouse::acquisition

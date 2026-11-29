@@ -1,4 +1,5 @@
 #include "manager.hpp"
+#include "exchanges.hpp"
 #include "contract_dates.hpp"
 #include "freshness.hpp"
 #include <asterion/protocol/common.hpp>
@@ -96,16 +97,18 @@ void validate(const wire::StartAcquisition& request)
         throw std::invalid_argument("calendars and contracts are acquired by exchange");
 }
 
-// SHFE and INE settlement files omit close-today fees before 2024-07-22.
+// These stored partitions need their supplementary source even when they already exist.
 bool lacks_settlement_close_today(
     std::string_view table,
     std::string_view provider,
     std::string_view key)
 {
-    if (table != "settlement" || (provider != "shfe" && provider != "ine"))
+    if (table != "settlement")
         return false;
-    const auto slash = key.rfind('/');
-    return slash != std::string_view::npos && key.substr(slash + 1) < "2024-07-22";
+    const auto day = key.substr(key.rfind('/') + 1);
+    if (provider == "tushare" && key.starts_with("settlement/CFFEX/"))
+        return !cffex_fee_report(day).empty();
+    return (provider == "shfe" || provider == "ine") && day < "2024-07-22";
 }
 
 bool rows_incomplete(std::string_view table, const std::vector<warehouse::Row>& rows)

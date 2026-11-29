@@ -438,6 +438,72 @@ Parsed parse_text_rows(
     return result;
 }
 
+std::vector<Settlement>
+cffex_settlement(const std::string& day, std::string_view report, const std::string& raw)
+{
+    const auto rows = cells(utf8(raw), ',');
+    const std::vector<std::string> header{
+        "期货合约",
+        "合约多头保证金标准",
+        "合约空头保证金标准",
+        "交易手续费标准",
+        "交割手续费标准",
+        "平今仓收取率"
+    };
+    if (rows.size() < 3
+        || rows[0]
+            != std::vector<std::string>{"期货合约结算业务参数表（" + std::string(report) + "）"}
+        || rows[1] != header)
+        throw std::invalid_argument("wrong CFFEX futures settlement report");
+    const auto percent = [](const std::string& value) {
+        if (!value.ends_with('%'))
+            throw std::invalid_argument("invalid CFFEX settlement percentage");
+        return divide(
+            Decimal::parse(std::string_view(value).substr(0, value.size() - 1)),
+            Decimal::parse("100"),
+            Rounding::exact);
+    };
+    std::vector<Settlement> result;
+    std::set<std::string> seen;
+    for (auto it = rows.begin() + 2; it != rows.end(); ++it) {
+        const auto& row = *it;
+        if (row.front().starts_with("期权合约结算业务参数表"))
+            break;
+        if (row.size() != header.size())
+            throw std::invalid_argument("invalid CFFEX futures settlement row");
+        const auto contract = contract_of("CFFEX", row[0], day);
+        if (!contract)
+            throw std::invalid_argument("invalid CFFEX futures settlement contract");
+        unique_contract(seen, *contract);
+        Decimal rate, per_lot;
+        const std::string_view fee = row[3];
+        if (fee.starts_with("万分之"))
+            rate = divide(
+                Decimal::parse(fee.substr(std::string_view("万分之").size())),
+                Decimal::parse("10000"),
+                Rounding::exact);
+        else if (fee.ends_with("元/手"))
+            per_lot = Decimal::parse(fee.substr(0, fee.size() - std::string_view("元/手").size()));
+        else
+            throw std::invalid_argument("unknown CFFEX trading fee unit");
+        const auto multiplier = percent(row[5]);
+        result.push_back(
+            {.exchange = "CFFEX",
+                .product = product_of(*contract),
+                .contract = *contract,
+                .day = day,
+                .long_margin_rate = percent(row[1]).str(),
+                .short_margin_rate = percent(row[2]).str(),
+                .fee_rate = rate.str(),
+                .fee_per_lot = per_lot.str(),
+                .close_today_fee_rate = multiply(rate, multiplier, Rounding::exact).str(),
+                .close_today_fee_per_lot = multiply(per_lot, multiplier, Rounding::exact).str()});
+    }
+    if (result.empty())
+        throw std::invalid_argument("empty CFFEX futures settlement report");
+    return result;
+}
+
 Parsed parse_portal(
     const std::string& exchange,
     const std::string& day,

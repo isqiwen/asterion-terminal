@@ -62,6 +62,40 @@ protected:
     std::shared_ptr<ac::Budget> budget = std::make_shared<ac::Budget>(500);
 };
 
+TEST_F(ExchangeSources, CffexSettlementUsesThePublishedFuturesTableUntilItsReplacement)
+{
+    std::vector<std::string> publications;
+    ac::Exchange source("CFFEX", budget, {}, [&](const ac::HttpRequest& request, auto) {
+        const auto filename = fs::path(request.path).filename().string();
+        const auto stamp = filename.substr(0, 8);
+        publications.push_back(stamp);
+        EXPECT_EQ(
+            request.path,
+            "/sj/jscs/" + stamp.substr(0, 6) + "/" + stamp.substr(6) + "/" + stamp + "_1.csv");
+        return ac::HttpReply{
+            200,
+            reference_fixture(("cffex_settlement_" + stamp + ".csv").c_str())
+        };
+    });
+    EXPECT_TRUE(source.settlement("CFFEX", "2026-08-27").empty());
+    for (const auto* day :
+        {"2026-08-28", "2026-09-11", "2026-09-14", "2026-09-18", "2026-09-21", "2026-10-16"}) {
+        const auto rows = source.settlement("CFFEX", day);
+        ASSERT_EQ(rows.size(), 28U);
+        const auto bond = std::ranges::find(rows, "CFFEX/t/2026-12", &wh::Settlement::contract);
+        ASSERT_NE(bond, rows.end());
+        EXPECT_EQ(bond->day, day);
+        EXPECT_EQ(bond->fee_per_lot, wh::Cell{std::string("3")});
+        EXPECT_EQ(bond->close_today_fee_per_lot, wh::Cell{std::string("0")});
+        const auto index = std::ranges::find(rows, "CFFEX/ic/2026-12", &wh::Settlement::contract);
+        ASSERT_NE(index, rows.end());
+        EXPECT_EQ(index->fee_rate, wh::Cell{std::string("0.000023")});
+        EXPECT_EQ(index->close_today_fee_rate, wh::Cell{std::string("0.00023")});
+    }
+    EXPECT_TRUE(source.settlement("CFFEX", "2026-10-19").empty());
+    EXPECT_EQ(publications, (std::vector<std::string>{"20260828", "20260914", "20260921"}));
+}
+
 TEST_F(ExchangeSources, ShanghaiSettlementReadsEarlyReportsDatedOnlyByTheOfficialPath)
 {
     ac::Exchange source("SHFE", budget, {}, [&](const ac::HttpRequest&, auto) {
