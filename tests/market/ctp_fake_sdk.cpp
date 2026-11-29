@@ -310,12 +310,14 @@ public:
             return 0;
         std::lock_guard lock(mutex);
         const std::string user(login->UserID);
-        publication = user == "publication" || user == "concurrency";
+        publication = user == "publication" || user == "concurrency" || user == "fresh-feed";
         flood = user == "flood";
         next_day = user == "next-day";
         scripted = user == "script";
         night = user == "dce-night" ? "DCE" : user == "czce-night" ? "CZCE" : "";
-        login_minute = static_cast<int>((std::time(nullptr) + 8 * 3600) % 86400 / 60);
+        login_minute = user == "fresh-feed"
+            ? 9 * 60 + 1
+            : static_cast<int>((std::time(nullptr) + 8 * 3600) % 86400 / 60);
         strategy_stream = user == "strategy" || next_day || !night.empty();
         reconnect = user != "steady" && user != "acceptance" && user != "catalog-large"
             && !publication && !flood && !strategy_stream && !scripted;

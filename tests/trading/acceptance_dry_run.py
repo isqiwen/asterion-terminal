@@ -19,15 +19,27 @@ with tempfile.TemporaryDirectory(prefix='ast-market-acceptance-test-') as folder
     with market_host(build,Path(folder)/'market',user='acceptance') as port:
         tls = Path(folder) / 'market/config/tls'
         warehouse_tls.install_client(tls, Path(folder) / 'client')
-        for symbol, success in [(contract,True),('rb2999',False)]:
-            report=Path(folder)/(symbol+'.json')
-            result=subprocess.run([sys.executable,str(script),'--build',str(build),'--host','127.0.0.1',
-                '--port',str(port),'--fingerprint',warehouse_tls.fingerprint(tls),
-                '--client-identity',str(Path(folder)/'client/terminal/data/tls'),'--instrument','SHFE:'+symbol,'--timeout','4','--report',str(report)],
-                capture_output=True,text=True,timeout=30)
-            assert result.returncode==(0 if success else 1),result.stdout+result.stderr
-            assert json.loads(report.read_text())['passed'] is success
-            assert 'fixture-only-secret' not in report.read_text()+result.stdout+result.stderr
+        def market_report(port, tls, client, symbol, success):
+            report = Path(folder) / (symbol + '.json')
+            day = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).date()
+            result = subprocess.run([sys.executable, str(script), '--build', str(build), '--host', '127.0.0.1',
+                '--port', str(port), '--fingerprint', warehouse_tls.fingerprint(tls),
+                '--client-identity', str(client / 'terminal/data/tls'), '--instrument', 'SHFE:' + symbol,
+                '--trading-day', day.isoformat(), '--timeout', '4', '--report', str(report)],
+                capture_output=True, text=True, timeout=30)
+            assert result.returncode == (0 if success else 1), result.stdout + result.stderr
+            evidence = json.loads(report.read_text())
+            assert evidence['passed'] is success
+            if not success:
+                assert f"initial source times [{{'SHFE:{symbol}':" in evidence['steps'][-1]['detail'], evidence
+            assert 'fixture-only-secret' not in report.read_text() + result.stdout + result.stderr
+        # The registered contract already has a cached quote, but the source is stationary.
+        market_report(port, tls, Path(folder) / 'client', contract, False)
+        with market_host(build, Path(folder) / 'continuous', user='fresh-feed') as live_port:
+            live_tls = Path(folder) / 'continuous/config/tls'
+            live_client = Path(folder) / 'continuous-client'
+            warehouse_tls.install_client(live_tls, live_client)
+            market_report(live_port, live_tls, live_client, 'rb2610', True)
         if sys.platform == 'linux':
             client = Path(folder) / 'client'
             scratch = Path(folder) / 'runs'
