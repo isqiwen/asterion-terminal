@@ -1,6 +1,7 @@
 add_library(asterion_trading_session STATIC
   alert_webhook.cpp
   live_session.cpp
+  account_reports.cpp
   account_loop.cpp
   account_journal.cpp
   account_policy.cpp

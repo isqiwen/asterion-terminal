@@ -119,7 +119,7 @@ sequenceDiagram
 | 顺序 | 入口 | 阅读目标 |
 | --- | --- | --- |
 | 1 | [__main__.py](../../apps/services/lab/asterion_lab/__main__.py) | 启动参数、Unix socket 封帧与拥有者存活监测 |
-| 2 | [service.py](../../apps/services/lab/asterion_lab/service.py)、[sweeps.py](../../apps/services/lab/asterion_lab/sweeps.py)、[warmup.py](../../apps/services/lab/asterion_lab/warmup.py) | RPC 分派、参数扫描/贝叶斯调度、预热 K 线组装与子进程管理 |
+| 2 | [service.py](../../apps/services/lab/asterion_lab/service.py)、[wire.py](../../apps/services/lab/asterion_lab/wire.py)、[pool.py](../../apps/services/lab/asterion_lab/pool.py)、[sweeps.py](../../apps/services/lab/asterion_lab/sweeps.py)、[warmup.py](../../apps/services/lab/asterion_lab/warmup.py) | RPC 分派、协议编解码、常驻工作进程池、参数扫描/贝叶斯调度、预热 K 线组装与子进程管理 |
 | 3 | [warehouse_client.py](../../apps/services/lab/asterion_lab/warehouse_client.py)、[warehouse.py](../../apps/services/lab/asterion_lab/warehouse.py)、[data.py](../../apps/services/lab/asterion_lab/data.py) | mTLS 请求、固定版本清单、并发分区缓存、DuckDB 查询与合约/主力序列准备 |
 | 4 | [repository.py](../../apps/services/lab/asterion_lab/repository.py)、[package.py](../../apps/services/lab/asterion_lab/package.py) | 源码冻结副本、模块读写与策略打包 |
 | 5 | [backtest.py](../../apps/services/lab/asterion_lab/backtest.py)、[rolling.py](../../apps/services/lab/asterion_lab/rolling.py)、[engine](../../apps/services/lab/engine) | 回放执行、目标换算、滚动验证与 C++ 扩展 |

@@ -4,7 +4,6 @@ import asyncio
 import collections
 from concurrent.futures import ThreadPoolExecutor
 import datetime
-from decimal import Decimal
 import json
 import math
 import os
@@ -22,188 +21,38 @@ from asterion.lab_pb2 import (
     Request,
     Response,
     RunState,
-    TaskKind,
 )
 
-from asterion_lab import backtest, chart, data as lab_data, optimize, package, repository, rolling, sweeps, warmup, worker
+from asterion_lab import (
+    backtest,
+    chart,
+    data as lab_data,
+    optimize,
+    package,
+    pool,
+    repository,
+    rolling,
+    sweeps,
+    warmup,
+    wire,
+    worker,
+)
+from asterion_lab.pool import PooledWorker as _PooledWorker
 from asterion_lab.runs import IDENTITY, Runs
 from asterion_lab.warehouse import write_durably
 from asterion_lab.warehouse_client import Client, Dataset, WarehouseError
+from asterion_lab.wire import (
+    PERIODS,
+    decimal,
+    error_code,
+    factor_label,
+    parameters,
+    summary,
+)
 
 MODULE = "lab-service"
 # Keep synchronous child deadlines inside Terminal's 65 s reply budget.
 REPORT_SECONDS = 60
-
-
-def text(value) -> str:
-    """An exact decimal without trailing zeros."""
-    return format(Decimal(value).normalize(), "f")
-
-
-def decimal(value):
-    """A common.Decimal, or None to leave the field absent."""
-    return None if value is None else {"text": text(value)}
-
-
-# Chart periods as chart.py names them.
-PERIODS = {
-    Period.PERIOD_MINUTES_1: 1,
-    Period.PERIOD_MINUTES_5: 5,
-    Period.PERIOD_MINUTES_10: 10,
-    Period.PERIOD_MINUTES_15: 15,
-    Period.PERIOD_MINUTES_30: 30,
-    Period.PERIOD_MINUTES_60: 60,
-    Period.PERIOD_DAY: "day",
-    Period.PERIOD_WEEK: "week",
-    Period.PERIOD_MONTH: "month",
-    Period.PERIOD_QUARTER: "quarter",
-    Period.PERIOD_YEAR: "year",
-}
-STATES = {
-    "running": RunState.RUN_STATE_RUNNING,
-    "succeeded": RunState.RUN_STATE_SUCCEEDED,
-    "failed": RunState.RUN_STATE_FAILED,
-    "stopped": RunState.RUN_STATE_STOPPED,
-    "interrupted": RunState.RUN_STATE_INTERRUPTED,
-}
-TASK_KINDS = {
-    "backtest": TaskKind.TASK_KIND_BACKTEST,
-    "sweep": TaskKind.TASK_KIND_SWEEP,
-    "batch": TaskKind.TASK_KIND_BATCH,
-    "slippage": TaskKind.TASK_KIND_SLIPPAGE_STRESS,
-    "rolling": TaskKind.TASK_KIND_ROLLING,
-    "factor": TaskKind.TASK_KIND_FACTOR,
-    "factor_batch": TaskKind.TASK_KIND_FACTOR_BATCH,
-}
-
-
-def factor_label(request) -> str:
-    return " + ".join([request.factor, *(extra.factor for extra in request.extra_factors)])
-
-
-def error_code(name: str) -> int:
-    return (
-        ErrorCode.Value(f"ERROR_CODE_{name.upper()}")
-        if f"ERROR_CODE_{name.upper()}" in ErrorCode.keys()
-        else ErrorCode.ERROR_CODE_OPERATION_FAILED
-    )
-
-
-def summary(item, row):
-    """A run's state and metrics as a RunSummary."""
-    item.id = row["id"]
-    if row["state"]:
-        item.strategy = row["strategy"]
-        item.pinned.dataset_version = row["dataset_version"]
-        item.pinned.commit, item.pinned.changes = row["commit"], row["changes"]
-        item.state, item.error = STATES[row["state"]], row["error"]
-        item.started_ms = row["started_ns"] // 1_000_000
-        if row["finished_ns"]:
-            item.finished_ms = row["finished_ns"] // 1_000_000
-    for name, value in row["metrics"].items():
-        if value is not None:
-            item.metrics[name] = value
-    item.sweep_id = row.get("sweep", "")
-    item.sweep_size = row.get("sweep_size", 0)
-    item.sweep_succeeded = row.get("sweep_succeeded", 0)
-    item.sweep_running = row.get("sweep_running", False)
-    item.sweep_strategies = row.get("sweep_strategies", 0)
-    # A sweep's run that has not started has no record yet.
-    if "symbols" in row:
-        item.label = row["label"]
-        item.symbols.extend(row["symbols"])
-        item.first_day, item.last_day = row["begin_day"], row["end_day"]
-        item.period = next(
-            key
-            for key, value in PERIODS.items()
-            if value == ("day" if row["period"] == "day" else int(row["period"][:-1]))
-        )
-        parameters(item.params, row["params"])
-        run_settings(item.settings, row["settings"])
-        if rolling_info := row["settings"]["statistics"].get("rolling"):
-            item.sweep_id = rolling_info["sweep"]
-    return item
-
-
-def run_settings(item, settings: dict):
-    costs, risk, statistics = settings["costs"], settings["risk"], settings["statistics"]
-    item.deposit.text = costs["deposit"]
-    item.slippage_ticks = costs["slippage_ticks"]
-    item.fee_multiplier.text = str(costs.get("fee_multiplier", "1"))
-    for name in ("max_order_lots", "max_gross_lots", "max_contract_lots"):
-        getattr(item.limits, name).text = risk[name]
-    item.limits.max_working_orders = risk["max_working_orders"]
-    for name in ("max_gross_weight", "max_net_weight", "max_margin_ratio", "min_rebalance_weight"):
-        getattr(item, name).text = risk.get(name, "0")
-    item.periods_per_year = statistics["annual_periods"] or 0
-    item.zero_risk_free_rate = statistics["zero_risk_free"]
-    item.holdout_day = statistics["holdout_day"]
-
-
-def parameters(target, values: dict):
-    """Parameter values into a ParameterValue map; a rolling run's candidate
-    lists are not values of one run."""
-    fields = {bool: "flag", int: "integer", float: "number", str: "text"}
-    for name, value in values.items():
-        if type(value) in fields:
-            setattr(target[name], fields[type(value)], value)
-
-
-class _PooledWorker:
-    """One persistent Lab child process reused across tasks of the same sweep or factor batch."""
-
-    def __init__(self, process):
-        self.process = process
-        self.tail = bytearray()
-        self.drain_task = asyncio.create_task(self._drain_stderr())
-
-    @classmethod
-    async def spawn(cls, module: str, directory: Path, cwd: str) -> "_PooledWorker":
-        process = await asyncio.create_subprocess_exec(
-            *worker.command(module),
-            "--worker",
-            str(directory),
-            cwd=cwd,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        return cls(process)
-
-    async def _drain_stderr(self):
-        while chunk := await self.process.stderr.read(65536):
-            self.tail.extend(chunk)
-            if len(self.tail) > 65536:
-                del self.tail[:-65536]
-
-    def alive(self) -> bool:
-        return self.process.returncode is None
-
-    def terminate(self):
-        if self.alive():
-            self.process.terminate()
-
-    def reset_tail(self):
-        self.tail.clear()
-
-    def error_text(self) -> str:
-        return self.tail.decode(errors="replace").strip()
-
-    async def close_and_wait(self, *, force: bool = False):
-        if force:
-            self.terminate()
-        if self.process.stdin and not self.process.stdin.is_closing():
-            self.process.stdin.close()
-        try:
-            await self.process.wait()
-        finally:
-            await self.drain_task
-
-    def close(self):
-        asyncio.create_task(self.close_and_wait())
-
-    def kill_and_close(self):
-        asyncio.create_task(self.close_and_wait(force=True))
 
 
 class Service:
@@ -597,18 +446,10 @@ class Service:
         repository.delete_source(Path(request.repository), request.path)
 
     async def _acquire_worker(self, pool_map: dict, key: str, module: str, cwd: str) -> _PooledWorker:
-        pool = pool_map.get(key)
-        while pool:
-            candidate = pool.pop()
-            if candidate.alive():
-                return candidate
-            candidate.close()
-        return await _PooledWorker.spawn(module, self.directory, cwd)
+        return await pool.acquire_worker(pool_map, key, module, self.directory, cwd)
 
     async def _close_idle_workers(self, pool_map: dict, key: str, *, force: bool = False):
-        workers = pool_map.pop(key, ())
-        if workers:
-            await asyncio.gather(*(pooled.close_and_wait(force=force) for pooled in workers))
+        await pool.close_idle_workers(pool_map, key, force=force)
 
     async def launch_factor(self, admitted, batch_id: str | None = None):
         """Starts the child of an AdmittedFactor asynchronously, reusing a pooled worker in batches."""
@@ -1428,22 +1269,7 @@ class Service:
         info["finished_ms"] = int(time.time() * 1000)
         self._record_recent(info)
 
-    @staticmethod
-    def _write_task(target, info: dict):
-        target.id = info["id"]
-        target.kind = TASK_KINDS[info["kind"]]
-        target.strategy = info["strategy"]
-        target.symbols.extend(info["symbols"])
-        target.total = info["total"]
-        target.done = info["done"]
-        target.succeeded = info["succeeded"]
-        target.failed = info["failed"]
-        target.running = info["running"]
-        target.queued = info["queued"]
-        target.started_ms = info["started_ms"]
-        target.finished_ms = info["finished_ms"]
-        target.state = STATES[info["state"]]
-        target.error = info["error"]
+    _write_task = staticmethod(wire.write_task)
 
     def _factor_batch_info(self, batch_id: str, meta: dict, stats: dict, running: int, queued: int) -> dict:
         total = meta["total"]
