@@ -1264,9 +1264,10 @@ AccountCommand LiveAccountState::advance_strategy_target(
         if (!strategy_->batch || strategy_->batch->accepted_at != batch_accepted_at)
             co_return;
         const std::string_view msg = error.what();
-        const bool transient_basis = !strategy_->paused && observed([&](const BrokerSnapshot& now) {
-            return authorized(now);
-        })
+        const bool transient_basis = (!strategy_->paused || strategy_->batch->flattening)
+            && observed([&](const BrokerSnapshot& now) {
+                   return authorized(now);
+               })
             && (msg == "order execution basis changed before durable submission; the order was not sent"
                 || msg
                     == "order execution basis changed during durable submission; the order was not sent"

@@ -521,4 +521,7 @@ jobs:
           # its repeated fields through inlined header code; ignore manual
           # poisoning and container annotations, keep heap checks.
           ASAN_OPTIONS: ${{ contains(matrix.sanitizer, 'address') && 'allow_user_poisoning=0:detect_container_overflow=0' || '' }}
-          TSAN_OPTIONS: ${{ matrix.sanitizer == 'thread' && format('suppressions={0}/tests/support/tsan.supp', github.workspace) || '' }}
+          TSAN_OPTIONS: ${{ matrix.sanitizer == 'thread' && format('suppressions={0}/tests/support/tsan.supp:log_path={1}/asterion-tsan', github.workspace, runner.temp) || '' }}
+      - name: Read sanitizer reports from service subprocesses
+        if: failure() && matrix.sanitizer == 'thread'
+        run: find "$RUNNER_TEMP" -maxdepth 1 -name 'asterion-tsan.*' -exec cat {} +
