@@ -3,6 +3,7 @@
 #include <asterion/system/log.hpp>
 #include <asterion/system/process/child.hpp>
 #include <asterion/futures/history_identity.hpp>
+#include <asterion/futures/intraday_bars.hpp>
 #include <asterion/futures/portfolio_targets.hpp>
 #include <algorithm>
 #include <set>
@@ -33,6 +34,11 @@ std::optional<MarketQuote> usable_quote(
         || *quote->last <= Decimal{} || quote->source_ms <= 0 || quote->received_ms <= 0
         || quote->source_ms - wall > 2000 || quote->received_ms > wall
         || quote->source_ms - quote->received_ms > 2000 || quote_age_ms(*quote, wall) >= 10000)
+        return std::nullopt;
+    // Opening call-auction snapshots (e.g. 20:59 / 08:59 / 09:29) fold forward to session open;
+    // withhold strategy execution until continuous trading opens.
+    if (!quote->update_time.empty()
+        && minute_bucket_ms(contract, quote->source_ms) > quote->source_ms)
         return std::nullopt;
     return *quote;
 }
@@ -99,6 +105,26 @@ bool contract_needs_execution(
     if (paused)
         return long_lots > desired_long || short_lots > desired_short;
     return long_lots != desired_long || short_lots != desired_short;
+}
+
+bool contract_has_unreduced_position(
+    const BrokerSnapshot& state,
+    const InstrumentId& id,
+    Decimal target_quantity)
+{
+    Decimal long_lots{}, short_lots{};
+    for (const auto& pos : state.positions) {
+        if (pos.instrument != id)
+            continue;
+        const auto qty = pos.today + pos.yesterday;
+        if (pos.side == Side::buy)
+            long_lots = long_lots + qty;
+        else
+            short_lots = short_lots + qty;
+    }
+    const auto desired_long = std::max(target_quantity, Decimal{});
+    const auto desired_short = std::max(Decimal{} - target_quantity, Decimal{});
+    return long_lots > desired_long || short_lots > desired_short;
 }
 
 bool contract_has_position(const BrokerSnapshot& state, const InstrumentId& id)
@@ -461,6 +487,7 @@ void LiveAccountState::accept_strategy_target(
         }
         StrategyTargetBatch batch;
         batch.accepted_at = now;
+        batch.trading_day = state.trading_day;
         batch.targets = strategy_->held;
         const auto wall = utc_now_ms(*clock_);
         std::set<InstrumentId> recorded_quotes;
@@ -560,10 +587,12 @@ AccountCommand LiveAccountState::advance_strategy_target(
         if (!strategy_->failure.empty())
             throw Error(ErrorCode::conflict, "strategy execution ended: " + strategy_->failure);
         const auto state = trader_->snapshot();
-        if (!authorized(state))
+        if (!authorization_ || failed_)
             throw Error(
                 ErrorCode::unavailable,
                 "strategy account is not authorized and synchronized");
+        if (!authorized(state))
+            co_return;
         auto& batch = *strategy_->batch;
         batch_accepted_at = batch.accepted_at;
         if (!strategy_->weights_validated) {
@@ -621,6 +650,39 @@ AccountCommand LiveAccountState::advance_strategy_target(
         const auto now = steady_now(*clock_);
         const auto wall = utc_now_ms(*clock_);
         if (strategy_->frozen_equity && !strategy_->pending_weights.empty()) {
+            if (strategy_->budget && strategy_->budget->max_margin_ratio > Decimal{}) {
+                std::vector<std::pair<InstrumentId, std::string>> missing_costs;
+                bool querying_costs = false;
+                const auto ensure_cost = [&](const InstrumentId& id) {
+                    const auto cost = std::ranges::find_if(state.costs, [&](const auto& entry) {
+                        return entry.instrument == id;
+                    });
+                    if (cost == state.costs.end()) {
+                        if (const auto* terms = policy_->find(id))
+                            missing_costs.emplace_back(id, terms->product);
+                        querying_costs = true;
+                        return;
+                    }
+                    if (cost->state == BrokerCostsState::querying) {
+                        querying_costs = true;
+                        return;
+                    }
+                    if (cost->state != BrokerCostsState::ready || !cost->costs)
+                        throw Error(
+                            ErrorCode::unavailable,
+                            "strategy execution lacks broker margin rate for " + id.symbol);
+                };
+                for (const auto& [id, weight] : strategy_->pending_weights)
+                    if (weight != Decimal{} && !batch.abandoned.contains(id))
+                        ensure_cost(id);
+                for (const auto& existing : strategy_->held)
+                    if (existing.quantity != Decimal{})
+                        ensure_cost(existing.instrument);
+                if (!missing_costs.empty())
+                    trader_->query_costs(missing_costs);
+                if (querying_costs)
+                    co_return;
+            }
             std::vector<WeightedContract> ready_weights;
             const auto one = Decimal::parse("1");
             for (const auto& [id, weight] : strategy_->pending_weights) {
@@ -889,14 +951,19 @@ AccountCommand LiveAccountState::advance_strategy_target(
         }
         std::vector<PositionTarget> executable_targets;
         bool waiting_unquoted = false;
+        bool unreduced_abandoned = false;
         for (const auto& target : batch.targets) {
-            if (batch.abandoned.contains(target.instrument))
+            if (batch.abandoned.contains(target.instrument)) {
+                if (state.reconciled_for(target.instrument)
+                    && contract_has_unreduced_position(state, target.instrument, target.quantity))
+                    unreduced_abandoned = true;
                 continue;
+            }
             const bool needs = contract_needs_execution(
                 state,
                 target.instrument,
                 target.quantity,
-                strategy_->paused);
+                strategy_->paused || unreduced_abandoned);
             if (!needs) {
                 executable_targets.push_back(target);
                 continue;
@@ -910,11 +977,12 @@ AccountCommand LiveAccountState::advance_strategy_target(
                 waiting_unquoted = true;
             }
         }
+        const bool effective_reduce_only = strategy_->paused || unreduced_abandoned;
         const bool waiting_weights =
             std::ranges::any_of(strategy_->pending_weights, [&](const auto& kv) {
                 if (batch.abandoned.contains(kv.first))
                     return false;
-                return !strategy_->paused || contract_has_position(state, kv.first);
+                return !effective_reduce_only || contract_has_position(state, kv.first);
             });
         const auto plan = plan_strategy_orders(
             executable_targets,
@@ -923,10 +991,29 @@ AccountCommand LiveAccountState::advance_strategy_target(
             !unconfirmed(state).empty());
         if (!waiting_weights && !waiting_unquoted
             && (plan.state == StrategyPlanState::settled
-                || (strategy_->paused && plan.state == StrategyPlanState::opening))) {
+                || (effective_reduce_only && plan.state == StrategyPlanState::opening))) {
+            if (unreduced_abandoned) {
+                const bool withheld_openings = !strategy_->pending_weights.empty()
+                    || plan.state == StrategyPlanState::opening
+                    || std::ranges::any_of(batch.targets, [&](const PositionTarget& target) {
+                           return !batch.abandoned.contains(target.instrument)
+                               && contract_needs_execution(
+                                   state,
+                                   target.instrument,
+                                   target.quantity,
+                                   false);
+                       });
+                strategy_->pending_weights.clear();
+                if (withheld_openings)
+                    strategy_->events.push_back(event(
+                        ::trading::INSTANCE_EVENT_KIND_BATCH_ABANDONED,
+                        "openings withheld: prior reduction did not complete"));
+            }
             strategy_->batch.reset();
             co_return;
         }
+        if (effective_reduce_only && plan.state == StrategyPlanState::opening)
+            co_return;
         if (plan.orders.empty() || (strategy_->paused && plan.state == StrategyPlanState::opening))
             co_return;
         const StrategyOrder* chosen = nullptr;
@@ -1164,6 +1251,81 @@ void LiveAccountState::abandon_strategy_batch(std::string_view reason)
     request_strategy_cancels();
 }
 
+void LiveAccountState::interrupt_strategy_connection(
+    const BrokerSnapshot& state,
+    std::vector<std::pair<InstrumentId, std::string>>& contract_abandons,
+    bool& refresh_strategy_funds)
+{
+    if (!strategy_)
+        return;
+    send_gate_.invalidate();
+    request_strategy_cancels();
+    if (strategy_->batch) {
+        strategy_->batch->quotes.clear();
+        if (state.phase == BrokerPhase::ready && !state.trading_day.empty()
+            && !strategy_->batch->trading_day.empty()
+            && state.trading_day != strategy_->batch->trading_day) {
+            abandon_strategy_batch("account connection changed");
+            strategy_->pending_weights.clear();
+        } else {
+            for (auto it = strategy_->batch->active_orders.begin();
+                it != strategy_->batch->active_orders.end();) {
+                const auto intent = intents_.find(it->second);
+                const auto tw = strategy_->batch->twap.find(it->first);
+                const bool more_twap = tw != strategy_->batch->twap.end()
+                    && (tw->second.slice_active
+                        || tw->second.slices_done + 1 < strategy_->execution.twap_slices);
+                if (!more_twap && intent != intents_.end() && intent->second.terminal
+                    && intent->second.terminal->status == BrokerOrderStatus::filled) {
+                    strategy_->batch->deadlines.erase(it->first);
+                    strategy_->batch->active_order_prices.erase(it->first);
+                    strategy_->batch->active_order_sides.erase(it->first);
+                    strategy_->batch->active_order_sent_at.erase(it->first);
+                    strategy_->batch->reprice_cancelling.erase(it->first);
+                    it = strategy_->batch->active_orders.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            std::set<InstrumentId> started;
+            for (const auto& [id, _] : strategy_->batch->active_orders)
+                started.insert(id);
+            for (const auto& [id, _] : strategy_->batch->deadlines)
+                started.insert(id);
+            for (const auto& id : started)
+                contract_abandons.emplace_back(id, "account connection changed");
+            if (started.empty()) {
+                const bool waiting_weights =
+                    std::ranges::any_of(strategy_->pending_weights, [&](const auto& kv) {
+                        if (strategy_->batch->abandoned.contains(kv.first))
+                            return false;
+                        return !strategy_->paused || contract_has_position(state, kv.first);
+                    });
+                const bool any_target_left = state.phase != BrokerPhase::ready
+                    || std::ranges::any_of(
+                        strategy_->batch->targets,
+                        [&](const PositionTarget& target) {
+                            return !strategy_->batch->abandoned.contains(target.instrument)
+                                && contract_needs_execution(
+                                    state,
+                                    target.instrument,
+                                    target.quantity,
+                                    strategy_->paused);
+                        });
+                if (!waiting_weights && !any_target_left)
+                    strategy_->batch.reset();
+            }
+        }
+    }
+    if (state.phase == BrokerPhase::ready) {
+        strategy_->connection_generation = state.connection_generation;
+        if (strategy_->batch && !strategy_->raw_weights.empty() && !strategy_->frozen_equity) {
+            strategy_->weights_accepted_at = steady_now(*clock_);
+            refresh_strategy_funds = true;
+        }
+    }
+}
+
 void LiveAccountState::abandon_strategy_contract(
     const InstrumentId& contract,
     std::string_view reason)
@@ -1191,23 +1353,54 @@ void LiveAccountState::abandon_strategy_contract(
         contract.venue + "/" + contract.symbol + " abandoned: " + std::string(reason)));
     request_strategy_cancels(contract);
     const auto state = trader_->snapshot();
+    const bool unreduced_abandoned = state.phase == BrokerPhase::ready
+        && std::ranges::any_of(strategy_->batch->targets, [&](const PositionTarget& target) {
+               return strategy_->batch->abandoned.contains(target.instrument)
+                   && state.reconciled_for(target.instrument)
+                   && contract_has_unreduced_position(state, target.instrument, target.quantity);
+           });
+    const bool effective_reduce_only = strategy_->paused || unreduced_abandoned;
     const bool waiting_weights =
         std::ranges::any_of(strategy_->pending_weights, [&](const auto& kv) {
             if (strategy_->batch->abandoned.contains(kv.first))
                 return false;
-            return !strategy_->paused || contract_has_position(state, kv.first);
+            return !effective_reduce_only || contract_has_position(state, kv.first);
         });
-    const bool any_target_left =
-        std::ranges::any_of(strategy_->batch->targets, [&](const PositionTarget& target) {
-            return !strategy_->batch->abandoned.contains(target.instrument)
-                && contract_needs_execution(
-                    state,
-                    target.instrument,
-                    target.quantity,
-                    strategy_->paused);
-        });
-    if (!waiting_weights && !any_target_left)
+    const bool any_target_left = state.phase != BrokerPhase::ready
+        ? std::ranges::any_of(
+              strategy_->batch->targets,
+              [&](const PositionTarget& target) {
+                  return !strategy_->batch->abandoned.contains(target.instrument);
+              })
+        : std::ranges::any_of(strategy_->batch->targets, [&](const PositionTarget& target) {
+              return !strategy_->batch->abandoned.contains(target.instrument)
+                  && contract_needs_execution(
+                      state,
+                      target.instrument,
+                      target.quantity,
+                      effective_reduce_only);
+          });
+    if (!waiting_weights && !any_target_left) {
+        if (unreduced_abandoned) {
+            const bool withheld_openings = !strategy_->pending_weights.empty()
+                || std::ranges::any_of(
+                    strategy_->batch->targets,
+                    [&](const PositionTarget& target) {
+                        return !strategy_->batch->abandoned.contains(target.instrument)
+                            && contract_needs_execution(
+                                state,
+                                target.instrument,
+                                target.quantity,
+                                false);
+                    });
+            strategy_->pending_weights.clear();
+            if (withheld_openings)
+                strategy_->events.push_back(event(
+                    ::trading::INSTANCE_EVENT_KIND_BATCH_ABANDONED,
+                    "openings withheld: prior reduction did not complete"));
+        }
         strategy_->batch.reset();
+    }
 }
 
 void LiveAccountState::pause_strategy(const StrategyAuthorityPtr& authority, bool paused)
@@ -1247,6 +1440,7 @@ void LiveAccountState::flatten_strategy(
     const auto wall = utc_now_ms(*clock_);
     StrategyTargetBatch batch;
     batch.accepted_at = now;
+    batch.trading_day = state.trading_day;
     batch.flattening = true;
     std::set<InstrumentId> flatten_set;
     for (const auto& contract : authority->contracts_)

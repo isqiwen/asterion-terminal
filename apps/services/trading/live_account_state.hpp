@@ -86,6 +86,10 @@ public:
     // Drops the current target batch and cancels its orders once; the instance keeps running.
     void abandon_strategy_batch(std::string_view reason);
     void abandon_strategy_contract(const InstrumentId& contract, std::string_view reason);
+    void interrupt_strategy_connection(
+        const BrokerSnapshot& state,
+        std::vector<std::pair<InstrumentId, std::string>>& contract_abandons,
+        bool& refresh_strategy_funds);
     void request_strategy_cancels(std::optional<InstrumentId> only = std::nullopt);
     bool strategy_cancellation_pending() const;
     AccountCommand cancel_strategy_order();
@@ -233,6 +237,7 @@ private:
         std::map<InstrumentId, std::uint32_t> reprice_counts = {};
         std::set<InstrumentId> reprice_cancelling = {};
         std::map<InstrumentId, TwapProgress> twap = {};
+        std::string trading_day = {};
     };
 
     struct ActiveStrategy

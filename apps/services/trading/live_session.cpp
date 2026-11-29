@@ -1118,6 +1118,7 @@ void LiveAccountState::poll_broker()
     }
     trader_->poll();
     std::vector<std::pair<InstrumentId, std::string>> contract_abandons;
+    bool refresh_strategy_funds = false;
     trader_->observe([&](const BrokerSnapshot& state) {
         if (state.phase == BrokerPhase::ready) {
             was_ready_ = true;
@@ -1135,21 +1136,16 @@ void LiveAccountState::poll_broker()
         if (strategy_
             && (state.phase != BrokerPhase::ready
                 || state.connection_generation != strategy_->connection_generation)) {
-            abandon_strategy_batch("account connection changed");
-            if (state.phase == BrokerPhase::ready)
-                strategy_->connection_generation = state.connection_generation;
+            interrupt_strategy_connection(state, contract_abandons, refresh_strategy_funds);
         }
         if (strategy_ && strategy_->batch) {
             const auto now = steady_now(*clock_);
             for (auto it = strategy_->batch->deadlines.begin();
                 it != strategy_->batch->deadlines.end();) {
-                if (now < it->second) {
-                    ++it;
-                    continue;
-                }
                 const auto& id = it->first;
                 bool settled = false;
-                if (!strategy_->pending_weights.contains(id) && state.reconciled_for(id)
+                if (state.phase == BrokerPhase::ready && !strategy_->pending_weights.contains(id)
+                    && state.reconciled_for(id)
                     && std::ranges::none_of(state.orders, [&](const BrokerOrder& o) {
                            return working(o.status) && o.instrument == id;
                        })) {
@@ -1178,9 +1174,16 @@ void LiveAccountState::poll_broker()
                     }
                 }
                 if (settled) {
+                    strategy_->batch->active_orders.erase(id);
+                    strategy_->batch->active_order_prices.erase(id);
+                    strategy_->batch->active_order_sides.erase(id);
+                    strategy_->batch->active_order_sent_at.erase(id);
+                    strategy_->batch->reprice_cancelling.erase(id);
                     it = strategy_->batch->deadlines.erase(it);
-                } else {
+                } else if (now >= it->second) {
                     contract_abandons.emplace_back(id, "strategy target expired before completion");
+                    ++it;
+                } else {
                     ++it;
                 }
             }
@@ -1283,6 +1286,8 @@ void LiveAccountState::poll_broker()
     });
     for (const auto& [contract, reason] : contract_abandons)
         abandon_strategy_contract(contract, reason);
+    if (refresh_strategy_funds)
+        trader_->refresh_account();
 }
 
 void LiveAccountState::check_terminal(const TerminalOrder& order, const Intent& intent)

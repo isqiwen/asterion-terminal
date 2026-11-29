@@ -1673,3 +1673,160 @@ TEST_F(StrategyTarget, DeliveryMonthAbandonsContractWithoutStoppingInstance)
         return ev.text().find("delivery month") != std::string::npos;
     }));
 }
+
+TEST_F(
+    StrategyTarget,
+    PreOpenCallAuctionWaitsForContinuousTradingAndOvernightReconnectPreservesMorningLegs)
+{
+    // 2026-09-28 20:59:05 Beijing (12:59:05 UTC): inside the 20:55-21:00 night auction quiet minute.
+    constexpr std::int64_t auction_ms = 1790600345000LL;
+    test_clock->advance(std::chrono::milliseconds(auction_ms - utc_now_ms(*test_clock)));
+
+    auto m = manifest(4);
+    auto lh = contract("lh2611", "lh", "2026-11");
+    lh["venue"] = "DCE";
+    auto idx = contract("IF2612", "IF", "2026-12");
+    idx["venue"] = "CFFEX";
+    m["policy"]["contracts"].push_back(lh);
+    m["policy"]["contracts"].push_back(idx);
+    m["policy"]["risk"]["max_gross_quantity"] = "20";
+    m["policy"]["risk"]["max_contract_quantity"] = "10";
+    m["policy"]["risk"]["max_order_quantity"] = "5";
+
+    LiveSession session(directory.path, ASTERION_TEST_CTP_TRADER, owners.path, m);
+    ASSERT_EQ(ready(session).at("phase"), "ready");
+    act(session, authorize());
+    exchange.call<void (*)(double)>("asterion_fake_trader_balance", 350000.0);
+
+    const std::vector<InstrumentId> selected{
+        {"SHFE", "rb2610"},
+        {"DCE", "lh2611"},
+        {"CFFEX", "IF2612"}
+    };
+    auto owner = session
+                     .register_strategy(
+                         "overnight-run",
+                         selected,
+                         asterion::trading::StrategyWeightBudget{
+                             Decimal::parse("2"),
+                             Decimal::parse("2"),
+                             Decimal::parse("0.5"),
+                             Decimal::parse("0.01")
+                         })
+                     .get();
+
+    ::strategy::Decision decision;
+    decision.set_sequence(1);
+    decision.set_ready(true);
+    for (const auto& [id, w] : std::vector<std::pair<InstrumentId, const char*>>{
+             {{"SHFE", "rb2610"}, "0.2"},
+             {{"DCE", "lh2611"}, "0.2"},
+             {{"CFFEX", "IF2612"}, "-0.2"}
+         }) {
+        auto* item = decision.add_targets();
+        item->mutable_instrument()->set_exchange(id.venue);
+        item->mutable_instrument()->set_symbol(id.symbol);
+        item->mutable_weight()->set_text(w);
+    }
+
+    // 20:59:05 auction snapshot with zero ask depth must neither submit nor abandon rb2610.
+    auto auction_q = quote();
+    auction_q.update_time = "20:59:05";
+    auction_q.ask.reset();
+    auction_q.ask_quantity = 0;
+    session.accept_target(owner, decision, {auction_q});
+    for (int i = 0; i < 5; ++i) {
+        test_clock->advance(200ms);
+        auction_q.source_ms = auction_q.received_ms = utc_now_ms(*test_clock);
+        session.advance_target(owner, {auction_q}).get();
+    }
+    EXPECT_TRUE(session.snapshot().at("orders").empty());
+    EXPECT_TRUE(session.strategy_events(owner).empty());
+
+    // Advance 56s to 21:00:02 continuous night trading: rb2610 sizes +2 lots and fills.
+    test_clock->advance(56s);
+    auto night_q = quote();
+    night_q.update_time = "21:00:02";
+    session.advance_target(owner, {night_q}).get();
+    const auto after_night = progress(session, owner, filled(1));
+    ASSERT_EQ(after_night.at("orders").size(), 1U);
+    EXPECT_EQ(after_night.at("orders")[0].at("symbol"), "rb2610");
+    EXPECT_EQ(decimal(after_night.at("orders")[0].at("quantity")), "2");
+
+    // Simulate 02:30 overnight broker maintenance disconnect & reconnect on the same trading day.
+    exchange.call<void (*)()>("asterion_fake_trader_reconnect");
+    ASSERT_EQ(ready(session).at("phase"), "ready");
+    EXPECT_TRUE(session.strategy_failure(owner).empty());
+
+    // Advance to 09:00:02 and 09:30:02: preserved pending_weights for lh2611 and IF2612 still execute!
+    test_clock->advance(12h);
+    auto lh_q = quote();
+    lh_q.instrument = {"DCE", "lh2611"};
+    lh_q.update_time = "09:00:02";
+    session.advance_target(owner, {lh_q}).get();
+    const auto after_morning = progress(session, owner, filled(2));
+    ASSERT_EQ(after_morning.at("orders").size(), 2U);
+    EXPECT_EQ(after_morning.at("orders")[1].at("symbol"), "lh2611");
+
+    test_clock->advance(30min);
+    auto if_q = quote();
+    if_q.instrument = {"CFFEX", "IF2612"};
+    if_q.update_time = "09:30:02";
+    session.advance_target(owner, {if_q}).get();
+    const auto after_cffex = progress(session, owner, filled(3));
+    ASSERT_EQ(after_cffex.at("orders").size(), 3U);
+    EXPECT_EQ(after_cffex.at("orders")[2].at("symbol"), "IF2612");
+    EXPECT_EQ(after_cffex.at("orders")[2].at("side"), "sell");
+    EXPECT_EQ(decimal(after_cffex.at("orders")[2].at("quantity")), "2");
+}
+
+TEST_F(StrategyTarget, AbandonedReductionWithholdsDependentOpeningsToPreventDoubleExposure)
+{
+    auto m = manifest(4);
+    m["policy"]["contracts"].push_back(contract("rb2701", "rb", "2027-01"));
+    m["policy"]["risk"]["max_gross_quantity"] = "10";
+    m["policy"]["risk"]["max_contract_quantity"] = "5";
+    m["policy"]["risk"]["max_order_quantity"] = "5";
+
+    LiveSession session(directory.path, ASTERION_TEST_CTP_TRADER, owners.path, m);
+    ASSERT_EQ(ready(session).at("phase"), "ready");
+    act(session, authorize());
+
+    // Seed +2 long on outgoing rb2610.
+    act(session, submit("seed.old", "2", "3501", "rb2610"));
+    ASSERT_EQ(held(wait_for(session, filled(1))), "2");
+
+    auto owner =
+        session.register_strategy("roll-lock", {{"SHFE", "rb2610"}, {"SHFE", "rb2701"}}).get();
+    ::strategy::Decision roll;
+    roll.set_sequence(1);
+    roll.set_ready(true);
+    auto* close_old = roll.add_targets();
+    close_old->mutable_instrument()->set_exchange("SHFE");
+    close_old->mutable_instrument()->set_symbol("rb2610");
+    close_old->set_lots(0);
+    auto* open_new = roll.add_targets();
+    open_new->mutable_instrument()->set_exchange("SHFE");
+    open_new->mutable_instrument()->set_symbol("rb2701");
+    open_new->set_lots(2);
+
+    // Outgoing rb2610 is limit-down locked (no bid), while rb2701 has a normal book.
+    auto old_locked = quote();
+    old_locked.bid.reset();
+    old_locked.bid_quantity = 0;
+    auto new_liquid = quote();
+    new_liquid.instrument = {"SHFE", "rb2701"};
+
+    session.accept_target(owner, roll, {old_locked, new_liquid});
+    session.advance_target(owner, {old_locked, new_liquid}).get();
+
+    // rb2610 reduction is abandoned AND rb2701 opening is withheld so exposure stays +2, never +4.
+    session.advance_target(owner, {new_liquid}).get();
+    const auto after_lock = session.snapshot();
+    EXPECT_EQ(after_lock.at("orders").size(), 1U);
+    EXPECT_EQ(held(after_lock), "2");
+    const auto events = session.strategy_events(owner);
+    EXPECT_TRUE(std::ranges::any_of(events, [](const auto& ev) {
+        return ev.text().find("openings withheld") != std::string::npos;
+    }));
+}

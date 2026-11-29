@@ -354,9 +354,17 @@ def run_daily_portfolio(base_dir: Path):
             seconds=20,
         )
 
-        # Wait > 10.5s past the 21:00 decision so any global 10s batch timer would have expired,
-        # then stream 09:00 morning-only contracts (excluding zero-weight zero-position lc2701!).
+        # Wait > 10.5s past the 21:00 decision and simulate an overnight CTP maintenance
+        # disconnect/reconnect on the same trading day before 09:00 morning contracts open.
         time.sleep(10.5)
+        disconnect_gate = trader_flow / "disconnect"
+        disconnect_gate.write_text("1")
+        until(
+            lambda: account_snapshot(host),
+            lambda s: s.broker_state != trading.BROKER_STATE_READY,
+        )
+        disconnect_gate.unlink()
+        account_ready(host)
         morning_quoted = [c for c in MORNING_CONTRACTS if c[1] != "lc2701"]
         append_ticks(md_flow, morning_quoted, "20260930", 100)
         expected_after_morning = {
