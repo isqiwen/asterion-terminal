@@ -414,6 +414,7 @@ class Repository(unittest.TestCase):
         entries = {entry.id: entry for entry in listed.factors}
         self.assertEqual(sorted(entries), [
             "fundamentals.inventory_change", "fundamentals.inventory_zscore",
+            "fundamentals.member_concentration_divergence",
             "fundamentals.member_net_change", "fundamentals.member_net_ratio",
             "fundamentals.receipt_change", "fundamentals.receipt_to_oi", "fundamentals.receipt_zscore",
             "liquidity.chaikin_money_flow", "liquidity.corwin_schultz_spread", "liquidity.money_flow_index",

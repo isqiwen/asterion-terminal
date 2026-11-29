@@ -112,6 +112,26 @@ def _extract_live_window(
                     if bar.HasField("far_return")
                     else None
                 ),
+                "receipt_volume": (
+                    reconcile_live.wire_decimal(bar.receipt_volume)
+                    if bar.HasField("receipt_volume")
+                    else None
+                ),
+                "member_long": (
+                    reconcile_live.wire_decimal(bar.member_long)
+                    if bar.HasField("member_long")
+                    else None
+                ),
+                "member_short": (
+                    reconcile_live.wire_decimal(bar.member_short)
+                    if bar.HasField("member_short")
+                    else None
+                ),
+                "inventory_total": (
+                    reconcile_live.wire_decimal(bar.inventory_total)
+                    if bar.HasField("inventory_total")
+                    else None
+                ),
             }
         if decision is not None:
             targets = {}
@@ -454,6 +474,7 @@ def reconcile_records(
         end_ms: val for end_ms, val in replayed["decisions"].items()
         if window["first_ms"] <= end_ms <= window["last_ms"]
     }
+    has_pit_snapshot = bool(instance.HasField("warmup") and instance.warmup.pit_snapshots)
     bar_summary, bar_diffs = reconcile_diff.compare_bar_maps(
         window["step_bars"],
         bt_step_bars,
@@ -461,6 +482,7 @@ def reconcile_records(
         volume_tol,
         roll_yield_tol,
         include_series_fields=True,
+        include_pit_fields=has_pit_snapshot,
         cold_start_ms=steps[0][1].bars[0].end_ms if window["warmup_steps"] == 0 else None,
     )
     bar_diff_times = {item["end_ms"] for item in bar_diffs}

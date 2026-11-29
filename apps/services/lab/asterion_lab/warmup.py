@@ -7,7 +7,7 @@ import math
 import re
 
 from asterion.common_pb2 import Instrument, Period
-from asterion.strategy_pb2 import Bar, Warmup
+from asterion.strategy_pb2 import Bar, PitProductSnapshot, Warmup
 
 from asterion_lab import chart, dominant, pit
 
@@ -89,6 +89,20 @@ def update_batch_digest(digest, batch):
             f"{bar.volume}|{bar.open_interest.text}{suffix}\n"
         )
         digest.update(line.encode())
+
+
+def update_pit_snapshot_digest(digest, snap: PitProductSnapshot):
+    rv_txt = snap.receipt_volume.text if snap.HasField("receipt_volume") else ""
+    ml_txt = snap.member_long.text if snap.HasField("member_long") else ""
+    ms_txt = snap.member_short.text if snap.HasField("member_short") else ""
+    inv_txt = snap.inventory_total.text if snap.HasField("inventory_total") else ""
+    line = (
+        f"pit|{snap.exchange}/{snap.product}"
+        f"|rv={rv_txt}@{snap.receipt_day}@{snap.receipt_available_ms}"
+        f"|ml={ml_txt}@ms={ms_txt}@{snap.member_day}@{snap.member_available_ms}"
+        f"|inv={inv_txt}@{snap.inventory_day}@{snap.inventory_available_ms}\n"
+    )
+    digest.update(line.encode())
 
 
 def build_warmup(request, *, dataset, data_version) -> Warmup:
@@ -452,6 +466,36 @@ def build_warmup(request, *, dataset, data_version) -> Warmup:
                     break
             for bar in bars[-request.max_bars :]:
                 grouped[bar.end_ms][index] = bar
+        pit_entries = []
+        if period == "day":
+            pit_products = sorted(
+                {(c.split("/")[0], c.split("/")[1]) for c in contracts},
+                key=lambda item: f"{item[0]}/{item[1]}",
+            )
+            for ex, prod in pit_products:
+                snap_data = exchange_pit(ex).latest_snapshot(prod)
+                if not snap_data:
+                    continue
+                snap_kwargs = {"exchange": ex, "product": prod}
+                if "receipt" in snap_data:
+                    r_avail, r_day, r_val = snap_data["receipt"]
+                    snap_kwargs["receipt_volume"] = _decimal(dominant.rounded(Decimal(f"{r_val:.8f}")))
+                    snap_kwargs["receipt_day"] = r_day
+                    snap_kwargs["receipt_available_ms"] = r_avail
+                if "member" in snap_data:
+                    m_avail, m_day, ml_val, ms_val = snap_data["member"]
+                    if ml_val is not None:
+                        snap_kwargs["member_long"] = _decimal(dominant.rounded(Decimal(f"{ml_val:.8f}")))
+                    if ms_val is not None:
+                        snap_kwargs["member_short"] = _decimal(dominant.rounded(Decimal(f"{ms_val:.8f}")))
+                    snap_kwargs["member_day"] = m_day
+                    snap_kwargs["member_available_ms"] = m_avail
+                if "inventory" in snap_data:
+                    i_avail, i_day, i_val = snap_data["inventory"]
+                    snap_kwargs["inventory_total"] = _decimal(dominant.rounded(Decimal(f"{i_val:.8f}")))
+                    snap_kwargs["inventory_day"] = i_day
+                    snap_kwargs["inventory_available_ms"] = i_avail
+                pit_entries.append(PitProductSnapshot(**snap_kwargs))
     if not grouped:
         raise ValueError("no stored bars for the requested warmup instruments")
     warmup = Warmup(dataset_version=version.identity)
@@ -461,5 +505,9 @@ def build_warmup(request, *, dataset, data_version) -> Warmup:
         for index in sorted(grouped[end_ms]):
             batch.bars.add().CopyFrom(grouped[end_ms][index])
         update_batch_digest(digest, batch)
+    for snap in pit_entries:
+        added = warmup.pit_snapshots.add()
+        added.CopyFrom(snap)
+        update_pit_snapshot_digest(digest, added)
     warmup.sha256 = digest.hexdigest()
     return warmup

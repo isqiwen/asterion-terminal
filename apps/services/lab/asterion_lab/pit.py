@@ -227,6 +227,37 @@ class ExchangePit:
             out_s[valid] = p_arr[sel, 1]
         return out_l, out_s
 
+    def latest_snapshot(self, product: str) -> dict | None:
+        """Latest available PIT fundamental entries for `product` across receipts, members and inventory."""
+        if self.empty():
+            return None
+        out: dict = {}
+        r_tl = self._receipts.get(product)
+        if r_tl and r_tl[0] and math.isfinite(r_tl[2][-1]):
+            out["receipt"] = (
+                int(r_tl[0][-1]),
+                datetime.date.fromordinal(int(r_tl[1][-1])).isoformat(),
+                float(r_tl[2][-1]),
+            )
+        m_tl = self._members.get(product)
+        if m_tl and m_tl[0]:
+            ml, ms = m_tl[2][-1]
+            if math.isfinite(ml) or math.isfinite(ms):
+                out["member"] = (
+                    int(m_tl[0][-1]),
+                    datetime.date.fromordinal(int(m_tl[1][-1])).isoformat(),
+                    float(ml) if math.isfinite(ml) else None,
+                    float(ms) if math.isfinite(ms) else None,
+                )
+        i_tl = self._inventory.get(product)
+        if i_tl and i_tl[0] and math.isfinite(i_tl[2][-1]):
+            out["inventory"] = (
+                int(i_tl[0][-1]),
+                datetime.date.fromordinal(int(i_tl[1][-1])).isoformat(),
+                float(i_tl[2][-1]),
+            )
+        return out or None
+
     @staticmethod
     def _latest(table: dict, product: str, day_ord: int, bar_end_ms: int, max_age_days: int):
         timeline = table.get(product)

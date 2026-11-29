@@ -410,5 +410,6 @@
   "账本异常，账户已进入恢复模式并停止常规操作，请检查交易主机后重新打开会话。": "Ledger anomaly detected; the account entered recovery mode and halted routine actions. Inspect the trading host before reopening the session.",
   "必需输入：{fields}": "Required inputs: {fields}",
   "当前交易服务不提供实时基本面字段（{fields}），无法启动。": "Trading does not provide live fundamental fields ({fields}); this strategy cannot start live.",
+  "日频基本面策略（{fields}）须填写历史预热 K 线数以加载盘后固定版本 PIT 快照。": "Daily fundamental strategies ({fields}) require historical warmup bars to load a pinned post-close PIT snapshot.",
   "该策略依赖主力连续字段（{fields}），请选择品种主力连续。": "This strategy requires dominant-series fields ({fields}); select dominant product series instead of fixed contracts."
 }

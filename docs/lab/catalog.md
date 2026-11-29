@@ -65,6 +65,7 @@
 | `fundamentals.receipt_zscore` | PIT 注册标准仓单量相对窗口分布的样本 Z-Score | w |
 | `fundamentals.member_net_ratio` | PIT 前排会员净多空失衡 `(多 − 空) / (多 + 空)` 窗口均值 | w |
 | `fundamentals.member_net_change` | PIT 前排会员净多空失衡相对 L 根前的变化 | L + 1 |
+| `fundamentals.member_concentration_divergence` | PIT 前排会员净持仓占全市场持仓量之比 `(多 − 空) / open_interest` 窗口均值 | w |
 | `fundamentals.inventory_change` | PIT 周度交易所总库存相对 L 根前的变化率 | L + 1 |
 | `fundamentals.inventory_zscore` | PIT 周度交易所总库存相对窗口分布的样本 Z-Score | w |
 
@@ -97,10 +98,15 @@
 | `risk_premia.SectorNeutralRank` | 动量、偏度与可选 carry 混合后按中国期货板块去均值并约束板块总敞口 |
 | `fundamentals.InventoryCarryRank` | PIT 仓单/库存稀缺度（`-zscore`，仓单缺测时回退周度库存）与 carry 截面排名混合 |
 | `fundamentals.MemberFlowRank` | PIT 前排会员净多空失衡水平与变化率截面排名混合 |
+| `fundamentals.MemberConcentrationRank` | PIT 前排会员净集中度（按全市场持仓量归一）与净多空失衡变化率截面排名混合 |
 | `trend.VolatilityTargetMomentum` | 时间序列动量，按实现波动率缩放并约束单品种与总权重 |
 | `trend.MultiHorizonTrend` | 三档 EWMAC（`fast/4×`、`2×/8×`、`4×/16×`）经 `tanh` 压缩与 EWMA 波动率目标化，配板块上限与换手死区 |
+| `trend.CovarianceTargetTrend` | 三档 EWMAC 预测经 Ledoit–Wolf 收缩协方差矩阵做组合级波动率目标化，自动缩减同向高相关品种集中风险 |
 | `trend.TurningPointMomentum` | 快慢平均收益符号混合，等权时方向分歧处空仓 |
 | `pairs.KalmanPairs` | 双品种对数价格 2 状态 Kalman 动态对冲价差套利，含 Z-Score 开平仓、止损与可选 OU 半衰期过滤 |
+| `spreads.VirtualSteelMargin` | 虚拟钢厂高炉利润（`rb/hc − 1.6×i − 0.5×j`）均值回复，按化学计量名义金额配权保证物理吨数比 |
+| `spreads.SoyCrushMargin` | 大豆压榨盘面毛利（`0.785×m + 0.185×y − b/a`）均值回复，按压榨产率名义金额配权 |
+| `spreads.MtoSpread` | 甲醇制烯烃加工价差（`pp/l − 3.0×ma`）均值回复，按合成单耗名义金额配权 |
 | `composite.MultiFactorRank` | 动量、短期反转与持仓量变化复合排序 |
 | `composite.CompositePortfolio` | `MultiFactorRank` 趋势分支与 `CarryRank` 展期收益分支合成 |
 | `composite.RiskParityPortfolio` | `MultiFactorRank`、`CarryRank`、`BasisMomentumRank` 与 `SkewnessRank` 四分支按因果 HRP / ERC 动态配置风险预算，配板块上限与换手死区 |
@@ -115,8 +121,8 @@
 | --- | --- |
 | 截面排序（`risk_premia.*`、`fundamentals.*`、`panel.*`） | 仅在全池具备完整 K 线的共同观察时点推进；排序前剔除缺测、零波动与未过量仓过滤品种，多空各选 `count` 个、各配 `gross_weight / 2` 并按逆波动加权（`DualMomentum` 另按绝对收益过滤、`SectorNeutralRank` 板块内去均值与限额；carry / basis-momentum 须用主力连续） |
 | 简单动量排序（`MomentumRank`） | 按入选品种 `weight` 汇总预算，开启 `volatility` 后全池按逆波动分配并向零舍入 |
-| 时序趋势（`trend.*`） | 按共同观察时点推进；`VolatilityTargetMomentum` / `MultiHorizonTrend`（三档 EWMAC 随机游走归一 + `tanh` 压缩）按目标年化波动配权并受单品/板块/总权重裁剪；`TurningPointMomentum` 方向分歧时空仓 |
-| 配对与风险平价（`pairs.*`、`composite.*`） | `KalmanPairs` 仅接受两品种，对数价起点归零保换月不变，按动态对冲比 $\beta_t > 0$ 分权；`RiskParityPortfolio` 通过 `CombinedStrategy` 在因果代理收益上以 Ledoit–Wolf 收缩协方差求 HRP / ERC 权重 |
+| 时序趋势（`trend.*`） | 按共同观察时点推进；`VolatilityTargetMomentum` / `MultiHorizonTrend` 按单品波动目标配权，`CovarianceTargetTrend` 按 Ledoit–Wolf 收缩协方差目标化组合整体波动，均受单品/板块/总权重裁剪；`TurningPointMomentum` 方向分歧时空仓 |
+| 配对、产业链与风险平价（`pairs.*`、`spreads.*`、`composite.*`） | `KalmanPairs` 仅接受两品种，对数价起点归零保换月不变，按动态对冲比 $\beta_t > 0$ 分权；`spreads.*` 按工艺吨数比 $\nu_k P_k$ 分配名义权重使跨交易所不同合约乘数精确落回物理计量比；`RiskParityPortfolio` 通过 `CombinedStrategy` 在因果代理收益上以 Ledoit–Wolf 收缩协方差求 HRP / ERC 权重 |
 
 ## 论文来源与期货适配
 
@@ -133,6 +139,7 @@
 | Rogers、Satchell，[Estimating Variance From High, Low and Closing Prices](https://doi.org/10.1214/aoap/1177005835)，AAP 1991 | `rogers_satchell_volatility` | 实现式 (3.1) 允许非零漂移的连续路径估计式 |
 | Jegadeesh、Titman，[Returns to Buying Winners and Selling Losers](https://doi.org/10.1111/j.1540-6261.1993.tb04702.x)，JF 1993；Miffre、Rallis，[Momentum strategies in commodity futures markets](https://doi.org/10.1016/j.jbankfin.2006.10.020)，JBF 2007 | `skip_momentum`、`MomentumRank`、`DualMomentum` | 期货共同观察 K 线截面动量排序，支持跳过近期反转段与逆波动配权 |
 | Bessembinder、Seguin，[Price Volatility, Trading Volume, and Market Depth: Evidence from Futures Markets](https://doi.org/10.2307/2331149)，JFQA 1993 | `oi_price_confirmation` | 以收益符号乘以单根持仓量变化率的窗口均值度量顺势增仓确认度 |
+| Simon，[The Soybean Crush Spread](https://doi.org/10.1002/(SICI)1096-9934(199905)19:3<271::AID-FUT2>3.0.CO;2-B)，JFM 1999；Girma、Paulson，[Risk Arbitrage Opportunities in Petroleum Futures Spreads](https://doi.org/10.1002/(SICI)1096-9934(199912)19:8<931::AID-FUT5>3.0.CO;2-L)，JFM 1999；Gatev、Goetzmann、Rouwenhorst，[Pairs Trading](https://doi.org/10.1093/rfs/hhj020)，RFS 2006 | `VirtualSteelMargin`、`SoyCrushMargin`、`MtoSpread` | 适配中国黑色高炉利润、大豆压榨与 MTO 工艺吨数比，以前一窗口因果 Z-Score、止损与可选 OU 半衰期驱动多腿统计套利 |
 | Yang、Zhang，[Drift-Independent Volatility Estimation Based on High, Low, Open, and Close Prices](https://doi.org/10.1086/209650)，JB 2000 | `yang_zhang_volatility` | 合并式 (7)、(18) 的开盘跳空与日内波动，改为可配置 K 线窗口 |
 | Amihud，[Illiquidity and stock returns](https://doi.org/10.1016/S1386-4181(01)00024-6)，JFM 2002 | `return_per_volume` | 式 (1) 改为按期货成交手数计算（非成交金额），跨品种受合约乘数影响 |
 | Acerbi、Tasche，[On the coherence of expected shortfall](https://doi.org/10.1016/S0378-4266(02)00283-2)，JBF 2002 | `expected_shortfall` | 实现式 (3.2) 有限样本经验尾部均值取负 |
@@ -153,7 +160,8 @@
 | Fernandez-Perez 等，[The Skewness of Commodity Futures Returns](https://doi.org/10.1016/j.jbankfin.2017.06.015)，JBF 2018 | `realized_skewness`、`SkewnessRank`、`SectorNeutralRank` | 保留多负偏度、空正偏度方向，支持可调窗口、尾部个数与侧内逆波动权重 |
 | Boons、Prado，[Basis-Momentum](https://doi.org/10.1111/jofi.12738)，JF 2019 | `basis_momentum`、`BasisMomentumRank` | 实现式 (2) 近远月累计收益差，输入改为同合约单根收益 `near_return` / `far_return`，窗口可配置 |
 | Lou、Polk、Skouras，[A tug of war: Overnight versus intraday expected returns](https://doi.org/10.1016/j.jfineco.2019.03.011)，JFE 2019 | `overnight_return`、`intraday_return` | 实现式 (1)–(2) 隔夜跳空与日内收益分解，扩展至期货夜盘/日盘开收盘口径 |
-| Kang、Rouwenhorst、Tang，[A Tale of Two Premiums: The Role of Hedgers and Speculators in Commodity Futures Markets](https://doi.org/10.1111/jofi.12845)，JF 2020 | `member_net_ratio`、`member_net_change`、`MemberFlowRank` | 改用中国交易所 PIT 前排会员多空持仓失衡水平与变化替代 CFTC 商业/非商业分类持仓 |
+| Kang、Rouwenhorst、Tang，[A Tale of Two Premiums: The Role of Hedgers and Speculators in Commodity Futures Markets](https://doi.org/10.1111/jofi.12845)，JF 2020；Fan、Mo、Zhang，[Informed Trading in Commodity Futures Markets](https://doi.org/10.1002/fut.22337)，JFM 2022 | `member_net_ratio`、`member_net_change`、`member_concentration_divergence`、`MemberFlowRank`、`MemberConcentrationRank` | 改用中国交易所 PIT 前排会员多空失衡、变化率及按全市场持仓量归一的席位净集中度替代 CFTC 分类持仓 |
+| Baltas、Kosowski，[Demystifying Time-Series Momentum Strategies](https://ssrn.com/abstract=2140091)，2020；Harvey 等，[The Impact of Volatility Targeting](https://doi.org/10.3905/jpm.2018.45.1.014)，JPM 2018；Ledoit、Wolf 2004 | `asterion_strategy.cov_vol_target_weights`、`CovarianceTargetTrend` | 用 Ledoit–Wolf 收缩协方差矩阵联合缩放多品种趋势预测，抑制同板块正相关集中风险 |
 | Gu、Kelly、Xiu，[Empirical Asset Pricing via Machine Learning](https://doi.org/10.1093/rfs/hhaa009)，RFS 2020 | `PanelRidgeRank` | 采用式 (4)、(7)、(8) 跨资产合并损失与岭惩罚，输入改为期货价量仓及可选 carry，滚动重估共享参数 |
 | Goulding、Harvey、Mazzoleni，[Momentum Turning Points](https://doi.org/10.1016/j.jfineco.2023.05.007)，JFE 2023 | `blended_momentum`、`TurningPointMomentum` | 实现式 (11) 静态快慢符号混合；将股票月度超额收益改为期货 K 线简单收益，窗口与混合权重可配置 |
 | Kelly、Malamud、Zhou，[The Virtue of Complexity in Return Prediction](https://doi.org/10.1111/jofi.13298)，JF 2024 | `RandomFeatureForecast`、`PanelRandomFeatureRank`（配线性岭回归基线） | 实现式 (20) 高斯投影 sin/cos 特征与滚动岭回归；改用期货特征、保留未惩罚截距，单品种输出手数、面板输出组合权重 |

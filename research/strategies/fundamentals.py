@@ -3,7 +3,13 @@ import numpy as np
 
 from asterion_strategy import cross_section_rank
 
-from factors.fundamentals import inventory_zscore, member_net_change, member_net_ratio, receipt_zscore
+from factors.fundamentals import (
+    inventory_zscore,
+    member_concentration_divergence,
+    member_net_change,
+    member_net_ratio,
+    receipt_zscore,
+)
 from factors.term_structure import roll_yield_carry
 from strategies.risk_premia import _Ranked
 
@@ -89,3 +95,42 @@ class MemberFlowRank(_Ranked):
         l_rank = cross_section_rank({s: level[s] for s in common})
         c_rank = cross_section_rank({s: change[s] for s in common})
         return {s: share * l_rank[s] + (1.0 - share) * c_rank[s] for s in common}
+
+
+# Kang, Rouwenhorst & Tang (2020), "A Tale of Two Premiums: The Role of Hedgers and Speculators in Commodity Futures Markets", JF 75(1), 377-417: https://doi.org/10.1111/jofi.12845
+# Fan, Mo & Zhang (2022), "Informed Trading in Commodity Futures Markets", Journal of Futures Markets 42(8), 1515-1540: https://doi.org/10.1002/fut.22337
+# Adaptation: cross-sectional blend of OI-scaled top-member seat concentration (`member_concentration_divergence`) and net imbalance momentum (`member_net_change`).
+class MemberConcentrationRank(_Ranked):
+    """Long futures with high OI-normalized top-member long concentration and rising net flow."""
+    params = {**_Ranked.params, "window": 10, "change_lookback": 10, "concentration_share": 0.6}
+    required_fields = ("member_long", "member_short")
+    factor_extra_bar = 0
+
+    def __init__(self, **values):
+        super().__init__(**values)
+        p = self.params
+        if p["change_lookback"] < 1 or not 0 <= p["concentration_share"] <= 1:
+            raise ValueError("invalid member-concentration parameters")
+        self.need = max(p["window"], p["change_lookback"] + 1, p["volatility"] + 1)
+
+    def scores(self, data):
+        p = self.params
+        share = p["concentration_share"]
+        conc, change = {}, {}
+        for s, row in data.items():
+            cv = member_concentration_divergence(
+                row["member_long"], row["member_short"], row["open_interest"], p["window"]
+            )[-1]
+            if np.isfinite(cv):
+                conc[s] = cv
+            ch = member_net_change(row["member_long"], row["member_short"], p["change_lookback"])[-1]
+            if np.isfinite(ch):
+                change[s] = ch
+        if share == 1.0:
+            return cross_section_rank(conc)
+        if share == 0.0:
+            return cross_section_rank(change)
+        common = set(conc) & set(change)
+        c_rank = cross_section_rank({s: conc[s] for s in common})
+        m_rank = cross_section_rank({s: change[s] for s in common})
+        return {s: share * c_rank[s] + (1.0 - share) * m_rank[s] for s in common}

@@ -871,6 +871,200 @@ class ReconcileTest(unittest.TestCase):
         self.assertEqual(socket_resp.WhichOneof("result"), "reconcile_live", socket_resp)
         self.assertTrue(socket_resp.reconcile_live.ok, socket_resp.reconcile_live.report)
 
+    def test_daily_warmup_pit_snapshots_enrich_live_bars_and_reconcile_zero_diff(self):
+        import datetime
+        from asterion.lab_pb2 import BuildWarmup, WarmupInstrument
+        from asterion_lab import warmup as lab_warmup
+        from warehouse_writer import SCHEMAS
+
+        # Build a separate Warehouse whose daily prices end at DAYS[-2] for pre-open warmup,
+        # then advance to `full_version` (adding DAYS[-1] daily prices + post-close 18:00 reports).
+        pit_wh_dir = self.root / "lab-pit-wh"
+        pit_wh_dir.mkdir()
+        rows_pre = []
+        from warehouse_fixture import closes, contract_row, daily, FIRST, price_tick, settlement
+        all_closes = closes(len(DAYS))
+        for i, (day, close) in enumerate(zip(DAYS[:-1], all_closes[:-1])):
+            rows_pre.append(daily("SHFE/rb/2026-05", day, close, 1000 if i < 15 else 100))
+            rows_pre.append(daily("SHFE/rb/2026-10", day, close + 20, 500 if i < 15 else 2000))
+        w_pre = Warehouse(pit_wh_dir).writer()
+        w_pre.partitions.clear()
+        cal_days = [FIRST + datetime.timedelta(days=n) for n in range((DAYS[-1] - FIRST).days + 1)]
+        w_pre.put_rows("calendar/SHFE/2026", "calendar", [
+            dict(exchange="SHFE", day=d.isoformat(), open=d in DAYS, previous_trading_day=None) for d in cal_days
+        ])
+        w_pre.put_rows("contracts/SHFE", "contracts", [contract_row("SHFE/rb/2026-05"), contract_row("SHFE/rb/2026-10")])
+        w_pre.put_rows("price_ticks/SHFE", "price_ticks", [price_tick("SHFE/rb/2026-05"), price_tick("SHFE/rb/2026-10")])
+        for d in DAYS[:-1]:
+            w_pre.put_rows(
+                f"settlement/SHFE/{d.isoformat()}",
+                "settlement",
+                [settlement("SHFE/rb/2026-05", d), settlement("SHFE/rb/2026-10", d)],
+            )
+        w_pre.add_days("SHFE", "2026-01", [r for r in rows_pre if r["day"] < "2026-02"],
+                       [d.isoformat() for d in DAYS[:-1] if d.isoformat() < "2026-02"])
+        w_pre.add_days("SHFE", "2026-02", [r for r in rows_pre if r["day"] >= "2026-02"],
+                       [d.isoformat() for d in DAYS[:-1] if d.isoformat() >= "2026-02"])
+        for idx, d_obj in enumerate(DAYS[:-1]):
+            d_str = d_obj.isoformat()
+            for table, values in (
+                ("warehouse_receipts", dict(warehouse="仓库甲", unit="吨", volume=Decimal(300 + 10 * idx))),
+                (
+                    "member_positions",
+                    dict(member="席位甲", long_position=Decimal(600 + 20 * idx), short_position=Decimal(400 - 5 * idx)),
+                ),
+                ("inventory", dict(warehouse="总计", unit="吨", total=Decimal(5000 - 50 * idx))),
+            ):
+                row = dict.fromkeys(SCHEMAS[table])
+                row.update(exchange="SHFE", product="rb", day=d_str, observed_ms=1767960000000 + idx, **values)
+                w_pre.put_rows(f"{table}/SHFE/{d_str}", table, [row], days=[d_str])
+        pit_version = w_pre.commit()
+
+        # Build warmup on `pit_version` (pre-open before DAYS[-1]).
+        svc = Service("lab-pit", pit_wh_dir, None)
+        try:
+            wu_req = BuildWarmup(
+                dataset_version=pit_version.identity,
+                period=Period.PERIOD_DAY,
+                max_bars=len(DAYS) - 1,
+                instruments=[
+                    WarmupInstrument(
+                        contract="SHFE/rb",
+                        candidates=[
+                            SeriesContract(instrument=_native_symbol("SHFE/rb/2026-05"), delivery_month="2026-05"),
+                            SeriesContract(instrument=_native_symbol("SHFE/rb/2026-10"), delivery_month="2026-10"),
+                        ],
+                    )
+                ],
+            )
+            built_wu = lab_warmup.build_warmup(wu_req, dataset=svc.dataset, data_version=svc.data_version)
+        finally:
+            svc.reads.shutdown(wait=True)
+
+        # Now add DAYS[-1] daily prices + post-close 18:00 reports to `self.lab_dir` for end-of-day reconciliation.
+        writer = Warehouse(self.lab_dir).writer()
+        for idx, d_obj in enumerate(DAYS[:-1]):
+            d_str = d_obj.isoformat()
+            for table, values in (
+                ("warehouse_receipts", dict(warehouse="仓库甲", unit="吨", volume=Decimal(300 + 10 * idx))),
+                (
+                    "member_positions",
+                    dict(member="席位甲", long_position=Decimal(600 + 20 * idx), short_position=Decimal(400 - 5 * idx)),
+                ),
+                ("inventory", dict(warehouse="总计", unit="吨", total=Decimal(5000 - 50 * idx))),
+            ):
+                row = dict.fromkeys(SCHEMAS[table])
+                row.update(exchange="SHFE", product="rb", day=d_str, observed_ms=1767960000000 + idx, **values)
+                writer.put_rows(f"{table}/SHFE/{d_str}", table, [row], days=[d_str])
+        last_d = DAYS[-1].isoformat()
+        for table, values in (
+            ("warehouse_receipts", dict(warehouse="仓库甲", unit="吨", volume=Decimal(9999))),
+            ("member_positions", dict(member="席位甲", long_position=Decimal(9999), short_position=Decimal(1111))),
+            ("inventory", dict(warehouse="总计", unit="吨", total=Decimal(99999))),
+        ):
+            row = dict.fromkeys(SCHEMAS[table])
+            row.update(exchange="SHFE", product="rb", day=last_d, observed_ms=1770000000000, **values)
+            writer.put_rows(f"{table}/SHFE/{last_d}", table, [row], days=[last_d])
+        full_version = writer.commit()
+
+        self.assertEqual(len(built_wu.pit_snapshots), 1)
+        snap = built_wu.pit_snapshots[0]
+        self.assertEqual((snap.exchange, snap.product), ("SHFE", "rb"))
+        self.assertEqual(snap.receipt_day, DAYS[-2].isoformat())
+        self.assertEqual(snap.member_day, DAYS[-2].isoformat())
+        self.assertEqual(snap.inventory_day, DAYS[-2].isoformat())
+        penult_idx = len(DAYS) - 2
+        self.assertEqual(Decimal(snap.receipt_volume.text), Decimal(300 + 10 * penult_idx))
+        self.assertEqual(Decimal(snap.member_long.text), Decimal(600 + 20 * penult_idx))
+        self.assertEqual(Decimal(snap.member_short.text), Decimal(400 - 5 * penult_idx))
+        self.assertEqual(Decimal(snap.inventory_total.text), Decimal(5000 - 50 * penult_idx))
+
+        # Write a daily PIT fundamental strategy into the repository and run reference backtest on `full_version`.
+        (self.repo / "strategies/pit_daily.py").write_text(
+            "import numpy as np\n"
+            "from asterion_strategy import Strategy\n"
+            "class PitDaily(Strategy):\n"
+            "    params = {'lots': 2}\n"
+            "    required_fields = ('receipt_volume', 'member_long', 'member_short', 'inventory_total')\n"
+            "    history_limit = 5\n"
+            "    def ready(self, ctx):\n"
+            "        return all(len(ctx.history(s, 'member_long', 2)) == 2 for s in ctx.symbols)\n"
+            "    def on_bar(self, ctx, bar):\n"
+            "        ml = ctx.history(bar.symbol, 'member_long', 2)[-1]\n"
+            "        ms = ctx.history(bar.symbol, 'member_short', 2)[-1]\n"
+            "        rv = ctx.history(bar.symbol, 'receipt_volume', 2)[-1]\n"
+            "        if np.isfinite(ml) and np.isfinite(ms) and np.isfinite(rv):\n"
+            "            ctx.target(bar.symbol, self.params['lots'] if ml > ms else -self.params['lots'])\n"
+        )
+        cfg, replayed = self._run_reference_backtest(
+            run_id="bt-pit-daily",
+            strategy="pit_daily.PitDaily",
+            params={"lots": 2},
+            dataset_version=full_version.identity,
+        )
+        instance, steps, recorded_bars, live_orders, live_fills = self._build_matching_live(
+            cfg, replayed, instance_id="inst-pit-daily"
+        )
+        instance.warmup.CopyFrom(built_wu)
+        instance.warmup.ClearField("bars")
+        instance.warmup.dataset_version = full_version.identity
+
+        # Enrich step bars from `replayed["bars"]` with the exact PIT fields C++ apply_pit_snapshots provides:
+        # on DAYS[-1] 15:00, `snap` (DAYS[-2] 18:00) is visible while `full_version`'s DAYS[-1] 18:00 report is NOT!
+        enriched_steps = []
+        for seq, wb, dec in steps:
+            new_wb = WireBars(sequence=wb.sequence)
+            for bar in wb.bars:
+                nb = new_wb.bars.add()
+                nb.CopyFrom(bar)
+                bt_bar = replayed["bars"][(bar.end_ms, "SHFE/rb")]
+                if bar.trading_day == DAYS[-1].isoformat():
+                    nb.receipt_volume.CopyFrom(snap.receipt_volume)
+                    nb.member_long.CopyFrom(snap.member_long)
+                    nb.member_short.CopyFrom(snap.member_short)
+                    nb.inventory_total.CopyFrom(snap.inventory_total)
+                else:
+                    for field in ("receipt_volume", "member_long", "member_short", "inventory_total"):
+                        if bt_bar.get(field) is not None:
+                            getattr(nb, field).CopyFrom(_wdec(bt_bar[field]))
+            enriched_steps.append((seq, new_wb, dec))
+
+        acct_ok = self.root / "acct-pit-ok"
+        acct_ok.mkdir()
+        shutil.copytree(self.account_dir / "strategies" / "packages", acct_ok / "strategies" / "packages")
+        _write_trading_artifacts(acct_ok, instance, enriched_steps, recorded_bars, live_orders, live_fills)
+        report_ok = reconcile.reconcile(
+            acct_ok,
+            self.lab_dir,
+            instance_id="inst-pit-daily",
+            run_id="bt-pit-daily",
+            strategy_source=self.repo,
+        )
+        self.assertTrue(report_ok["ok"], report_ok)
+        self.assertEqual(report_ok["bar_diffs"], [])
+        self.assertEqual(report_ok["decision_diffs"], [])
+
+        # Tampering with live step's PIT member_long is caught when warmup carries pit_snapshots.
+        bad_steps = list(enriched_steps)
+        last_seq, last_wb, last_dec = bad_steps[-1]
+        tampered_wb = WireBars()
+        tampered_wb.CopyFrom(last_wb)
+        tampered_wb.bars[0].member_long.CopyFrom(_wdec("123456"))
+        bad_steps[-1] = (last_seq, tampered_wb, last_dec)
+        acct_bad = self.root / "acct-pit-bad"
+        acct_bad.mkdir()
+        shutil.copytree(self.account_dir / "strategies" / "packages", acct_bad / "strategies" / "packages")
+        _write_trading_artifacts(acct_bad, instance, bad_steps, recorded_bars, live_orders, live_fills)
+        report_bad = reconcile.reconcile(
+            acct_bad,
+            self.lab_dir,
+            instance_id="inst-pit-daily",
+            run_id="bt-pit-daily",
+            strategy_source=self.repo,
+        )
+        self.assertFalse(report_bad["ok"])
+        self.assertIn("member_long", report_bad["bar_diffs"][0]["fields"])
+
 
 if __name__ == "__main__":
     unittest.main()

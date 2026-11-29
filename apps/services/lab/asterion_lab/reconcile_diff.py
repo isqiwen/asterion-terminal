@@ -151,6 +151,10 @@ def replay_backtest(
                     "roll_yield": parse_decimal(bar.roll_yield),
                     "near_return": parse_decimal(bar.near_return),
                     "far_return": parse_decimal(bar.far_return),
+                    "receipt_volume": parse_decimal(bar.receipt_volume),
+                    "member_long": parse_decimal(bar.member_long),
+                    "member_short": parse_decimal(bar.member_short),
+                    "inventory_total": parse_decimal(bar.inventory_total),
                 }
             wanted = step(strategy, context, bars)
             targets = {}
@@ -296,6 +300,7 @@ def compare_bar_maps(
     roll_yield_tol: Decimal,
     include_series_fields: bool,
     *,
+    include_pit_fields: bool = False,
     cold_start_ms: int | None = None,
 ) -> tuple[dict, list]:
     diffs = []
@@ -373,6 +378,15 @@ def compare_bar_maps(
                         "live": format_decimal(live.get(series_field)),
                         "backtest": format_decimal(bt.get(series_field)),
                         "delta": format_decimal(s_delta),
+                    }
+        if include_pit_fields:
+            for pit_field in ("receipt_volume", "member_long", "member_short", "inventory_total"):
+                ok_p, p_delta = compare_decimal(live.get(pit_field), bt.get(pit_field), volume_tol)
+                if not ok_p:
+                    field_diffs[pit_field] = {
+                        "live": format_decimal(live.get(pit_field)),
+                        "backtest": format_decimal(bt.get(pit_field)),
+                        "delta": format_decimal(p_delta),
                     }
         if field_diffs:
             mismatched += 1

@@ -132,6 +132,108 @@ def vol_target_weights(
     }
 
 
+def cov_vol_target_weights(
+    signals: dict,
+    returns: dict,
+    *,
+    target_vol: float = 0.10,
+    periods: float = 252.0,
+    gross_weight: float = 1.0,
+    max_weight: float = 0.25,
+    shrinkage: bool = True,
+) -> dict:
+    """Scale directional signals to portfolio `target_vol` using cross-asset covariance.
+
+    References:
+        Baltas, N., & Kosowski, R. (2020). Demystifying Time-Series Momentum
+        Strategies: Volatility Estimators, Trading Rules and Pairwise Correlations.
+        Market Momentum: Theory and Practice, Wiley, Ch. 5.
+        https://ssrn.com/abstract=2140091
+
+        Harvey, C. R., Hoyle, E., Korgaonkar, R., Rattray, S., Sargaison, M.,
+        & Van Hemert, O. (2018). The Impact of Volatility Targeting. The Journal
+        of Portfolio Management, 45(1), 14-33.
+        https://doi.org/10.3905/jpm.2018.45.1.014
+
+        Ledoit, O., & Wolf, M. (2004). A well-conditioned estimator for
+        large-dimensional covariance matrices. Journal of Multivariate Analysis,
+        88(2), 365-411. https://doi.org/10.1016/S0047-259X(03)00096-4
+
+    Equations:
+        u_i = s_i / sqrt(P * Sigma_hat_{i,i}),
+        c_rms = min(1, sqrt((1 / N) * sum_j s_j^2)),
+        sigma_port(u) = sqrt(max(P * u^T Sigma_hat u, 0.25 * ||s||_2^2)),
+        w_i = clip(u_i * (target_vol * c_rms) / sigma_port(u), -max_weight, max_weight).
+
+    Project adaptation:
+        Uses Ledoit-Wolf linear shrinkage (`shrinkage=True` by default) over
+        synchronized finite return observations, falling back to per-symbol
+        diagonal variance when common rows are insufficient, then enforces
+        `max_weight`, `gross_weight`, and `WEIGHT_STEP` quantization toward zero.
+    """
+    if target_vol <= 0 or periods <= 0 or gross_weight <= 0 or max_weight <= 0:
+        raise ValueError("target_vol, periods, gross_weight, and max_weight must be positive")
+    if not signals:
+        return {}
+    s_map = {}
+    for symbol, signal in signals.items():
+        if isinstance(signal, numbers.Real) and not isinstance(signal, bool) and math.isfinite(signal):
+            s_map[symbol] = float(signal)
+        else:
+            s_map[symbol] = 0.0
+    active = [sym for sym, sig in s_map.items() if sig != 0.0 and sym in returns]
+    if not active:
+        return {symbol: 0.0 for symbol in signals}
+
+    series = [np.asarray(returns[sym], dtype=float).ravel() for sym in active]
+    min_len = min(len(arr) for arr in series)
+    cov = None
+    if min_len >= 2:
+        mat = np.column_stack([arr[-min_len:] for arr in series])
+        finite_rows = mat[np.all(np.isfinite(mat), axis=1)]
+        if len(finite_rows) >= 2:
+            est = (
+                ledoit_wolf_cov(finite_rows)
+                if shrinkage
+                else np.atleast_2d(np.cov(finite_rows, rowvar=False, ddof=1))
+            )
+            est = 0.5 * (np.asarray(est, dtype=float) + np.asarray(est, dtype=float).T)
+            if np.all(np.isfinite(est)):
+                cov = est
+    if cov is None:
+        diag_vars = []
+        for arr in series:
+            fin = arr[np.isfinite(arr)]
+            diag_vars.append(float(np.var(fin, ddof=1)) if len(fin) >= 2 else 0.0)
+        cov = np.diag(np.asarray(diag_vars, dtype=float))
+
+    diag = np.diag(cov)
+    valid_idx = [idx for idx in range(len(active)) if math.isfinite(diag[idx]) and diag[idx] > 1e-18]
+    if not valid_idx:
+        return {symbol: 0.0 for symbol in signals}
+
+    cov_v = cov[np.ix_(valid_idx, valid_idx)]
+    s_v = np.array([s_map[active[idx]] for idx in valid_idx], dtype=float)
+    sigma_ann = np.sqrt(float(periods) * np.diag(cov_v))
+    u = s_v / sigma_ann
+    c_rms = min(1.0, math.sqrt(sum(v * v for v in s_map.values()) / float(len(signals))))
+    desired_vol = float(target_vol) * c_rms
+    quad = float(periods) * float(u @ cov_v @ u)
+    diag_var = float(np.sum(s_v * s_v))
+    raw_port_vol = math.sqrt(max(quad, 0.25 * diag_var))
+    factor = desired_vol / raw_port_vol if raw_port_vol > 0.0 else 0.0
+
+    raw = {symbol: 0.0 for symbol in signals}
+    for pos, idx in enumerate(valid_idx):
+        raw[active[idx]] = float(np.clip(u[pos] * factor, -max_weight, max_weight))
+    gross = sum(abs(v) for v in raw.values())
+    scale = min(1.0, gross_weight / gross) if gross > 0.0 else 1.0
+    return {
+        symbol: float(Decimal(str(value * scale)).quantize(WEIGHT_STEP, rounding=ROUND_DOWN))
+        for symbol, value in raw.items()
+    }
+
+
 def cap_sector_weights(
     weights: dict,
     max_sector_gross: float = 0.4,

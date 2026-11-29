@@ -35,7 +35,7 @@ flowchart LR
 | 扩展字段组 | 字段与口径 | 实盘与换月约定 |
 | --- | --- | --- |
 | 期限结构与近远月 | 在当前主力之后的在市月份中按前日持仓选次主力，提供 `roll_yield`（年化对数展期收益，贴水为正）、`far_close` 及同合约单根收益 `near_return` / `far_return`（换月日不受跳空污染） | 因子评价、回测、预热与 Trading 实盘口径一致；固定月份、末月或次主力缺线时为 `NaN`；不随换月缩放 |
-| PIT 基本面 | `receipt_volume`（注册仓单）、`member_long` / `member_short`（前排会员多空汇总）、`inventory_total`（周度总库存）；累加明细行防与合计行重复计数 | 按交易所收盘闸门（中金所 15:15、其余 15:00）与 `published_ms`（缺失时按当日 18:00 北京时间，位于盘后汇总后、21:00 夜盘前）对齐，超期回退 `NaN`；纳入预热摘要，Trading 实盘无实时基本面流时留空；不随换月缩放 |
+| PIT 基本面 | `receipt_volume`（注册仓单）、`member_long` / `member_short`（前排会员多空汇总）、`inventory_total`（周度总库存）；累加明细行防与合计行重复计数 | 按交易所收盘闸门（中金所 15:15、其余 15:00）与 `published_ms`（缺失时按当日 18:00 北京时间，位于盘后汇总后、21:00 夜盘前）对齐，超期回退 `NaN`；日频预热同步将各品种最新 PIT 快照签入 `Warmup.sha256`，供 Trading 在不联网的情况下为实盘日线按同一可用时点与保鲜期注入（分钟周期或无预热时不提供）；不随换月缩放 |
 
 ## 策略
 
@@ -70,7 +70,7 @@ class MaCross(Strategy):
 | --- | --- | --- |
 | 时序与微结构算子 | 均值/极值/标准差/EMA/秩/Z-Score/相关/期望短缺、滚动 OLS、Kalman 动态对冲、自相关/偏度/峰度/方差比/Hurst/OU 半衰期、范围波动率（Parkinson/GK/YZ）与价差/VWAP 偏离 | Lab 与 Trading 共用独立编译的 C++ 滑动单子算子库 `asterion_operators`（`O(1)` 摊还并释放 GIL），未加载时透明回退等价 NumPy 实现 |
 | 截面与板块工具 | 中国期货板块映射、MAD 去极值、截面 Z-Score/排名、板块中性化、OLS 正交剥离、量仓流动性过滤 | 严格按当前截面因果计算 |
-| 组合与风险配置 | 有界共同观察基类 `AlignedPortfolio`（自动按 `need` 设定 `history_limit` 并同步换月复权，无需保留完整前缀）、尾部选品、波动目标配权、板块敞口裁剪、换手平滑、回撤降权、Ledoit–Wolf 收缩协方差、HRP / ERC / 凸 MVO 配权 | 全部仅使用当前及有界历史窗口 |
+| 组合与风险配置 | 有界共同观察基类 `AlignedPortfolio`（自动按 `need` 设定 `history_limit` 并同步换月复权，无需保留完整前缀）、尾部选品、单品与收缩协方差组合波动目标配权（`vol_target_weights` / `cov_vol_target_weights`）、板块敞口裁剪、换手平滑、回撤降权、Ledoit–Wolf 收缩协方差、HRP / ERC / 凸 MVO 配权 | 全部仅使用当前及有界历史窗口 |
 | 多子策略合成 | `CombinedStrategy`（支持 `fixed`、`vol_balance`、`hrp`、`erc` 动态分权、按子策略调仓节拍或 `alloc_rebalance` 触发及板块/死区约束） | 单账户单实例内合成多条低相关策略 |
 | 滚动学习与手数 | 滚动岭回归、随机 Fourier 特征及手数换算工具 | 固定随机种子确保完全复现 |
 

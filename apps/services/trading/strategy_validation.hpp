@@ -21,6 +21,7 @@ void validate_strategy_inputs(
     const ::strategy::Instance& instance);
 
 std::string warmup_digest(const ::strategy::Warmup& warmup);
+void apply_pit_snapshots(const ::strategy::Warmup& warmup, ::strategy::Bars& bars);
 std::string series_symbol(const ::strategy::DominantSeries& series);
 
 // Annualized log roll yield 12 * ln(near / far) / delta_months, matching dominant.py.

@@ -121,10 +121,27 @@ message ExecutionOptions {
   uint32 twap_interval_ms = 5;
 }
 
+message PitProductSnapshot {
+  string exchange = 1;
+  string product = 2;
+  common.Decimal receipt_volume = 3;
+  string receipt_day = 4;
+  int64 receipt_available_ms = 5;
+  common.Decimal member_long = 6;
+  common.Decimal member_short = 7;
+  string member_day = 8;
+  int64 member_available_ms = 9;
+  common.Decimal inventory_total = 10;
+  string inventory_day = 11;
+  int64 inventory_available_ms = 12;
+}
+
 message Warmup {
   string dataset_version = 1;
   string sha256 = 2;
   repeated Bars bars = 3;
+  // Post-close PIT fundamental snapshot from the same pinned dataset_version, covered by sha256.
+  repeated PitProductSnapshot pit_snapshots = 4;
 }
 
 // Shares of equity.

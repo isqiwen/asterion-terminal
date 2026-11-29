@@ -54,7 +54,7 @@ for name in ('OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS', 'MKL_NUM_THREADS',
 
 import numpy
 import scipy
-from asterion.common_pb2 import ErrorCode
+from asterion.common_pb2 import ErrorCode, Period
 from asterion.strategy_pb2 import Decision, Request, Response
 from asterion_strategy import (
     FUNDAMENTAL_FIELDS,
@@ -119,7 +119,12 @@ def main():
                     params[key] = getattr(value, field)
                 strategy = cls(**params)
                 required = normalize_required_fields(strategy.required_inputs())
-                missing_fundamentals = [f for f in required if f in FUNDAMENTAL_FIELDS]
+                has_daily_pit_warmup = (
+                    load.instance.period == Period.PERIOD_DAY and load.instance.HasField('warmup')
+                )
+                missing_fundamentals = (
+                    [] if has_daily_pit_warmup else [f for f in required if f in FUNDAMENTAL_FIELDS]
+                )
                 if missing_fundamentals:
                     raise ValueError(
                         'strategy requires live fundamental fields not provided by Trading: '

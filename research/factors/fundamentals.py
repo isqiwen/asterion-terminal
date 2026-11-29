@@ -57,6 +57,20 @@ def member_net_change(member_long, member_short, lookback: int = 10):
     return ts_delta(imbalance, lookback)
 
 
+# Kang, Rouwenhorst & Tang (2020), "A Tale of Two Premiums: The Role of Hedgers and Speculators in Commodity Futures Markets", JF 75(1), 377-417: https://doi.org/10.1111/jofi.12845
+# Fan, Mo & Zhang (2022), "Informed Trading in Commodity Futures Markets", Journal of Futures Markets 42(8), 1515-1540: https://doi.org/10.1002/fut.22337
+# Adaptation: PIT top-member long-minus-short seat holdings scaled by market open interest `(member_long - member_short) / open_interest`.
+def member_concentration_divergence(member_long, member_short, open_interest, window: int = 10):
+    """Mean top-member net seat concentration `(member_long - member_short) / open_interest` over `window` bars."""
+    if window < 1:
+        raise ValueError("window is at least one bar")
+    longs = np.asarray(member_long, dtype=float)
+    shorts = np.asarray(member_short, dtype=float)
+    oi = np.asarray(open_interest, dtype=float)
+    valid_oi = np.where(np.isfinite(oi) & (oi > 0), oi, np.nan)
+    return ts_mean(_ratio(longs - shorts, valid_oi), window)
+
+
 # Gorton, Hayashi & Rouwenhorst (2013), "The Fundamentals of Commodity Futures Returns", Review of Finance 17(1), 35-105: https://doi.org/10.1093/rof/rfs019
 # Adaptation: PIT weekly total exchange inventory relative growth over `lookback` bars.
 def inventory_change(inventory_total, lookback: int = 20):

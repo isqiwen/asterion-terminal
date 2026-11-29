@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file asterion/strategy.proto.
  */
 export const file_asterion_strategy: GenFile = /*@__PURE__*/
-  fileDesc("Chdhc3Rlcmlvbi9zdHJhdGVneS5wcm90bxIIc3RyYXRlZ3kicAoHUmVxdWVzdBIeCgRsb2FkGAEgASgLMg4uc3RyYXRlZ3kuTG9hZEgAEh4KBGJhcnMYAiABKAsyDi5zdHJhdGVneS5CYXJzSAASHQoEc3RvcBgDIAEoCzINLmNvbW1vbi5FbXB0eUgAQgYKBGNhbGwiPQoETG9hZBIkCghpbnN0YW5jZRgBIAEoCzISLnN0cmF0ZWd5Lkluc3RhbmNlEg8KB3N5bWJvbHMYAiADKAkilgEKCFJlc3BvbnNlEh4KBWVycm9yGAEgASgLMg0uY29tbW9uLkVycm9ySAASHQoEbG9hZBgCIAEoCzINLmNvbW1vbi5FbXB0eUgAEiIKBGJhcnMYAyABKAsyEi5zdHJhdGVneS5EZWNpc2lvbkgAEh0KBHN0b3AYBCABKAsyDS5jb21tb24uRW1wdHlIAEIICgZyZXN1bHQiXgoOUGFyYW1ldGVyVmFsdWUSDgoEZmxhZxgBIAEoCEgAEhEKB2ludGVnZXIYAiABKANIABIQCgZudW1iZXIYAyABKAFIABIOCgR0ZXh0GAQgASgJSABCBwoFdmFsdWUiTgoHUGFja2FnZRIkCghtYW5pZmVzdBgBIAEoCzISLnN0cmF0ZWd5Lk1hbmlmZXN0Eh0KBWZpbGVzGAIgAygLMg4uc3RyYXRlZ3kuRmlsZSKaAQoITWFuaWZlc3QSDAoEbmFtZRgBIAEoCRIPCgd2ZXJzaW9uGAIgASgJEg0KBWVudHJ5GAMgASgJEg8KB3J1bnRpbWUYBCABKAkSDQoFZmlsZXMYBSADKAkSJwoIcmVzZWFyY2gYBiABKAsyFS5zdHJhdGVneS5SZXNlYXJjaFJ1bhIXCg9yZXF1aXJlZF9maWVsZHMYByADKAkikgIKC1Jlc2VhcmNoUnVuEg4KBnJ1bl9pZBgBIAEoCRIxCgZwYXJhbXMYAiADKAsyIS5zdHJhdGVneS5SZXNlYXJjaFJ1bi5QYXJhbXNFbnRyeRIeCgZwZXJpb2QYAyABKA4yDi5jb21tb24uUGVyaW9kEg8KB3N5bWJvbHMYBCADKAkSFwoPZGF0YXNldF92ZXJzaW9uGAUgASgJEi0KDXdlaWdodF9saW1pdHMYBiABKAsyFi5zdHJhdGVneS5XZWlnaHRMaW1pdHMaRwoLUGFyYW1zRW50cnkSCwoDa2V5GAEgASgJEicKBXZhbHVlGAIgASgLMhguc3RyYXRlZ3kuUGFyYW1ldGVyVmFsdWU6AjgBIiUKBEZpbGUSDAoEcGF0aBgBIAEoCRIPCgdjb250ZW50GAIgASgMIlAKDlNlcmllc0NvbnRyYWN0EiYKCmluc3RydW1lbnQYASABKAsyEi5jb21tb24uSW5zdHJ1bWVudBIWCg5kZWxpdmVyeV9tb250aBgCIAEoCSJgCg5Eb21pbmFudFNlcmllcxIQCghleGNoYW5nZRgBIAEoCRIPCgdwcm9kdWN0GAIgASgJEisKCWNvbnRyYWN0cxgDIAMoCzIYLnN0cmF0ZWd5LlNlcmllc0NvbnRyYWN0IoYECghJbnN0YW5jZRIKCgJpZBgBIAEoCRIUCgxwYWNrYWdlX25hbWUYAiABKAkSFwoPcGFja2FnZV92ZXJzaW9uGAMgASgJEicKC2luc3RydW1lbnRzGAQgAygLMhIuY29tbW9uLkluc3RydW1lbnQSHgoGcGVyaW9kGAUgASgOMg4uY29tbW9uLlBlcmlvZBIuCgZwYXJhbXMYBiADKAsyHi5zdHJhdGVneS5JbnN0YW5jZS5QYXJhbXNFbnRyeRItCg13ZWlnaHRfbGltaXRzGAcgASgLMhYuc3RyYXRlZ3kuV2VpZ2h0TGltaXRzEhMKC3Jlc3VtZV9mcm9tGAggASgJEiAKBndhcm11cBgJIAEoCzIQLnN0cmF0ZWd5Lldhcm11cBISCgpsb2NhbF9iYXJzGAogASgIEigKBnNlcmllcxgLIAMoCzIYLnN0cmF0ZWd5LkRvbWluYW50U2VyaWVzEi0KCWV4ZWN1dGlvbhgMIAEoCzIaLnN0cmF0ZWd5LkV4ZWN1dGlvbk9wdGlvbnMSGQoMd2FybXVwX3N0ZXBzGA0gASgESACIAQEaRwoLUGFyYW1zRW50cnkSCwoDa2V5GAEgASgJEicKBXZhbHVlGAIgASgLMhguc3RyYXRlZ3kuUGFyYW1ldGVyVmFsdWU6AjgBQg8KDV93YXJtdXBfc3RlcHMijgEKEEV4ZWN1dGlvbk9wdGlvbnMSGAoQYWdncmVzc2l2ZV90aWNrcxgBIAEoDRIUCgxtYXhfcmVwcmljZXMYAiABKA0SGwoTcmVwcmljZV9pbnRlcnZhbF9tcxgDIAEoDRITCgt0d2FwX3NsaWNlcxgEIAEoDRIYChB0d2FwX2ludGVydmFsX21zGAUgASgNIk8KBldhcm11cBIXCg9kYXRhc2V0X3ZlcnNpb24YASABKAkSDgoGc2hhMjU2GAIgASgJEhwKBGJhcnMYAyADKAsyDi5zdHJhdGVneS5CYXJzIqYBCgxXZWlnaHRMaW1pdHMSHgoFZ3Jvc3MYASABKAsyDy5jb21tb24uRGVjaW1hbBIcCgNuZXQYAiABKAsyDy5jb21tb24uRGVjaW1hbBIpChBtYXhfbWFyZ2luX3JhdGlvGAMgASgLMg8uY29tbW9uLkRlY2ltYWwSLQoUbWluX3JlYmFsYW5jZV93ZWlnaHQYBCABKAsyDy5jb21tb24uRGVjaW1hbCI1CgRCYXJzEhAKCHNlcXVlbmNlGAEgASgEEhsKBGJhcnMYAiADKAsyDS5zdHJhdGVneS5CYXIi3wQKA0JhchImCgppbnN0cnVtZW50GAEgASgLMhIuY29tbW9uLkluc3RydW1lbnQSEwoLdHJhZGluZ19kYXkYAiABKAkSDgoGZW5kX21zGAMgASgDEh0KBG9wZW4YBCABKAsyDy5jb21tb24uRGVjaW1hbBIdCgRoaWdoGAUgASgLMg8uY29tbW9uLkRlY2ltYWwSHAoDbG93GAYgASgLMg8uY29tbW9uLkRlY2ltYWwSHgoFY2xvc2UYByABKAsyDy5jb21tb24uRGVjaW1hbBIOCgZ2b2x1bWUYCCABKAMSJgoNb3Blbl9pbnRlcmVzdBgJIAEoCzIPLmNvbW1vbi5EZWNpbWFsEiMKCnJvbGxfcmF0aW8YCiABKAsyDy5jb21tb24uRGVjaW1hbBIjCgpyb2xsX3lpZWxkGAsgASgLMg8uY29tbW9uLkRlY2ltYWwSIgoJZmFyX2Nsb3NlGAwgASgLMg8uY29tbW9uLkRlY2ltYWwSJAoLbmVhcl9yZXR1cm4YDSABKAsyDy5jb21tb24uRGVjaW1hbBIjCgpmYXJfcmV0dXJuGA4gASgLMg8uY29tbW9uLkRlY2ltYWwSJwoOcmVjZWlwdF92b2x1bWUYDyABKAsyDy5jb21tb24uRGVjaW1hbBIkCgttZW1iZXJfbG9uZxgQIAEoCzIPLmNvbW1vbi5EZWNpbWFsEiUKDG1lbWJlcl9zaG9ydBgRIAEoCzIPLmNvbW1vbi5EZWNpbWFsEigKD2ludmVudG9yeV90b3RhbBgSIAEoCzIPLmNvbW1vbi5EZWNpbWFsIk4KCERlY2lzaW9uEhAKCHNlcXVlbmNlGAEgASgEEg0KBXJlYWR5GAIgASgIEiEKB3RhcmdldHMYAyADKAsyEC5zdHJhdGVneS5UYXJnZXQiawoGVGFyZ2V0EiYKCmluc3RydW1lbnQYASABKAsyEi5jb21tb24uSW5zdHJ1bWVudBIOCgRsb3RzGAIgASgDSAASIQoGd2VpZ2h0GAMgASgLMg8uY29tbW9uLkRlY2ltYWxIAEIGCgRzaXplYgZwcm90bzM", [file_asterion_common]);
+  fileDesc("Chdhc3Rlcmlvbi9zdHJhdGVneS5wcm90bxIIc3RyYXRlZ3kicAoHUmVxdWVzdBIeCgRsb2FkGAEgASgLMg4uc3RyYXRlZ3kuTG9hZEgAEh4KBGJhcnMYAiABKAsyDi5zdHJhdGVneS5CYXJzSAASHQoEc3RvcBgDIAEoCzINLmNvbW1vbi5FbXB0eUgAQgYKBGNhbGwiPQoETG9hZBIkCghpbnN0YW5jZRgBIAEoCzISLnN0cmF0ZWd5Lkluc3RhbmNlEg8KB3N5bWJvbHMYAiADKAkilgEKCFJlc3BvbnNlEh4KBWVycm9yGAEgASgLMg0uY29tbW9uLkVycm9ySAASHQoEbG9hZBgCIAEoCzINLmNvbW1vbi5FbXB0eUgAEiIKBGJhcnMYAyABKAsyEi5zdHJhdGVneS5EZWNpc2lvbkgAEh0KBHN0b3AYBCABKAsyDS5jb21tb24uRW1wdHlIAEIICgZyZXN1bHQiXgoOUGFyYW1ldGVyVmFsdWUSDgoEZmxhZxgBIAEoCEgAEhEKB2ludGVnZXIYAiABKANIABIQCgZudW1iZXIYAyABKAFIABIOCgR0ZXh0GAQgASgJSABCBwoFdmFsdWUiTgoHUGFja2FnZRIkCghtYW5pZmVzdBgBIAEoCzISLnN0cmF0ZWd5Lk1hbmlmZXN0Eh0KBWZpbGVzGAIgAygLMg4uc3RyYXRlZ3kuRmlsZSKaAQoITWFuaWZlc3QSDAoEbmFtZRgBIAEoCRIPCgd2ZXJzaW9uGAIgASgJEg0KBWVudHJ5GAMgASgJEg8KB3J1bnRpbWUYBCABKAkSDQoFZmlsZXMYBSADKAkSJwoIcmVzZWFyY2gYBiABKAsyFS5zdHJhdGVneS5SZXNlYXJjaFJ1bhIXCg9yZXF1aXJlZF9maWVsZHMYByADKAkikgIKC1Jlc2VhcmNoUnVuEg4KBnJ1bl9pZBgBIAEoCRIxCgZwYXJhbXMYAiADKAsyIS5zdHJhdGVneS5SZXNlYXJjaFJ1bi5QYXJhbXNFbnRyeRIeCgZwZXJpb2QYAyABKA4yDi5jb21tb24uUGVyaW9kEg8KB3N5bWJvbHMYBCADKAkSFwoPZGF0YXNldF92ZXJzaW9uGAUgASgJEi0KDXdlaWdodF9saW1pdHMYBiABKAsyFi5zdHJhdGVneS5XZWlnaHRMaW1pdHMaRwoLUGFyYW1zRW50cnkSCwoDa2V5GAEgASgJEicKBXZhbHVlGAIgASgLMhguc3RyYXRlZ3kuUGFyYW1ldGVyVmFsdWU6AjgBIiUKBEZpbGUSDAoEcGF0aBgBIAEoCRIPCgdjb250ZW50GAIgASgMIlAKDlNlcmllc0NvbnRyYWN0EiYKCmluc3RydW1lbnQYASABKAsyEi5jb21tb24uSW5zdHJ1bWVudBIWCg5kZWxpdmVyeV9tb250aBgCIAEoCSJgCg5Eb21pbmFudFNlcmllcxIQCghleGNoYW5nZRgBIAEoCRIPCgdwcm9kdWN0GAIgASgJEisKCWNvbnRyYWN0cxgDIAMoCzIYLnN0cmF0ZWd5LlNlcmllc0NvbnRyYWN0IoYECghJbnN0YW5jZRIKCgJpZBgBIAEoCRIUCgxwYWNrYWdlX25hbWUYAiABKAkSFwoPcGFja2FnZV92ZXJzaW9uGAMgASgJEicKC2luc3RydW1lbnRzGAQgAygLMhIuY29tbW9uLkluc3RydW1lbnQSHgoGcGVyaW9kGAUgASgOMg4uY29tbW9uLlBlcmlvZBIuCgZwYXJhbXMYBiADKAsyHi5zdHJhdGVneS5JbnN0YW5jZS5QYXJhbXNFbnRyeRItCg13ZWlnaHRfbGltaXRzGAcgASgLMhYuc3RyYXRlZ3kuV2VpZ2h0TGltaXRzEhMKC3Jlc3VtZV9mcm9tGAggASgJEiAKBndhcm11cBgJIAEoCzIQLnN0cmF0ZWd5Lldhcm11cBISCgpsb2NhbF9iYXJzGAogASgIEigKBnNlcmllcxgLIAMoCzIYLnN0cmF0ZWd5LkRvbWluYW50U2VyaWVzEi0KCWV4ZWN1dGlvbhgMIAEoCzIaLnN0cmF0ZWd5LkV4ZWN1dGlvbk9wdGlvbnMSGQoMd2FybXVwX3N0ZXBzGA0gASgESACIAQEaRwoLUGFyYW1zRW50cnkSCwoDa2V5GAEgASgJEicKBXZhbHVlGAIgASgLMhguc3RyYXRlZ3kuUGFyYW1ldGVyVmFsdWU6AjgBQg8KDV93YXJtdXBfc3RlcHMijgEKEEV4ZWN1dGlvbk9wdGlvbnMSGAoQYWdncmVzc2l2ZV90aWNrcxgBIAEoDRIUCgxtYXhfcmVwcmljZXMYAiABKA0SGwoTcmVwcmljZV9pbnRlcnZhbF9tcxgDIAEoDRITCgt0d2FwX3NsaWNlcxgEIAEoDRIYChB0d2FwX2ludGVydmFsX21zGAUgASgNIvICChJQaXRQcm9kdWN0U25hcHNob3QSEAoIZXhjaGFuZ2UYASABKAkSDwoHcHJvZHVjdBgCIAEoCRInCg5yZWNlaXB0X3ZvbHVtZRgDIAEoCzIPLmNvbW1vbi5EZWNpbWFsEhMKC3JlY2VpcHRfZGF5GAQgASgJEhwKFHJlY2VpcHRfYXZhaWxhYmxlX21zGAUgASgDEiQKC21lbWJlcl9sb25nGAYgASgLMg8uY29tbW9uLkRlY2ltYWwSJQoMbWVtYmVyX3Nob3J0GAcgASgLMg8uY29tbW9uLkRlY2ltYWwSEgoKbWVtYmVyX2RheRgIIAEoCRIbChNtZW1iZXJfYXZhaWxhYmxlX21zGAkgASgDEigKD2ludmVudG9yeV90b3RhbBgKIAEoCzIPLmNvbW1vbi5EZWNpbWFsEhUKDWludmVudG9yeV9kYXkYCyABKAkSHgoWaW52ZW50b3J5X2F2YWlsYWJsZV9tcxgMIAEoAyKEAQoGV2FybXVwEhcKD2RhdGFzZXRfdmVyc2lvbhgBIAEoCRIOCgZzaGEyNTYYAiABKAkSHAoEYmFycxgDIAMoCzIOLnN0cmF0ZWd5LkJhcnMSMwoNcGl0X3NuYXBzaG90cxgEIAMoCzIcLnN0cmF0ZWd5LlBpdFByb2R1Y3RTbmFwc2hvdCKmAQoMV2VpZ2h0TGltaXRzEh4KBWdyb3NzGAEgASgLMg8uY29tbW9uLkRlY2ltYWwSHAoDbmV0GAIgASgLMg8uY29tbW9uLkRlY2ltYWwSKQoQbWF4X21hcmdpbl9yYXRpbxgDIAEoCzIPLmNvbW1vbi5EZWNpbWFsEi0KFG1pbl9yZWJhbGFuY2Vfd2VpZ2h0GAQgASgLMg8uY29tbW9uLkRlY2ltYWwiNQoEQmFycxIQCghzZXF1ZW5jZRgBIAEoBBIbCgRiYXJzGAIgAygLMg0uc3RyYXRlZ3kuQmFyIt8ECgNCYXISJgoKaW5zdHJ1bWVudBgBIAEoCzISLmNvbW1vbi5JbnN0cnVtZW50EhMKC3RyYWRpbmdfZGF5GAIgASgJEg4KBmVuZF9tcxgDIAEoAxIdCgRvcGVuGAQgASgLMg8uY29tbW9uLkRlY2ltYWwSHQoEaGlnaBgFIAEoCzIPLmNvbW1vbi5EZWNpbWFsEhwKA2xvdxgGIAEoCzIPLmNvbW1vbi5EZWNpbWFsEh4KBWNsb3NlGAcgASgLMg8uY29tbW9uLkRlY2ltYWwSDgoGdm9sdW1lGAggASgDEiYKDW9wZW5faW50ZXJlc3QYCSABKAsyDy5jb21tb24uRGVjaW1hbBIjCgpyb2xsX3JhdGlvGAogASgLMg8uY29tbW9uLkRlY2ltYWwSIwoKcm9sbF95aWVsZBgLIAEoCzIPLmNvbW1vbi5EZWNpbWFsEiIKCWZhcl9jbG9zZRgMIAEoCzIPLmNvbW1vbi5EZWNpbWFsEiQKC25lYXJfcmV0dXJuGA0gASgLMg8uY29tbW9uLkRlY2ltYWwSIwoKZmFyX3JldHVybhgOIAEoCzIPLmNvbW1vbi5EZWNpbWFsEicKDnJlY2VpcHRfdm9sdW1lGA8gASgLMg8uY29tbW9uLkRlY2ltYWwSJAoLbWVtYmVyX2xvbmcYECABKAsyDy5jb21tb24uRGVjaW1hbBIlCgxtZW1iZXJfc2hvcnQYESABKAsyDy5jb21tb24uRGVjaW1hbBIoCg9pbnZlbnRvcnlfdG90YWwYEiABKAsyDy5jb21tb24uRGVjaW1hbCJOCghEZWNpc2lvbhIQCghzZXF1ZW5jZRgBIAEoBBINCgVyZWFkeRgCIAEoCBIhCgd0YXJnZXRzGAMgAygLMhAuc3RyYXRlZ3kuVGFyZ2V0ImsKBlRhcmdldBImCgppbnN0cnVtZW50GAEgASgLMhIuY29tbW9uLkluc3RydW1lbnQSDgoEbG90cxgCIAEoA0gAEiEKBndlaWdodBgDIAEoCzIPLmNvbW1vbi5EZWNpbWFsSABCBgoEc2l6ZWIGcHJvdG8z", [file_asterion_common]);
 
 /**
  * @generated from message strategy.Request
@@ -483,6 +483,78 @@ export const ExecutionOptionsSchema: GenMessage<ExecutionOptions> = /*@__PURE__*
   messageDesc(file_asterion_strategy, 11);
 
 /**
+ * @generated from message strategy.PitProductSnapshot
+ */
+export type PitProductSnapshot = Message<"strategy.PitProductSnapshot"> & {
+  /**
+   * @generated from field: string exchange = 1;
+   */
+  exchange: string;
+
+  /**
+   * @generated from field: string product = 2;
+   */
+  product: string;
+
+  /**
+   * @generated from field: common.Decimal receipt_volume = 3;
+   */
+  receiptVolume?: Decimal | undefined;
+
+  /**
+   * @generated from field: string receipt_day = 4;
+   */
+  receiptDay: string;
+
+  /**
+   * @generated from field: int64 receipt_available_ms = 5;
+   */
+  receiptAvailableMs: bigint;
+
+  /**
+   * @generated from field: common.Decimal member_long = 6;
+   */
+  memberLong?: Decimal | undefined;
+
+  /**
+   * @generated from field: common.Decimal member_short = 7;
+   */
+  memberShort?: Decimal | undefined;
+
+  /**
+   * @generated from field: string member_day = 8;
+   */
+  memberDay: string;
+
+  /**
+   * @generated from field: int64 member_available_ms = 9;
+   */
+  memberAvailableMs: bigint;
+
+  /**
+   * @generated from field: common.Decimal inventory_total = 10;
+   */
+  inventoryTotal?: Decimal | undefined;
+
+  /**
+   * @generated from field: string inventory_day = 11;
+   */
+  inventoryDay: string;
+
+  /**
+   * @generated from field: int64 inventory_available_ms = 12;
+   */
+  inventoryAvailableMs: bigint;
+};
+
+/**
+ * Describes the message strategy.PitProductSnapshot.
+ * Use `create(PitProductSnapshotSchema)` to create a new message.
+ */
+export const PitProductSnapshotSchema: GenMessage<PitProductSnapshot> = /*@__PURE__*/
+  messageDesc(file_asterion_strategy, 12);
+
+/**
  * @generated from message strategy.Warmup
  */
 export type Warmup = Message<"strategy.Warmup"> & {
@@ -500,6 +572,13 @@ export type Warmup = Message<"strategy.Warmup"> & {
    * @generated from field: repeated strategy.Bars bars = 3;
    */
   bars: Bars[];
+
+  /**
+   * Post-close PIT fundamental snapshot from the same pinned dataset_version, covered by sha256.
+   *
+   * @generated from field: repeated strategy.PitProductSnapshot pit_snapshots = 4;
+   */
+  pitSnapshots: PitProductSnapshot[];
 };
 
 /**
@@ -507,7 +586,7 @@ export type Warmup = Message<"strategy.Warmup"> & {
  * Use `create(WarmupSchema)` to create a new message.
  */
 export const WarmupSchema: GenMessage<Warmup> = /*@__PURE__*/
-  messageDesc(file_asterion_strategy, 12);
+  messageDesc(file_asterion_strategy, 13);
 
 /**
  * Shares of equity.
@@ -541,7 +620,7 @@ export type WeightLimits = Message<"strategy.WeightLimits"> & {
  * Use `create(WeightLimitsSchema)` to create a new message.
  */
 export const WeightLimitsSchema: GenMessage<WeightLimits> = /*@__PURE__*/
-  messageDesc(file_asterion_strategy, 13);
+  messageDesc(file_asterion_strategy, 14);
 
 /**
  * @generated from message strategy.Bars
@@ -566,7 +645,7 @@ export type Bars = Message<"strategy.Bars"> & {
  * Use `create(BarsSchema)` to create a new message.
  */
 export const BarsSchema: GenMessage<Bars> = /*@__PURE__*/
-  messageDesc(file_asterion_strategy, 14);
+  messageDesc(file_asterion_strategy, 15);
 
 /**
  * @generated from message strategy.Bar
@@ -672,7 +751,7 @@ export type Bar = Message<"strategy.Bar"> & {
  * Use `create(BarSchema)` to create a new message.
  */
 export const BarSchema: GenMessage<Bar> = /*@__PURE__*/
-  messageDesc(file_asterion_strategy, 15);
+  messageDesc(file_asterion_strategy, 16);
 
 /**
  * Targets are acted on only once the strategy is ready.
@@ -701,7 +780,7 @@ export type Decision = Message<"strategy.Decision"> & {
  * Use `create(DecisionSchema)` to create a new message.
  */
 export const DecisionSchema: GenMessage<Decision> = /*@__PURE__*/
-  messageDesc(file_asterion_strategy, 16);
+  messageDesc(file_asterion_strategy, 17);
 
 /**
  * @generated from message strategy.Target
@@ -735,5 +814,5 @@ export type Target = Message<"strategy.Target"> & {
  * Use `create(TargetSchema)` to create a new message.
  */
 export const TargetSchema: GenMessage<Target> = /*@__PURE__*/
-  messageDesc(file_asterion_strategy, 17);
+  messageDesc(file_asterion_strategy, 18);
 

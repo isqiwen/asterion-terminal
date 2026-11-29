@@ -7,6 +7,8 @@ from asterion_strategy import (
     WEIGHT_STEP,
     AlignedPortfolio,
     cap_sector_weights,
+    cov_vol_target_weights,
+    simple_returns,
     smooth_weights,
     ts_ema,
     ts_ewma_vol,
@@ -121,6 +123,85 @@ class MultiHorizonTrend(AlignedPortfolio):
             factor = p["gross_weight"] / gross
             weights = {s: float(Decimal(str(v * factor)).quantize(WEIGHT_STEP, rounding=ROUND_DOWN))
                        for s, v in weights.items()}
+        self._previous = dict(weights)
+        return weights
+
+
+# Baltas & Kosowski (2020), "Demystifying Time-Series Momentum Strategies", Market Momentum, Wiley, Ch. 5: https://ssrn.com/abstract=2140091
+# Ledoit & Wolf (2004), "A well-conditioned estimator for large-dimensional covariance matrices", JMA 88(2), 365-411: https://doi.org/10.1016/S0047-259X(03)00096-4
+# Adaptation: three-speed EWMAC forecasts sized jointly with Ledoit-Wolf shrinkage covariance (`cov_vol_target_weights`), sector gross caps and turnover deadband.
+class CovarianceTargetTrend(AlignedPortfolio):
+    """Multi-horizon EWMAC CTA sized to portfolio target volatility via shrinkage covariance."""
+    params = {
+        "fast": 8,
+        "volatility": 32,
+        "cov_window": 60,
+        "periods": 252,
+        "rebalance": 5,
+        "target_volatility": 0.12,
+        "max_weight": 0.2,
+        "gross_weight": 1.0,
+        "max_sector_gross": 0.4,
+        "deadband": 0.01,
+    }
+
+    def __init__(self, **values):
+        super().__init__(**values)
+        p = self.params
+        if (
+            p["fast"] < 2
+            or p["volatility"] < 2
+            or p["cov_window"] < 5
+            or p["periods"] < 1
+            or min(p["target_volatility"], p["max_weight"], p["gross_weight"]) <= 0
+            or p["max_sector_gross"] < 0
+            or p["deadband"] < 0
+        ):
+            raise ValueError("invalid covariance-target trend parameters")
+        f = p["fast"]
+        self.horizons = ((f, 4 * f), (2 * f, 8 * f), (4 * f, 16 * f))
+        self.scales = tuple(_ewmac_scale(a, b) for a, b in self.horizons)
+        self.need = max(16 * f, p["volatility"] + 1, p["cov_window"] + 1)
+        self._previous = {}
+
+    def allocate(self, data):
+        p = self.params
+        signals, rets = {}, {}
+        for symbol, row in data.items():
+            close = row["close"]
+            rets[symbol] = simple_returns(close[-p["cov_window"] - 1 :])[1:]
+            vol_bar = float(ts_ewma_vol(close, p["volatility"], annualize=0.0)[-1])
+            if not np.isfinite(vol_bar) or vol_bar <= 0.0 or not np.isfinite(close[-1]) or close[-1] <= 0.0:
+                signals[symbol] = 0.0
+                continue
+            parts = []
+            for (fast, slow), scale in zip(self.horizons, self.scales):
+                ema_fast = float(ts_ema(close, fast)[-1])
+                ema_slow = float(ts_ema(close, slow)[-1])
+                if np.isfinite(ema_fast) and np.isfinite(ema_slow):
+                    z = (ema_fast - ema_slow) / (close[-1] * vol_bar * scale)
+                    parts.append(float(np.tanh(z)))
+            signals[symbol] = float(np.mean(parts)) if len(parts) == len(self.horizons) else 0.0
+        weights = cov_vol_target_weights(
+            signals,
+            rets,
+            target_vol=p["target_volatility"],
+            periods=p["periods"],
+            gross_weight=p["gross_weight"],
+            max_weight=p["max_weight"],
+            shrinkage=True,
+        )
+        if p["deadband"] > 0.0 and self._previous:
+            weights = smooth_weights(self._previous, weights, alpha=1.0, deadband=p["deadband"])
+        if p["max_sector_gross"] > 0.0:
+            weights = cap_sector_weights(weights, max_sector_gross=p["max_sector_gross"])
+        gross = sum(abs(v) for v in weights.values())
+        if gross > p["gross_weight"]:
+            factor = p["gross_weight"] / gross
+            weights = {
+                s: float(Decimal(str(v * factor)).quantize(WEIGHT_STEP, rounding=ROUND_DOWN))
+                for s, v in weights.items()
+            }
         self._previous = dict(weights)
         return weights
 

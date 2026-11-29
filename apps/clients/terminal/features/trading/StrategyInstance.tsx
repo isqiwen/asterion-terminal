@@ -243,13 +243,17 @@ export function StrategyInstance({
 
   const validId = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(id.trim());
   const requiredFields = installed?.requiredFields ?? [];
-  const unsupportedLiveFields = requiredFields.filter(field => liveFundamentalFields.has(field));
+  const requiredPitFields = requiredFields.filter(field => liveFundamentalFields.has(field));
+  const unsupportedLiveFields = period !== Period.DAY ? requiredPitFields : [];
+  const missingPitWarmup =
+    requiredPitFields.length > 0 && period === Period.DAY && !(Number(warmupBars.trim()) > 0);
   const requiredSeriesFields = requiredFields.filter(field => termStructureFields.has(field));
   const selectedFixedIncompatible =
     requiredSeriesFields.length > 0 && selected.some(item => fixedKeys.includes(item));
   const resumeBlockedByPackage = Boolean(
     (packageKey && ended && !packageKey.startsWith(`${ended.packageName}/`)) ||
-    unsupportedLiveFields.length > 0 ||
+    (requiredPitFields.length > 0 &&
+      (ended?.period !== Period.DAY || !ended?.warmup?.datasetVersion)) ||
     (requiredSeriesFields.length > 0 && (ended?.instruments.length ?? 0) > 0),
   );
 
@@ -428,6 +432,15 @@ export function StrategyInstance({
                   t("当前交易服务不提供实时基本面字段（{fields}），无法启动。", {
                     fields: unsupportedLiveFields.join(", "),
                   }),
+                );
+              if (missingPitWarmup)
+                throw new Error(
+                  t(
+                    "日频基本面策略（{fields}）须填写历史预热 K 线数以加载盘后固定版本 PIT 快照。",
+                    {
+                      fields: requiredPitFields.join(", "),
+                    },
+                  ),
                 );
               if (requiredSeriesFields.length > 0 && chosenFixed.length > 0)
                 throw new Error(
@@ -625,6 +638,13 @@ export function StrategyInstance({
               <p role="alert" className="action-error">
                 {t("当前交易服务不提供实时基本面字段（{fields}），无法启动。", {
                   fields: unsupportedLiveFields.join(", "),
+                })}
+              </p>
+            )}
+            {missingPitWarmup && (
+              <p role="alert" className="action-error">
+                {t("日频基本面策略（{fields}）须填写历史预热 K 线数以加载盘后固定版本 PIT 快照。", {
+                  fields: requiredPitFields.join(", "),
                 })}
               </p>
             )}
@@ -865,6 +885,7 @@ export function StrategyInstance({
                 busy ||
                 preparing ||
                 unsupportedLiveFields.length > 0 ||
+                missingPitWarmup ||
                 selectedFixedIncompatible
               }
             >

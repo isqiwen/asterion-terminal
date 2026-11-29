@@ -628,6 +628,31 @@ test("start form blocks live launch when required fundamental or dominant-series
     true,
   );
 
+  fireEvent.change(screen.getByLabelText("K 线周期"), {
+    target: { value: String(Period.DAY) },
+  });
+  expect(
+    screen.getByText(
+      "日频基本面策略（member_long, member_short）须填写历史预热 K 线数以加载盘后固定版本 PIT 快照。",
+    ),
+  ).toBeDefined();
+  expect((screen.getByRole("button", { name: "核对启动配置" }) as HTMLButtonElement).disabled).toBe(
+    true,
+  );
+
+  fireEvent.change(screen.getByLabelText("历史预热 K 线数"), {
+    target: { value: "60" },
+  });
+  fireEvent.click(screen.getByLabelText("SHFE.rb2610"));
+  expect(
+    screen.queryByText(
+      "日频基本面策略（member_long, member_short）须填写历史预热 K 线数以加载盘后固定版本 PIT 快照。",
+    ),
+  ).toBeNull();
+  expect((screen.getByRole("button", { name: "核对启动配置" }) as HTMLButtonElement).disabled).toBe(
+    false,
+  );
+
   fireEvent.change(screen.getByLabelText("已部署版本"), {
     target: { value: "risk_premia.CarryRank/v2" },
   });

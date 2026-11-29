@@ -322,10 +322,91 @@ TEST(StrategyValidation, PackageAndStartupEnforceDeclaredRequiredFields)
     fixed->set_symbol("rb2610");
     EXPECT_THROW(validate_strategy_inputs(pkg.manifest(), with_fixed), std::invalid_argument);
 
-    // Live fundamental fields are rejected regardless of contract mode.
+    // Fundamental fields are rejected on minute bars or without warmup, and accepted on daily bars with warmup.
     auto pit_manifest = pkg.manifest();
     pit_manifest.add_required_fields("receipt_volume");
+    series_only.set_period(::common::PERIOD_MINUTES_1);
     EXPECT_THROW(validate_strategy_inputs(pit_manifest, series_only), std::invalid_argument);
+    series_only.set_period(::common::PERIOD_DAY);
+    EXPECT_THROW(validate_strategy_inputs(pit_manifest, series_only), std::invalid_argument);
+
+    auto* wu = series_only.mutable_warmup();
+    wu->set_dataset_version("v-20261129");
+    auto* batch = wu->add_bars();
+    batch->set_sequence(1);
+    auto* wb = batch->add_bars();
+    wb->mutable_instrument()->set_exchange("SHFE");
+    wb->mutable_instrument()->set_symbol("rb2610");
+    wb->set_trading_day("2026-10-08");
+    wb->set_end_ms(1759910400000LL);
+    wb->mutable_open()->set_text("3400");
+    wb->mutable_high()->set_text("3410");
+    wb->mutable_low()->set_text("3390");
+    wb->mutable_close()->set_text("3405");
+    wb->set_volume(100);
+    wb->mutable_open_interest()->set_text("1000");
+
+    auto* snap = wu->add_pit_snapshots();
+    snap->set_exchange("SHFE");
+    snap->set_product("rb");
+    snap->mutable_receipt_volume()->set_text("1200");
+    snap->set_receipt_day("2026-10-08");
+    snap->set_receipt_available_ms(1759921200000LL);
+    snap->mutable_member_long()->set_text("5000");
+    snap->mutable_member_short()->set_text("4200");
+    snap->set_member_day("2026-10-08");
+    snap->set_member_available_ms(1759921200000LL);
+    snap->mutable_inventory_total()->set_text("25000");
+    snap->set_inventory_day("2026-10-08");
+    snap->set_inventory_available_ms(1759921200000LL);
+    wu->set_sha256(warmup_digest(*wu));
+
+    series_only.set_id("pit-daily");
+    series_only.set_package_name("risk_premia.CarryRank");
+    series_only.set_package_version("v1");
+    EXPECT_NO_THROW(validate_strategy_inputs(pit_manifest, series_only));
+    EXPECT_NO_THROW(validate_strategy_instance(series_only));
+
+    auto tampered = series_only;
+    tampered.mutable_warmup()->mutable_pit_snapshots(0)->mutable_receipt_volume()->set_text("9999");
+    EXPECT_THROW(validate_strategy_instance(tampered), std::invalid_argument);
+
+    // Same-day 15:00 bar (< 18:00 available_ms) gets no lookahead; next-day 15:00 bar gets PIT fields;
+    // stale bars (>14d for receipts/members, >21d for inventory) expire cleanly.
+    ::strategy::Bars same_day;
+    *same_day.add_bars() = *wb;
+    apply_pit_snapshots(*wu, same_day);
+    EXPECT_FALSE(same_day.bars(0).has_receipt_volume());
+    EXPECT_FALSE(same_day.bars(0).has_member_long());
+
+    ::strategy::Bars next_day;
+    auto* nb = next_day.add_bars();
+    *nb = *wb;
+    nb->set_trading_day("2026-10-09");
+    nb->set_end_ms(1759996800000LL);
+    apply_pit_snapshots(*wu, next_day);
+    EXPECT_EQ(next_day.bars(0).receipt_volume().text(), "1200");
+    EXPECT_EQ(next_day.bars(0).member_long().text(), "5000");
+    EXPECT_EQ(next_day.bars(0).member_short().text(), "4200");
+    EXPECT_EQ(next_day.bars(0).inventory_total().text(), "25000");
+
+    ::strategy::Bars day_16;
+    auto* b16 = day_16.add_bars();
+    *b16 = *wb;
+    b16->set_trading_day("2026-10-24");
+    b16->set_end_ms(1761292800000LL);
+    apply_pit_snapshots(*wu, day_16);
+    EXPECT_FALSE(day_16.bars(0).has_receipt_volume());
+    EXPECT_FALSE(day_16.bars(0).has_member_long());
+    EXPECT_EQ(day_16.bars(0).inventory_total().text(), "25000");
+
+    ::strategy::Bars day_25;
+    auto* b25 = day_25.add_bars();
+    *b25 = *wb;
+    b25->set_trading_day("2026-11-02");
+    b25->set_end_ms(1762070400000LL);
+    apply_pit_snapshots(*wu, day_25);
+    EXPECT_FALSE(day_25.bars(0).has_inventory_total());
 }
 
 // vn.py hedged-position boundary: locked long+short holdings on SHFE with both yesterday and today

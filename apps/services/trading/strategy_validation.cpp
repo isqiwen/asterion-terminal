@@ -6,6 +6,7 @@
 #include <google/protobuf/util/json_util.h>
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <fstream>
 #include <iterator>
@@ -23,6 +24,37 @@ int delivery_months(const std::string& month)
 {
     const auto dash = month.find('-');
     return std::stoi(month.substr(0, dash)) * 12 + std::stoi(month.substr(dash + 1));
+}
+
+std::optional<std::chrono::sys_days> parse_iso_day(const std::string& day)
+{
+    if (day.size() != 10 || day[4] != '-' || day[7] != '-')
+        return std::nullopt;
+    for (std::size_t i : {0U, 1U, 2U, 3U, 5U, 6U, 8U, 9U})
+        if (!std::isdigit(static_cast<unsigned char>(day[i])))
+            return std::nullopt;
+    const int y = std::stoi(day.substr(0, 4));
+    const auto m = static_cast<unsigned>(std::stoi(day.substr(5, 2)));
+    const auto d = static_cast<unsigned>(std::stoi(day.substr(8, 2)));
+    const std::chrono::year_month_day ymd{
+        std::chrono::year{y},
+        std::chrono::month{m},
+        std::chrono::day{d}
+    };
+    if (!ymd.ok())
+        return std::nullopt;
+    return std::chrono::sys_days{ymd};
+}
+
+std::string lower_product_prefix(const std::string& symbol)
+{
+    std::string out;
+    for (unsigned char c : symbol) {
+        if (!std::isalpha(c))
+            break;
+        out.push_back(static_cast<char>(std::tolower(c)));
+    }
+    return out;
 }
 
 int instance_slot(const wire::Instance& instance, const ::common::Instrument& id)
@@ -124,9 +156,11 @@ void validate_strategy_inputs(const wire::Manifest& manifest, const wire::Instan
         term_fields{"roll_yield", "far_close", "near_return", "far_return"};
     static const std::set<std::string_view>
         fundamental_fields{"receipt_volume", "member_long", "member_short", "inventory_total"};
+    const bool has_daily_pit_warmup =
+        instance.period() == ::common::PERIOD_DAY && instance.has_warmup();
     std::vector<std::string> missing_fundamentals, missing_term;
     for (const auto& field : manifest.required_fields()) {
-        if (fundamental_fields.contains(field))
+        if (fundamental_fields.contains(field) && !has_daily_pit_warmup)
             missing_fundamentals.push_back(field);
         else if (term_fields.contains(field) && instance.instruments_size() > 0)
             missing_term.push_back(field);
@@ -200,7 +234,62 @@ std::string warmup_digest(const wire::Warmup& warmup)
                 + (bar.has_inventory_total() ? "|inv=" + bar.inventory_total().text() : "") + "\n";
         }
     }
+    for (const auto& snap : warmup.pit_snapshots()) {
+        canonical += "pit|" + snap.exchange() + "/" + snap.product()
+            + "|rv=" + (snap.has_receipt_volume() ? snap.receipt_volume().text() : "") + "@"
+            + snap.receipt_day() + "@" + std::to_string(snap.receipt_available_ms())
+            + "|ml=" + (snap.has_member_long() ? snap.member_long().text() : "")
+            + "@ms=" + (snap.has_member_short() ? snap.member_short().text() : "") + "@"
+            + snap.member_day() + "@" + std::to_string(snap.member_available_ms())
+            + "|inv=" + (snap.has_inventory_total() ? snap.inventory_total().text() : "") + "@"
+            + snap.inventory_day() + "@" + std::to_string(snap.inventory_available_ms()) + "\n";
+    }
     return sha256_bytes(canonical);
+}
+
+void apply_pit_snapshots(const wire::Warmup& warmup, wire::Bars& bars)
+{
+    if (warmup.pit_snapshots_size() == 0)
+        return;
+    for (auto& bar : *bars.mutable_bars()) {
+        const auto prod = lower_product_prefix(bar.instrument().symbol());
+        const wire::PitProductSnapshot* snap = nullptr;
+        for (const auto& candidate : warmup.pit_snapshots()) {
+            if (candidate.exchange() == bar.instrument().exchange()
+                && candidate.product() == prod) {
+                snap = &candidate;
+                break;
+            }
+        }
+        if (!snap)
+            continue;
+        const auto bar_day = parse_iso_day(bar.trading_day());
+        if (!bar_day)
+            continue;
+        const auto end_ms = bar.end_ms();
+        if (!bar.has_receipt_volume() && snap->has_receipt_volume()
+            && end_ms >= snap->receipt_available_ms()) {
+            if (const auto r_day = parse_iso_day(snap->receipt_day());
+                r_day && (*bar_day - *r_day).count() <= 14)
+                *bar.mutable_receipt_volume() = snap->receipt_volume();
+        }
+        if ((!bar.has_member_long() || !bar.has_member_short()) && !snap->member_day().empty()
+            && end_ms >= snap->member_available_ms()) {
+            if (const auto m_day = parse_iso_day(snap->member_day());
+                m_day && (*bar_day - *m_day).count() <= 14) {
+                if (!bar.has_member_long() && snap->has_member_long())
+                    *bar.mutable_member_long() = snap->member_long();
+                if (!bar.has_member_short() && snap->has_member_short())
+                    *bar.mutable_member_short() = snap->member_short();
+            }
+        }
+        if (!bar.has_inventory_total() && snap->has_inventory_total()
+            && end_ms >= snap->inventory_available_ms()) {
+            if (const auto i_day = parse_iso_day(snap->inventory_day());
+                i_day && (*bar_day - *i_day).count() <= 21)
+                *bar.mutable_inventory_total() = snap->inventory_total();
+        }
+    }
 }
 
 std::string series_symbol(const wire::DominantSeries& series)
@@ -340,6 +429,33 @@ void validate_strategy_instance(const wire::Instance& instance)
                     throw std::invalid_argument(
                         "strategy warmup bars must match instance instruments in order");
                 previous_index = index;
+            }
+        }
+        const std::regex lower_prod("[a-z]{1,8}");
+        std::string prev_pit_key;
+        for (const auto& snap : warmup.pit_snapshots()) {
+            const auto key = snap.exchange() + "/" + snap.product();
+            if (!std::regex_match(snap.exchange(), exchange)
+                || !std::regex_match(snap.product(), lower_prod) || key <= prev_pit_key)
+                throw std::invalid_argument("invalid or unsorted strategy warmup pit_snapshots");
+            prev_pit_key = key;
+            if (snap.has_receipt_volume()) {
+                (void)Decimal::parse(snap.receipt_volume().text());
+                if (!parse_iso_day(snap.receipt_day()) || snap.receipt_available_ms() <= 0)
+                    throw std::invalid_argument("invalid receipt snapshot in strategy warmup");
+            }
+            if (snap.has_member_long() || snap.has_member_short()) {
+                if (snap.has_member_long())
+                    (void)Decimal::parse(snap.member_long().text());
+                if (snap.has_member_short())
+                    (void)Decimal::parse(snap.member_short().text());
+                if (!parse_iso_day(snap.member_day()) || snap.member_available_ms() <= 0)
+                    throw std::invalid_argument("invalid member snapshot in strategy warmup");
+            }
+            if (snap.has_inventory_total()) {
+                (void)Decimal::parse(snap.inventory_total().text());
+                if (!parse_iso_day(snap.inventory_day()) || snap.inventory_available_ms() <= 0)
+                    throw std::invalid_argument("invalid inventory snapshot in strategy warmup");
             }
         }
         if (warmup.sha256() != warmup_digest(warmup))

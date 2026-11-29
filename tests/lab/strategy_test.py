@@ -436,7 +436,8 @@ class Repository(unittest.TestCase):
         self.assertEqual([entry.id for entry in listed.strategies],
                          ["breakout.Breakout", "composite.CompositePortfolio", "composite.MultiFactorRank",
                           "composite.RiskParityPortfolio",
-                          "fundamentals.InventoryCarryRank", "fundamentals.MemberFlowRank",
+                          "fundamentals.InventoryCarryRank", "fundamentals.MemberConcentrationRank",
+                          "fundamentals.MemberFlowRank",
                           "learning.RandomFeatureForecast", "learning.RidgeForecast", "ma_cross.MaCross",
                           "momentum.Momentum", "momentum_rank.MomentumRank", "noisy.Noisy",
                           "oscillators.AtrBreakout", "oscillators.RsiReversion",
@@ -447,7 +448,9 @@ class Repository(unittest.TestCase):
                           "risk_premia.DownsideRiskRank", "risk_premia.DualMomentum",
                           "risk_premia.LowVolatilityRank", "risk_premia.MaximumReturnRank", "risk_premia.OpenInterestRank",
                           "risk_premia.SectorNeutralRank", "risk_premia.SkewnessRank", "risk_premia.TrendCarryRank",
-                          "trend.MultiHorizonTrend", "trend.TurningPointMomentum", "trend.VolatilityTargetMomentum"])
+                          "spreads.MtoSpread", "spreads.SoyCrushMargin", "spreads.VirtualSteelMargin",
+                          "trend.CovarianceTargetTrend", "trend.MultiHorizonTrend", "trend.TurningPointMomentum",
+                          "trend.VolatilityTargetMomentum"])
         strategies = {entry.id: entry for entry in listed.strategies}
         self.assertTrue(strategies["ma_cross.MaCross"].description.startswith("Long while the mean"))
         self.assertEqual([(item.name, item.default.WhichOneof("value"))
@@ -582,7 +585,7 @@ class Repository(unittest.TestCase):
         request = Request(id=1)
         request.list_strategies.path = str(self.root)
         response = asyncio.run(service.reply(request))
-        self.assertEqual(len(response.list_strategies.strategies), 32, response)
+        self.assertEqual(len(response.list_strategies.strategies), 37, response)
         request.list_strategies.path = str(Path(self.temporary.name) / "missing")
         response = asyncio.run(service.reply(request))
         self.assertEqual(response.error.code, ErrorCode.ERROR_CODE_INVALID_REQUEST)
@@ -1535,6 +1538,7 @@ class Records(unittest.TestCase):
         self.assertEqual(by_id["risk_premia.CarryRank"], ["roll_yield"])
         self.assertEqual(by_id["risk_premia.BasisMomentumRank"], ["near_return", "far_return"])
         self.assertEqual(by_id["fundamentals.MemberFlowRank"], ["member_long", "member_short"])
+        self.assertEqual(by_id["fundamentals.MemberConcentrationRank"], ["member_long", "member_short"])
         self.assertEqual(
             by_id["fundamentals.InventoryCarryRank"],
             ["roll_yield", "receipt_volume", "inventory_total"],

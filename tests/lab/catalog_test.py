@@ -14,11 +14,12 @@ sys.path[:0] = [str(ROOT / "research"), str(ROOT / "apps/services/common/python"
 import numpy as np
 
 from asterion_strategy import (
-    Bar, Context, check_factor, observe, quantize_weight, step, verify_factor_causality,
+    Bar, Context, check_factor, cov_vol_target_weights, observe, quantize_weight, step,
+    verify_factor_causality, vol_target_weights,
 )
 from factors import fundamentals, liquidity, positions, price, risk, technical, term_structure
 from strategies.composite import CompositePortfolio, RiskParityPortfolio
-from strategies.fundamentals import InventoryCarryRank, MemberFlowRank
+from strategies.fundamentals import InventoryCarryRank, MemberConcentrationRank, MemberFlowRank
 from strategies.learning import RandomFeatureForecast, RidgeForecast
 from strategies.momentum_rank import MomentumRank
 from strategies.oscillators import AtrBreakout, RsiReversion
@@ -28,7 +29,10 @@ from strategies.risk_premia import (
     BasisMomentumRank, CarryRank, ContinuousMomentumRank, DownsideRiskRank, DualMomentum, LowVolatilityRank,
     MaximumReturnRank, OpenInterestRank, SectorNeutralRank, SkewnessRank, TrendCarryRank,
 )
-from strategies.trend import MultiHorizonTrend, TurningPointMomentum, VolatilityTargetMomentum
+from strategies.spreads import MtoSpread, SoyCrushMargin, VirtualSteelMargin
+from strategies.trend import (
+    CovarianceTargetTrend, MultiHorizonTrend, TurningPointMomentum, VolatilityTargetMomentum,
+)
 
 
 EXTRA_BAR = {
@@ -95,7 +99,7 @@ class Factors(unittest.TestCase):
                             observe(ctx, [Bar("a", "a", row("a", i, close[i]).time, **fields)])
                             actual.append(ctx.factor(function, "a", count, **settings))
                         np.testing.assert_allclose(actual, expected, equal_nan=True)
-        self.assertEqual(len(checked), 59)
+        self.assertEqual(len(checked), 60)
 
     def test_new_price_risk_liquidity_position_and_fundamental_factors_match_analytic_values(self):
         # EWMAC: positive in uptrend, negative in downtrend, 0 on flat prices.
@@ -168,6 +172,10 @@ class Factors(unittest.TestCase):
         shorts = np.array([400.0, 300.0, 200.0])
         self.assertAlmostEqual(fundamentals.member_net_ratio(longs, shorts, 2)[-1], (0.4 + 0.6) / 2)
         self.assertAlmostEqual(fundamentals.member_net_change(longs, shorts, 2)[-1], 0.4)
+        self.assertAlmostEqual(
+            fundamentals.member_concentration_divergence(longs, shorts, oi, 2)[-1],
+            ((700.0 - 300.0) / 1000.0 + (800.0 - 200.0) / 1000.0) / 2.0,
+        )
         inv = np.array([5000.0, 4500.0, 4000.0])
         self.assertAlmostEqual(fundamentals.inventory_change(inv, 2)[-1], -0.2)
 
@@ -577,6 +585,148 @@ class Portfolios(unittest.TestCase):
                 replace(row("b", i, close), member_long=400.0 - 50.0 * i, member_short=600.0 + 100.0 * i),
             ])
         self.assertEqual(output2, {"a": 0.3, "b": -0.3})
+
+        # MemberConcentrationRank: OI-normalized seat concentration distinguishes high-OI vs low-OI dominance.
+        conc_strategy = MemberConcentrationRank(
+            window=2, change_lookback=2, concentration_share=1.0, volatility=3, count=1, rebalance=1
+        )
+        ctx3 = Context(["a", "b"])
+        for i, close in enumerate((100., 101., 99., 102.)):
+            output3 = step(conc_strategy, ctx3, [
+                replace(row("a", i, close), open_interest=1000.0, member_long=700.0, member_short=200.0),
+                replace(row("b", i, close), open_interest=5000.0, member_long=700.0, member_short=200.0),
+            ])
+        self.assertEqual(output3, {"a": 0.3, "b": -0.3})
+
+    def test_covariance_vol_target_derisks_correlated_positions_and_runs_cta(self):
+        rng = np.random.default_rng(2026)
+        common_shock = rng.normal(0.0, 0.015, 80)
+        idio_a = rng.normal(0.0, 0.004, 80)
+        idio_b = rng.normal(0.0, 0.004, 80)
+        orth_b = rng.normal(0.0, float(np.std(common_shock + idio_b)), 80)
+        corr_w = cov_vol_target_weights(
+            {"a": 1.0, "b": 1.0},
+            {"a": common_shock + idio_a, "b": common_shock + idio_b},
+            target_vol=0.12,
+            periods=252.0,
+            gross_weight=2.0,
+            max_weight=1.0,
+        )
+        uncorr_w = cov_vol_target_weights(
+            {"a": 1.0, "b": 1.0},
+            {"a": common_shock + idio_a, "b": orth_b},
+            target_vol=0.12,
+            periods=252.0,
+            gross_weight=2.0,
+            max_weight=1.0,
+        )
+        self.assertLess(corr_w["a"] + corr_w["b"], uncorr_w["a"] + uncorr_w["b"])
+
+        # Single-asset shrinkage-cov sizing matches standalone vol_target_weights.
+        single_r = common_shock + idio_a
+        single_vol = float(np.sqrt(252.0 * np.mean((single_r - np.mean(single_r)) ** 2)))
+        self.assertEqual(
+            cov_vol_target_weights({"a": 0.6}, {"a": single_r}, target_vol=0.10, periods=252.0),
+            vol_target_weights({"a": 0.6}, {"a": single_vol}, target_vol=0.10),
+        )
+
+        # Diagonal fallback when common finite rows < 2.
+        sparse_a = np.r_[single_r[:10], np.full(10, np.nan)]
+        sparse_b = np.r_[np.full(10, np.nan), orth_b[10:20]]
+        fallback_w = cov_vol_target_weights({"a": 1.0, "b": -1.0}, {"a": sparse_a, "b": sparse_b})
+        self.assertGreater(fallback_w["a"], 0.0)
+        self.assertLess(fallback_w["b"], 0.0)
+
+        cta_rng = np.random.default_rng(99)
+        rb_rets = 0.015 + cta_rng.normal(0.0, 0.004, 34)
+        hc_rets = 0.012 + cta_rng.normal(0.0, 0.004, 34)
+        cu_rets = -0.015 + cta_rng.normal(0.0, 0.004, 34)
+        rb_path = 100.0 * np.cumprod(1.0 + rb_rets)
+        hc_path = 100.0 * np.cumprod(1.0 + hc_rets)
+        cu_path = 100.0 * np.cumprod(1.0 + cu_rets)
+
+        def replay_cta(roll: bool):
+            strategy = CovarianceTargetTrend(
+                fast=2, volatility=6, cov_window=10, periods=1, rebalance=1,
+                target_volatility=0.05, max_weight=0.25, gross_weight=0.4, max_sector_gross=0.3, deadband=0.0,
+            )
+            ctx = Context(["SHFE/rb", "SHFE/hc", "SHFE/cu"], {"rb2": 1.8})
+            out = None
+            for i in range(34):
+                rb_close = rb_path[i] * (1.8 if roll and i >= 20 else 1.0)
+                out = step(strategy, ctx, [
+                    row("SHFE/rb", i, rb_close, contract="rb2" if roll and i >= 20 else "SHFE/rb"),
+                    row("SHFE/hc", i, hc_path[i]),
+                    row("SHFE/cu", i, cu_path[i]),
+                ])
+            return out
+
+        plain = replay_cta(False)
+        self.assertEqual(plain, replay_cta(True))
+        self.assertGreater(plain["SHFE/rb"], 0.0)
+        self.assertGreater(plain["SHFE/hc"], 0.0)
+        self.assertLess(plain["SHFE/cu"], 0.0)
+        self.assertLessEqual(abs(plain["SHFE/rb"]) + abs(plain["SHFE/hc"]), 0.3 + 1e-9)
+        self.assertLessEqual(sum(abs(v) for v in plain.values()), 0.4 + 1e-9)
+
+    def test_industrial_chain_spreads_size_stoichiometric_tonnage_and_mean_revert(self):
+        with self.assertRaisesRegex(ValueError, "requires exactly 3 symbols"):
+            step(VirtualSteelMargin(window=6), Context(["SHFE/rb", "DCE/i"]), [row("SHFE/rb", 0, 3500.0), row("DCE/i", 0, 800.0)])
+        with self.assertRaisesRegex(ValueError, "requires exactly 2 symbols"):
+            step(MtoSpread(window=6), Context(["DCE/pp"]), [row("DCE/pp", 0, 7500.0)])
+
+        # VirtualSteelMargin (`rb - 1.6*i - 0.5*j`): depressed margin enters long margin (+rb, -i, -j),
+        # reversion exits flat, and extreme blowout stops out.
+        steel = VirtualSteelMargin(window=6, rebalance=1, entry_z=1.5, exit_z=0.5, stop_z=5.0, gross_weight=0.6)
+        s_syms = ["DCE/i", "SHFE/rb", "DCE/j"]
+        s_ctx = Context(s_syms)
+        i_px, j_px = 800.0, 2000.0
+        # Equilibrium margin = 3500 - 1280 - 1000 = 1220; oscillate around 1220 (sigma ~ 3.27) for 6 bars,
+        # dip by -8.0 (z ~ -2.5) on bar 6 (long margin), revert to 1220 on bar 7 (exit), spike by +100 on bar 8 (stop).
+        rb_offsets = [0.0, 4.0, -4.0, 3.0, -3.0, 2.0, -8.0, 0.0, 100.0]
+        steel_decisions = []
+        for idx, off in enumerate(rb_offsets):
+            rb_px = 3500.0 + off
+            steel_decisions.append(dict(step(steel, s_ctx, [
+                row("DCE/i", idx, i_px),
+                row("SHFE/rb", idx, rb_px),
+                row("DCE/j", idx, j_px),
+            ])))
+        entry = steel_decisions[6]
+        self.assertGreater(entry["SHFE/rb"], 0.0)
+        self.assertLess(entry["DCE/i"], 0.0)
+        self.assertLess(entry["DCE/j"], 0.0)
+        self.assertLessEqual(sum(abs(v) for v in entry.values()), 0.6 + 1e-9)
+        # Physical tonnage ratios `w_k / P_k` match `1.0 : -1.6 : -0.5`.
+        unit_rb = entry["SHFE/rb"] / 3492.0
+        self.assertAlmostEqual(entry["DCE/i"] / i_px / unit_rb, -1.6, places=3)
+        self.assertAlmostEqual(entry["DCE/j"] / j_px / unit_rb, -0.5, places=3)
+        self.assertEqual(steel_decisions[7], {"DCE/i": 0.0, "SHFE/rb": 0.0, "DCE/j": 0.0})
+        self.assertEqual(steel_decisions[8], {"DCE/i": 0.0, "SHFE/rb": 0.0, "DCE/j": 0.0})
+
+        # SoyCrushMargin (`0.785*m + 0.185*y - b`) and MtoSpread (`pp - 3*ma`) enter short margin when rich.
+        crush = SoyCrushMargin(window=5, rebalance=1, entry_z=1.5, exit_z=0.5, stop_z=6.0, gross_weight=0.6)
+        c_ctx = Context(["DCE/m", "DCE/y", "DCE/b"])
+        for idx, b_off in enumerate([0.0, 4.0, -4.0, 3.0, -3.0, -10.0]):
+            c_out = step(crush, c_ctx, [
+                row("DCE/m", idx, 3000.0),
+                row("DCE/y", idx, 8000.0),
+                row("DCE/b", idx, 3800.0 + b_off),
+            ])
+        self.assertLess(c_out["DCE/m"], 0.0)
+        self.assertLess(c_out["DCE/y"], 0.0)
+        self.assertGreater(c_out["DCE/b"], 0.0)
+
+        mto = MtoSpread(window=5, rebalance=1, entry_z=1.5, exit_z=0.5, stop_z=6.0, gross_weight=0.5)
+        m_ctx = Context(["DCE/pp", "CZCE/MA"])
+        for idx, pp_off in enumerate([0.0, 5.0, -5.0, 4.0, -4.0, 12.0]):
+            m_out = step(mto, m_ctx, [
+                row("DCE/pp", idx, 7500.0 + pp_off),
+                row("CZCE/MA", idx, 2500.0),
+            ])
+        self.assertLess(m_out["DCE/pp"], 0.0)
+        self.assertGreater(m_out["CZCE/MA"], 0.0)
+        self.assertAlmostEqual((m_out["CZCE/MA"] / 2500.0) / (m_out["DCE/pp"] / 7512.0), -3.0, places=3)
 
 
 class Learning(unittest.TestCase):

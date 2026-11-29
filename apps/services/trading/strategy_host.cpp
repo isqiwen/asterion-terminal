@@ -205,10 +205,20 @@ struct StrategyHost::State
 
     // `execute` false replays a recorded input: state only, no targets reach the account.
     void decide(
-        const wire::Bars& input,
+        const wire::Bars& raw_input,
         bool execute = true,
         sqlite::Database::Statement* warmup_insert = nullptr)
     {
+        wire::Bars enriched;
+        const wire::Bars* active_input = &raw_input;
+        if (execute && instance.instance().period() == ::common::PERIOD_DAY
+            && instance.instance().has_warmup()
+            && instance.instance().warmup().pit_snapshots_size() > 0) {
+            enriched = raw_input;
+            apply_pit_snapshots(instance.instance().warmup(), enriched);
+            active_input = &enriched;
+        }
+        const auto& input = *active_input;
         record_series_step_bars(live_series, input);
         const auto expires_at = steady_now(*clock) + strategy_execution_window(execution_options);
         const auto input_bytes = input.SerializeAsString();
@@ -709,11 +719,16 @@ struct StrategyHost::State
             for (const auto& batch : configuration.warmup().bars())
                 merged.emplace(batch.bars(0).end_ms(), batch);
         if (configuration.local_bars() || !configuration.resume_from().empty()) {
-            const auto resumed = configuration.local_bars()
+            auto resumed = configuration.local_bars()
                 ? load_local_bars(*local_bars, configuration, configuration.has_warmup(), expiries)
                 : recorded_inputs(
                       root / "runs" / (configuration.resume_from() + ".sqlite"),
                       configuration);
+            if (configuration.local_bars() && configuration.period() == ::common::PERIOD_DAY
+                && configuration.has_warmup() && configuration.warmup().pit_snapshots_size() > 0) {
+                for (auto& batch : resumed)
+                    apply_pit_snapshots(configuration.warmup(), batch);
+            }
             for (const auto& batch : resumed)
                 merged.try_emplace(batch.bars(0).end_ms(), batch);
         }
