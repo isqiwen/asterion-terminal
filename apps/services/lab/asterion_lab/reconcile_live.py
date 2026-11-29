@@ -301,17 +301,10 @@ def read_live_day_accounts(trading_account: Path) -> list[dict]:
 def load_package_strategy(package_dir: Path, params: dict) -> Strategy:
     manifest = json.loads((package_dir / "strategy.json").read_text())
     module_name, class_name = manifest["entry"].split(":")
-    inserted = False
     if str(package_dir) not in sys.path:
         sys.path.insert(0, str(package_dir))
-        inserted = True
-    try:
-        module = importlib.import_module(module_name)
-        cls = getattr(module, class_name)
-        return cls(**params)
-    finally:
-        if inserted:
-            sys.path.remove(str(package_dir))
+    module = importlib.import_module(module_name)
+    return getattr(module, class_name)(**params)
 
 
 def instance_params(instance: Instance) -> dict:

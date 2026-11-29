@@ -15,6 +15,8 @@ import threading
 import unittest
 from unittest.mock import patch
 
+BUILD = Path(sys.argv[2]).resolve().parent
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "support"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "apps/services/common/python"))
 sys.path[:0] = [sys.argv.pop(1), sys.argv.pop(1), sys.argv.pop(1), str(Path(__file__).parent)]
 
@@ -31,6 +33,8 @@ from asterion.strategy_pb2 import (  # noqa: E402
 from asterion_lab import backtest, package, post_close, reconcile_diff, repository  # noqa: E402
 from reconcile_fixture import closing_funds  # noqa: E402
 from warehouse_fixture import DAYS, warehouse  # noqa: E402
+from warehouse_installation import warehouse_host  # noqa: E402
+import warehouse_tls  # noqa: E402
 from warehouse_writer import Warehouse  # noqa: E402
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "research"
@@ -122,6 +126,7 @@ class _WebhookRecorder:
 class PostCloseTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.lab_dir = self.root / "lab"
         self.lab_dir.mkdir()
@@ -132,9 +137,6 @@ class PostCloseTest(unittest.TestCase):
         self.account_dir = self.root / "acct-alpha"
         self.account_dir.mkdir()
         self._prepare_matching_account()
-
-    def tearDown(self):
-        self.tmp.cleanup()
 
     def _prepare_matching_account(self):
         cfg = backtest.Config(
@@ -155,6 +157,7 @@ class PostCloseTest(unittest.TestCase):
             source=str(self.repo),
         )
         backtest.run(self.lab_dir, "bt-1", cfg)
+        self.config = cfg
         strat = repository.load(self.repo, cfg.strategy, cfg.params)
         replayed = reconcile_diff.replay_backtest(Warehouse(self.lab_dir), cfg, strat)
 
@@ -278,9 +281,59 @@ class PostCloseTest(unittest.TestCase):
                     instance.period, end_ms, instrument.exchange, instrument.symbol, bar.SerializeToString(),
                 ))
 
+    def test_each_instance_replays_its_own_frozen_strategy_and_imported_dependency(self):
+        backtest.run(self.lab_dir, "bt-2", self.config)
+        accounts = []
+        for number, target in ((1, 3), (2, 9)):
+            run_id = f"bt-{number}"
+            source = self.lab_dir / "sources" / f"run-{run_id}-frozen"
+            (source / "strategies").mkdir(parents=True)
+            (source / "lot_size.py").write_text(f"LOTS = {target - number}\n")
+            (source / "strategies/ma_cross.py").write_text(
+                "from asterion_strategy import Strategy\n"
+                "class MaCross(Strategy):\n"
+                "    params = {'fast': 3, 'slow': 6, 'lots': 2}\n"
+                "    def ready(self, ctx):\n"
+                "        return True\n"
+                "    def on_bar(self, ctx, bar):\n"
+                "        from lot_size import LOTS\n"
+                f"        ctx.target(bar.symbol, LOTS + {number})\n"
+            )
+            instance = Instance()
+            instance.CopyFrom(self._instance)
+            instance.id = f"inst-{number}"
+            instance.warmup_steps = 1
+            batch = WireBars(sequence=1, bars=self._steps[1][1].bars)
+            decision = Decision(sequence=1, ready=True)
+            decision.targets.add(instrument=batch.bars[0].instrument, lots=target)
+            account = self.root / f"acct-{number}"
+            _write_trading_account(account, instance, [(1, batch, decision)], [], [])
+            accounts.append((account, instance.id, run_id))
+
+        result = post_close.run_inspection(accounts=accounts, lab_dir=self.lab_dir, skip_audit=True,
+                                           strategy_source=self.repo)
+        self.assertTrue(result["ok"], result["accounts"])
+        self.assertEqual([(a["instance_id"], a["summary"]["decisions"]["matched"]) for a in result["accounts"]],
+                         [("inst-1", 1), ("inst-2", 1)])
+
+        package_dir = account / "strategies/packages" / instance.package_name / instance.package_version
+        shutil.copytree(source, package_dir)
+        (package_dir / "strategy.json").write_text(json.dumps({"entry": "strategies.ma_cross:MaCross"}))
+        archive = post_close.run_inspection(accounts=[(account, instance.id, "")], lab_dir=self.lab_dir,
+                                            skip_audit=True, version_id=self.version.identity)
+        self.assertTrue(archive["ok"], archive["accounts"])
+
     def test_remote_inspection_replays_frozen_source_and_reports_missing_close(self):
         connection = "sim.1"
-        saved = self.root / "trading-connections"
+        host = self.root / "warehouse-host"
+        port = self.enterContext(warehouse_host(BUILD, host))
+        shutil.copytree(self.lab_dir / "sources/research", host / "data/sources/research")
+        tls = host / "config/tls"
+        warehouse_tls.install_client(tls, self.root)
+        terminal = self.root / "terminal/data"
+        (terminal / "warehouse.json").write_text(json.dumps(dict(host="127.0.0.1", port=port,
+                                                                fingerprint=warehouse_tls.fingerprint(tls))))
+        saved = terminal / "trading-connections"
         saved.mkdir()
         (saved / f"{connection}.json").write_text(json.dumps({"id": connection, "instance": "sim"}))
         shutil.copytree(self.repo, self.lab_dir / "sources/run-bt-1-frozen")
@@ -292,8 +345,10 @@ class PostCloseTest(unittest.TestCase):
         by_day = {c["trading_day"]: trading_pb2.DayClose(**c) for c in self.closes}
         manifest = strategy_pb2.Manifest(name=self._instance.package_name, version=self._instance.package_version,
                                          research=strategy_pb2.ResearchRun(run_id="bt-1"))
+        clear_cache = True
 
         def read(operation, **kw):
+            nonlocal clear_cache
             if operation == "get_health":
                 return trading_pb2.Health(protocol=post_close.post_close_trading.TRADING_PROTOCOL)
             if operation == "get_account":
@@ -304,6 +359,10 @@ class PostCloseTest(unittest.TestCase):
             if operation == "get_strategies":
                 return trading_pb2.Strategies(packages=[manifest])
             if operation == "get_strategy_run":
+                # A cache clear after the parent pins the version also removes its saved download origin.
+                if clear_cache:
+                    shutil.rmtree(self.lab_dir / "warehouse-cache")
+                    clear_cache = False
                 return trading_pb2.StrategyRun(configuration=self._instance,
                     steps=[dict(input=batch, decision=decision) for seq, batch, decision in self._steps
                            if seq > kw["after_sequence"]][:kw["limit"]])
@@ -320,7 +379,7 @@ class PostCloseTest(unittest.TestCase):
             return trading_pb2.Day(trading_days=days, total=len(fills), close=by_day.get(day),
                                   trades=fills[kw.get("offset", 0):][:kw["limit"]])
 
-        opts = dict(connections=[connection], skip_audit=True, lab_dir=self.lab_dir, terminal_data=self.root,
+        opts = dict(connections=[connection], skip_audit=True, lab_dir=self.lab_dir, terminal_data=terminal,
                     version_id=self.version.identity, begin_day=days[0], end_day=days[-1])
         with patch.object(post_close.post_close_trading.TradingReader, "read", side_effect=read):
             report = post_close.run_inspection(**opts)
@@ -330,8 +389,9 @@ class PostCloseTest(unittest.TestCase):
             self.assertTrue(daily["ok"], daily["accounts"])
             self.assertEqual(daily["accounts"][0]["summary"]["account"]["matched_days"], [days[-1]])
             del by_day[days[-1]]
-            report = post_close.run_inspection(**opts)
+            report = post_close.run_inspection(**opts, deposit=Decimal("1234567"))
             self.assertFalse(report["ok"])
+            self.assertEqual(report["accounts"][0]["metadata"]["initial_equity"], "1234567")
             self.assertIn(f"柜台缺日 {days[-1]}", report["headline"])
 
     def test_clean_inspection_and_always_notify(self):

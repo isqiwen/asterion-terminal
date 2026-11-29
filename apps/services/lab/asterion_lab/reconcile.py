@@ -1,6 +1,7 @@
 """Live Trading <-> Lab backtest reconciliation orchestration, RPC and CLI."""
 
 import argparse
+import asyncio
 import datetime
 from decimal import Decimal
 import hashlib
@@ -11,10 +12,10 @@ import sys
 
 import asterion_engine
 from asterion.strategy_pb2 import Instance
-from asterion_lab import backtest, reconcile_diff, reconcile_live, repository
+from asterion_lab import backtest, reconcile_diff, reconcile_live, repository, worker
 from asterion_lab.data import BEIJING
 from asterion_lab.runs import Runs
-from asterion_lab.warehouse_client import Dataset
+from asterion_lab.warehouse_client import Dataset, Endpoint
 from asterion_lab.warmup import update_batch_digest
 
 
@@ -604,6 +605,7 @@ def reconcile(
     run_id: str = "",
     dataset_version: str = "",
     strategy_source: Path | None = None,
+    fallback_source: Path | None = None,
     dataset=None,
     begin_day: str = "",
     end_day: str = "",
@@ -642,6 +644,7 @@ def reconcile(
         run_id=run_id,
         dataset_version=dataset_version,
         strategy_source=strategy_source,
+        fallback_source=fallback_source,
         dataset=dataset,
         begin_day=begin_day,
         end_day=end_day,
@@ -673,7 +676,7 @@ def _decode_wire_position(pos) -> dict | None:
     }
 
 
-def reconcile_rpc(lab_directory: Path, request, *, dataset=None) -> dict:
+def reconcile_rpc(lab_directory: Path, request, *, dataset=None, **tolerances) -> dict:
     """Reconcile a `lab.ReconcileLive` RPC request into a report dict."""
     if not request.HasField("instance"):
         raise ValueError("reconciliation requires a strategy instance")
@@ -761,6 +764,7 @@ def reconcile_rpc(lab_directory: Path, request, *, dataset=None) -> dict:
         begin_day=request.begin_day,
         end_day=request.end_day,
         deposit=deposit if deposit and deposit > 0 else None,
+        **tolerances,
     )
 
 
@@ -834,21 +838,54 @@ def format_report(report: dict) -> str:
     return "\n".join(lines)
 
 
+def isolated(lab_directory: Path, request, *, trading_account=None, terminal_data=None, **tolerances) -> dict:
+    """Replay exactly one recorded instance with fresh imports of its frozen strategy and dependencies."""
+    from asterion.lab_pb2 import ReconcileResult
+
+    arguments = ["--rpc", str(lab_directory)]
+    if trading_account is not None:
+        arguments.extend(("--trading-account", str(trading_account)))
+    if terminal_data is not None:
+        arguments.extend(("--terminal-data", str(terminal_data)))
+    for name, value in tolerances.items():
+        arguments.extend(("--" + name.replace("_", "-"), str(value)))
+    output = asyncio.run(worker.output("asterion_lab.reconcile", *arguments, input=request.SerializeToString(), timeout=None))
+    return json.loads(ReconcileResult.FromString(output).report)
+
+
 def main(argv=None):
     if argv is None and len(sys.argv) >= 3 and sys.argv[1] == "--rpc":
         from asterion.lab_pb2 import ReconcileLive, ReconcileResult
 
+        parser = argparse.ArgumentParser()
+        parser.add_argument("lab_directory", type=Path)
+        parser.add_argument("--trading-account", type=Path)
+        parser.add_argument("--terminal-data", type=Path)
+        for name in ("price", "volume", "weight", "fill-price", "account"):
+            parser.add_argument(f"--{name}-tol", type=Decimal, default=argparse.SUPPRESS)
+        options = vars(parser.parse_args(sys.argv[2:]))
+        lab_directory = options.pop("lab_directory")
+        account = options.pop("trading_account")
+        terminal = options.pop("terminal_data")
+        dataset = Dataset(lab_directory, history=Endpoint(terminal)) if terminal else None
+
         output = os.fdopen(os.dup(1), "wb")
         os.dup2(2, 1)
-        request = ReconcileLive()
-        request.ParseFromString(sys.stdin.buffer.read())
+        request = ReconcileLive.FromString(sys.stdin.buffer.read())
         try:
-            report = reconcile_rpc(Path(sys.argv[2]), request)
+            if account is None:
+                report = reconcile_rpc(lab_directory, request, dataset=dataset, **options)
+            else:
+                report = reconcile(
+                    account, lab_directory, instance_id=request.instance.id, run_id=request.run_id,
+                    dataset_version=request.dataset_version, begin_day=request.begin_day, end_day=request.end_day,
+                    fallback_source=Path(request.repository) if request.repository else None,
+                    deposit=reconcile_live.wire_decimal(request.deposit), dataset=dataset, **options,
+                )
         except Exception as error:
             print(error, file=sys.stderr)
             sys.exit(1)
-        reply = ReconcileResult(ok=report["ok"], report=json.dumps(report, ensure_ascii=False))
-        output.write(reply.SerializeToString())
+        output.write(ReconcileResult(ok=report["ok"], report=json.dumps(report, ensure_ascii=False)).SerializeToString())
         output.flush()
         return
 
@@ -860,7 +897,7 @@ def main(argv=None):
     parser.add_argument("--instance", default="", help="Strategy instance ID (defaults to instance.pb)")
     parser.add_argument("--run-id", default="", help="Existing Lab backtest run ID to compare against")
     parser.add_argument("--dataset-version", default="", help="Pinned Warehouse dataset version SHA-256")
-    parser.add_argument("--strategy-source", type=Path, default=None, help="Strategy repository/snapshot directory")
+    parser.add_argument("--strategy-source", type=Path, help="Explicit strategy source override, including for a frozen run")
     parser.add_argument("--begin-day", default="", help="Filter start trading day YYYY-MM-DD")
     parser.add_argument("--end-day", default="", help="Filter end trading day YYYY-MM-DD")
     parser.add_argument("--deposit", default="", help="Explicit starting deposit override")

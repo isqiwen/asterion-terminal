@@ -2,8 +2,8 @@
 import json
 import re
 
-from asterion import trading_pb2
-from asterion_lab import reconcile, reconcile_live, tls_read
+from asterion import lab_pb2, trading_pb2
+from asterion_lab import reconcile, tls_read
 from asterion_lab.version import TRADING_PROTOCOL
 
 
@@ -43,13 +43,23 @@ class TradingReader:
 
 
 def _day_close(page, day):
-    close = reconcile_live.decode_day_close(page.close)
-    if close and close["trading_day"] != day:
+    close = page.close
+    if not (close.funds.balance.text or close.funds.pre_balance.text):
+        return None
+    if close.trading_day != day:
         raise ValueError(f"Trading returned another day's closing record for {day}")
-    return close
+    fields = ("pre_balance", "balance", "commission", "close_profit", "position_profit", "margin", "deposit", "withdraw")
+    account = lab_pb2.ReconcileDayAccount(trading_day=day, **{
+        name: getattr(close.funds, name) for name in fields if close.funds.HasField(name)
+    })
+    for pos in close.positions:
+        account.positions.add(trading_day=day, instrument=pos.instrument, side=pos.side,
+                              today_lots=pos.today_lots, yesterday_lots=pos.yesterday_lots, cost=pos.cost)
+    return account
 
 
-def read_instance(reader, lab_dir, instance_id, packages, **options):
+def read_instance(reader, lab_dir, instance_id, packages, *, terminal_data, dataset_version, begin_day, end_day,
+                  deposit=None, **tolerances):
     steps = []
     sequence = 0
     while True:
@@ -70,7 +80,13 @@ def read_instance(reader, lab_dir, instance_id, packages, **options):
     if not published or not published.run_id:
         raise ValueError(f"no frozen research run for {instance.package_name}@{instance.package_version}")
 
-    begin, end = options["begin_day"], options["end_day"]
+    request = lab_pb2.ReconcileLive(instance=instance, run_id=published.run_id, dataset_version=dataset_version,
+                                   begin_day=begin_day, end_day=end_day)
+    if deposit is not None:
+        request.deposit.text = str(deposit)
+    for sequence, batch, decision in steps:
+        request.steps.add(sequence=sequence, input=batch, decision=decision)
+    begin, end = begin_day, end_day
     bars = [bar for _, batch, _ in steps for bar in batch.bars
             if (not begin or bar.trading_day >= begin) and (not end or bar.trading_day <= end)]
     if not bars:
@@ -79,8 +95,7 @@ def read_instance(reader, lab_dir, instance_id, packages, **options):
     instruments = {(i.exchange, i.symbol): i for i in instance.instruments}
     instruments.update(((c.instrument.exchange, c.instrument.symbol), c.instrument)
                        for series in instance.series for c in series.contracts)
-    recorded = []
-    for (exchange, symbol), instrument in instruments.items():
+    for instrument in instruments.values():
         cursor = first_ms - 1
         while cursor < last_ms:
             page = reader.read("get_recorded_bars", period=instance.period, instrument=instrument,
@@ -90,7 +105,7 @@ def read_instance(reader, lab_dir, instance_id, packages, **options):
                     raise ValueError(f"invalid Trading bar after {cursor}")
                 cursor = bar.end_ms
                 if cursor <= last_ms:
-                    recorded.append((cursor, f"{exchange}/{symbol}", bar))
+                    request.recorded_bars.append(bar)
             if len(page.bars) < 500:
                 break
 
@@ -100,7 +115,7 @@ def read_instance(reader, lab_dir, instance_id, packages, **options):
     days.update(d for d in journal_days if first_day <= d <= last_day)
     warmup = reconcile._warmup_steps(instance, steps)
     first_live = next((batch.bars[0].trading_day for seq, batch, _ in steps if seq > warmup), None)
-    fills, accounts, seen = [], [], set()
+    seen = set()
     if first_live and first_live <= last_day:
         days.add(first_live)
         days.update(d for d in journal_days if first_live <= d < first_day)
@@ -109,7 +124,7 @@ def read_instance(reader, lab_dir, instance_id, packages, **options):
                 continue
             prior = reader.read("get_day", trading_day=day, limit=1, settled_only=True)
             if close := _day_close(prior, day):
-                accounts.append(close)
+                request.day_accounts.append(close)
                 break
     for day in sorted(days):
         offset = 0
@@ -118,7 +133,7 @@ def read_instance(reader, lab_dir, instance_id, packages, **options):
             page = reader.read("get_day", trading_day=day, oldest_first=True, settled_only=True, offset=offset,
                                limit=200 if read_fills else 1)
             if offset == 0 and (close := _day_close(page, day)):
-                accounts.append(close)
+                request.day_accounts.append(close)
             if not read_fills:
                 break
             for trade in page.trades:
@@ -130,16 +145,11 @@ def read_instance(reader, lab_dir, instance_id, packages, **options):
                 if trade.strategy_instance != instance_id or key in seen:
                     continue
                 seen.add(key)
-                fills.append(dict(trading_day=trade.trading_day, venue=trade.instrument.exchange,
-                                  symbol=trade.instrument.symbol, side=reconcile_live.SIDE_NAMES[trade.side],
-                                  offset=reconcile_live.OFFSET_NAMES[trade.offset],
-                                  quantity=reconcile_live.wire_decimal(trade.lots),
-                                  price=reconcile_live.wire_decimal(trade.price)))
+                request.live_fills.add(trading_day=trade.trading_day, instrument=trade.instrument,
+                                       side=trade.side, offset=trade.offset, lots=trade.lots, price=trade.price)
             offset += len(page.trades)
             if offset >= page.total:
                 break
             if not page.trades:
                 raise ValueError(f"incomplete Trading fill page for {day} at {offset}")
-    return reconcile.reconcile_records(lab_dir, instance=instance, steps=steps, recorded_raw=recorded,
-                                       live_fills_raw=fills, day_accounts_raw=accounts,
-                                       run_id=published.run_id, **options)
+    return reconcile.isolated(lab_dir, request, terminal_data=terminal_data, **tolerances)

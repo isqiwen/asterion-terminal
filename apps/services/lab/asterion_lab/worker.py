@@ -100,7 +100,7 @@ def main(owner: int, module: str):
     importlib.import_module(module).main()
 
 
-async def output(module: str, *arguments, timeout: float, input=None, cwd=None) -> bytes:
+async def output(module: str, *arguments, timeout: float | None, input=None, cwd=None) -> bytes:
     process = await asyncio.create_subprocess_exec(
         *command(module), *arguments, cwd=cwd, stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)

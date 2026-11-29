@@ -61,7 +61,9 @@ Lab 以 `python3 -I -B -m asterion_lab` 启动，由 `LabSupervisor` 统一传�
 
 ## 无人值守盘后巡检
 
-在常开的 Linux x86_64 主机上使用同一用户完成 Terminal 运行时安装、Warehouse 与 Trading 配对，并在该用户的 Lab 保存已发布策略的研究运行和冻结源码。巡检按账户实例分页读取 Trading 的录制 K 线、决策、成交和日结，用本次 Warehouse 的固定版本复跑。报告记录数据版本、研究运行及实例。桌面窗口和 Lab 服务均可关闭。
+在常开的 Linux x86_64 主机上使用同一用户完成 Terminal 运行时安装、Warehouse 与 Trading 配对，并在该用户的 Lab 保存已发布策略的研究运行和冻结源码。巡检按账户实例分页读取 Trading 的录制 K 线、决策、成交和日结。每个实例在独立 Python 进程中加载其冻结策略及依赖，在本次 Warehouse 固定版本上复跑。报告记录数据版本、研究运行及实例。桌面窗口和 Lab 服务均可关闭。
+
+巡检本地 Trading 档案时，缺少冻结快照才采用 `--strategy-source` 指定的目录。手动运行 `asterion_lab.reconcile` 时，可用同一参数显式覆盖源码。
 
 Linux 安装包的 `/opt/Asterion Terminal/resources/systemd/` 附带系统单元。在巡检主机以运行 Terminal 的普通用户执行以下命令，先将示例中的 `sim` 替换成已保存的 Trading 连接 ID。Webhook 使用该主机的加密凭据。
 

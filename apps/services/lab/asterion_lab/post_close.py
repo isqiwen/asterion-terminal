@@ -17,7 +17,8 @@ import time
 import urllib.error
 import urllib.request
 
-from asterion_lab import audit, post_close_trading, reconcile
+from asterion.lab_pb2 import ReconcileLive
+from asterion_lab import audit, post_close_trading, reconcile, reconcile_live
 from asterion_lab.warehouse import write_durably
 from asterion_lab.warehouse_client import Dataset, Endpoint
 
@@ -282,7 +283,7 @@ def run_inspection(
     previous_day: bool = False,
     strategy_source: Path | None = None,
     allow_no_instance: bool = False,
-    deposit: Decimal = Decimal("1000000"),
+    deposit: Decimal | None = None,
     price_tol: Decimal = Decimal(0),
     reconcile_volume_tol: Decimal = Decimal(0),
     weight_tol: Decimal = Decimal("0.000001"),
@@ -347,22 +348,14 @@ def run_inspection(
     for account_path, instance_id, run_id in account_list:
         account_name = account_path.name or str(account_path)
         try:
-            dataset = Dataset(lab_root, history=endpoint) if endpoint is not None else None
-            rec = reconcile.reconcile(
-                account_path,
-                lab_root,
-                instance_id=instance_id,
-                run_id=run_id,
-                dataset_version=version_id,
-                strategy_source=strategy_source,
-                dataset=dataset,
-                begin_day=eff_begin,
-                end_day=end_day,
-                deposit=deposit,
-                price_tol=price_tol,
-                volume_tol=reconcile_volume_tol,
-                weight_tol=weight_tol,
-                fill_price_tol=fill_price_tol,
+            request = ReconcileLive(run_id=run_id, dataset_version=version_id, begin_day=eff_begin, end_day=end_day,
+                                    repository=str(strategy_source) if strategy_source else "")
+            request.instance.id = instance_id or reconcile_live.default_instance_id(account_path)
+            if deposit is not None:
+                request.deposit.text = str(deposit)
+            rec = reconcile.isolated(
+                lab_root, request, trading_account=account_path, terminal_data=terminal_data,
+                price_tol=price_tol, volume_tol=reconcile_volume_tol, weight_tol=weight_tol, fill_price_tol=fill_price_tol,
             )
             account_results.append({
                 "account": account_name,
@@ -413,7 +406,8 @@ def run_inspection(
             for run in runs:
                 try:
                     report = post_close_trading.read_instance(
-                        reader, lab_root, run.id, packages, dataset=dataset, dataset_version=pinned,
+                        reader, lab_root, run.id, packages, terminal_data=terminal_data,
+                        dataset_version=pinned, deposit=deposit,
                         begin_day=eff_begin, end_day=end_day, price_tol=price_tol,
                         volume_tol=reconcile_volume_tol, weight_tol=weight_tol, fill_price_tol=fill_price_tol,
                     )
@@ -544,9 +538,9 @@ def main(argv=None):
         default=[],
         help="Trading account spec <dir>[::<instance_id>[::<run_id>]], repeatable",
     )
-    parser.add_argument("--strategy-source", type=Path, default=None, help="Strategy repository/snapshot directory")
+    parser.add_argument("--strategy-source", type=Path, help="Local account strategy source when a frozen run snapshot is unavailable")
     parser.add_argument("--allow-no-instance", action="store_true", help="Skip accounts without instance.pb")
-    parser.add_argument("--deposit", default="1000000", help="Deposit when replaying without run_id")
+    parser.add_argument("--deposit", type=Decimal, help="Override starting equity for reconciliation")
     parser.add_argument("--price-tol", default="0", help="Allowed reconcile OHLC price delta")
     parser.add_argument("--reconcile-volume-tol", default="0", help="Allowed reconcile volume/OI delta")
     parser.add_argument("--weight-tol", default="0.000001", help="Allowed reconcile target weight delta")
@@ -582,7 +576,7 @@ def main(argv=None):
         previous_day=args.previous_day,
         strategy_source=args.strategy_source,
         allow_no_instance=args.allow_no_instance,
-        deposit=Decimal(args.deposit),
+        deposit=args.deposit,
         price_tol=Decimal(args.price_tol),
         reconcile_volume_tol=Decimal(args.reconcile_volume_tol),
         weight_tol=Decimal(args.weight_tol),
