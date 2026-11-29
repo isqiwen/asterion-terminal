@@ -1,7 +1,7 @@
 #include <asterion/futures/futures.hpp>
+#include <asterion/futures/trading_days.hpp>
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <chrono>
 #include <stdexcept>
 #include <string_view>
@@ -67,35 +67,29 @@ bool natural_person_open_prohibited(
     if (trading_month >= delivery_month)
         return true;
     const auto upper = ascii_upper(product);
-    if (venue == "INE" && (upper == "SC" || upper == "LU")) {
-        int dy = 0, dm = 0, ty = 0, tm = 0, td = 0;
-        std::from_chars(delivery_month.data(), delivery_month.data() + 4, dy);
-        std::from_chars(delivery_month.data() + 5, delivery_month.data() + 7, dm);
-        std::from_chars(compact.data(), compact.data() + 4, ty);
-        std::from_chars(compact.data() + 4, compact.data() + 6, tm);
-        std::from_chars(compact.data() + 6, compact.data() + 8, td);
-        const int prev_y = dm == 1 ? dy - 1 : dy;
-        const int prev_m = dm == 1 ? 12 : dm - 1;
-        if (ty == prev_y && tm == prev_m) {
-            const std::chrono::year_month_day ymd{
-                std::chrono::year{ty},
-                std::chrono::month{static_cast<unsigned>(tm)},
-                std::chrono::day{static_cast<unsigned>(td)}
-            };
-            if (!ymd.ok())
-                return false;
-            const auto month_end =
-                std::chrono::sys_days{ymd.year() / ymd.month() / std::chrono::last};
-            int remaining_weekdays = 0;
-            for (auto cur = std::chrono::sys_days{ymd} + std::chrono::days{1}; cur <= month_end;
-                cur += std::chrono::days{1}) {
-                if (std::chrono::weekday{cur}.iso_encoding() < 6)
-                    ++remaining_weekdays;
-            }
-            return remaining_weekdays <= 8;
-        }
-    }
-    return false;
+    if (venue != "INE" || (upper != "SC" && upper != "LU"))
+        return false;
+    const auto date = parse_trading_date(trading_month + "-" + compact.substr(6, 2));
+    const auto delivery = parse_trading_date(std::string(delivery_month) + "-01");
+    if (date.year() / date.month() + std::chrono::months{1} != delivery.year() / delivery.month())
+        return false;
+
+    // INE's T-8 close by trading month: https://www.ine.cn/services/calenderandholidays/tradingcalendar/
+    static constexpr unsigned first_banned_day[][12]{
+        {0, 0, 0, 0, 0, 0, 0, 21, 10, 19, 20, 18}, // 2018
+        {15, 18, 19, 18, 21, 18, 19, 20, 10, 21, 19, 10}, // 2019
+        {6, 18, 19, 20, 19, 16, 21, 19, 11, 20, 18, 14}, // 2020
+        {19, 9, 19, 20, 19, 18, 20, 19, 9, 19, 18, 13}, // 2021
+        {11, 16, 21, 19, 19, 20, 19, 19, 13, 19, 18, 12}, // 2022
+        {4, 16, 21, 18, 19, 16, 19, 21, 18, 19, 20, 19}, // 2023
+        {19, 19, 19, 18, 21, 18, 19, 20, 18, 21, 19, 19}, // 2024
+        {15, 18, 19, 18, 20, 18, 21, 19, 18, 21, 18, 19}, // 2025
+        {20, 9, 19, 20, 19, 17, 21, 19, 17, 20, 18, 21}, // 2026
+    };
+    const auto year_index = static_cast<unsigned>(static_cast<int>(date.year()) - 2018);
+    return year_index >= std::size(first_banned_day)
+        || static_cast<unsigned>(date.day())
+        >= first_banned_day[year_index][static_cast<unsigned>(date.month()) - 1];
 }
 
 void FuturesContract::validate() const

@@ -2,6 +2,7 @@
 #include <asterion/futures/order_limits.hpp>
 #include <asterion/futures/replay.hpp>
 #include <asterion/futures/trading_days.hpp>
+#include <array>
 
 using namespace asterion;
 
@@ -700,6 +701,30 @@ TEST(Replay, ThinTradedBarAllowsSingleLotReductionInsteadOfDeadlockingRollAndPor
     EXPECT_EQ(positions[0].quantity, d("1"));
     EXPECT_EQ(positions[1].instrument.symbol, "cu2605");
     EXPECT_EQ(positions[1].quantity, d("2"));
+}
+
+TEST(Replay, CrudeDeliveryCutoffRejectsAnIncreaseAndAllowsTheHeldLotToClose)
+{
+    auto crude = contract("INE/sc/2026-03", {100, 100, 100, 100});
+    crude.terms.instrument.id.venue = "INE";
+    const std::array session_days{"2026-02-05", "2026-02-06", "2026-02-09", "2026-02-10"};
+    for (std::size_t i = 0; i < crude.bars.size(); ++i) {
+        crude.bars[i].trading_day = session_days[i];
+        crude.bars[i].timestamp_ns = trading_day_close_ns(session_days[i]);
+    }
+    Replay replay(d("1000000"), {crude}, {settled(crude)}, {}, limits());
+    Seen seen;
+    for (auto target : {"1", "2", "0"}) {
+        replay.next(seen);
+        replay.want(0, d(target));
+        replay.decide();
+        replay.settle(seen);
+    }
+    EXPECT_EQ(seen.decisions.back().reason, RiskReason::delivery_month);
+    replay.next(seen);
+    EXPECT_TRUE(seen.decisions.back().allowed());
+    EXPECT_EQ(replay.execution().account().fills().size(), 2U);
+    EXPECT_TRUE(replay.execution().account().positions().empty());
 }
 
 TEST(Replay, DeliveryMonthDailyCancelsAndGapPriceDeviationEnforceLiveParity)

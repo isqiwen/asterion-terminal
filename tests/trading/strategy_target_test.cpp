@@ -1628,49 +1628,82 @@ TEST_F(StrategyTarget, MiniTwapSlicesTargetSequentiallyOverInterval)
 TEST_F(StrategyTarget, DeliveryMonthAbandonsContractWithoutStoppingInstance)
 {
     auto m = manifest(4);
-    m["policy"]["contracts"].push_back(contract("rb2701", "rb", "2027-01"));
+    auto crude = contract("sc2603", "sc", "2026-03");
+    crude["venue"] = "INE";
+    m["policy"]["contracts"].push_back(crude);
+    exchange.call<void (*)(const char*)>("asterion_fake_trader_next_day", "20260206");
     LiveSession session(directory.path, ASTERION_TEST_CTP_TRADER, owners.path, m);
     ASSERT_EQ(ready(session).at("phase"), "ready");
     act(session, authorize());
 
-    // Enter rb2610's delivery month (2026-10); rb2701 remains openable.
-    ctp::SharedLibrary(ASTERION_TEST_CTP_TRADER, "asterion_fake_trader_next_day")
-        .symbol<void (*)(const char*)>()("20261009");
+    auto opening = submit("crude-before-cutoff", "1", "3500", "sc2603");
+    opening["venue"] = "INE";
+    act(session, opening);
+    const auto filled_and_reconciled = [&](const char* id) {
+        return order_has_status(
+            wait_for(
+                session,
+                [&](const Json& s) {
+                    return order_has_status(s, id, "filled")
+                        && s.at("positions_reconciled") == true;
+                }),
+            id,
+            "filled");
+    };
+    ASSERT_TRUE(filled_and_reconciled("crude-before-cutoff"));
+    exchange.call<void (*)(const char*)>("asterion_fake_trader_next_day", "20260209");
     ASSERT_EQ(
         wait_for(
             session,
             [](const Json& s) {
-                return s.at("phase") == "ready" && s.at("trading_day") == "2026-10-09";
+                return s.at("phase") == "ready" && s.at("trading_day") == "2026-02-09";
             })
             .at("trading_day"),
-        "2026-10-09");
+        "2026-02-09");
+
+    auto on_cutoff = submit("crude-on-cutoff", "1", "3500", "sc2603");
+    on_cutoff["venue"] = "INE";
+    EXPECT_THROW(act(session, on_cutoff), std::invalid_argument);
+    auto close = submit("crude-close", "1", "3500", "sc2603");
+    close["venue"] = "INE";
+    close["side"] = "sell";
+    close["offset"] = "close_yesterday";
+    act(session, close);
+    ASSERT_TRUE(filled_and_reconciled("crude-close"));
 
     auto owner =
-        session.register_strategy("guard-run", {{"SHFE", "rb2610"}, {"SHFE", "rb2701"}}).get();
+        session.register_strategy("guard-run", {{"INE", "sc2603"}, {"SHFE", "rb2610"}}).get();
     ::strategy::Decision decision;
     decision.set_sequence(1);
     decision.set_ready(true);
-    for (const char* sym : {"rb2610", "rb2701"}) {
+    for (const auto& id : std::vector<InstrumentId>{{"INE", "sc2603"}, {"SHFE", "rb2610"}}) {
         auto* target = decision.add_targets();
-        target->mutable_instrument()->set_exchange("SHFE");
-        target->mutable_instrument()->set_symbol(sym);
+        target->mutable_instrument()->set_exchange(id.venue);
+        target->mutable_instrument()->set_symbol(id.symbol);
         target->set_lots(1);
     }
     auto q_delivery = quote();
-    q_delivery.trading_day = "20261009";
+    q_delivery.trading_day = "20260209";
+    q_delivery.instrument = {"INE", "sc2603"};
     auto q_active = q_delivery;
-    q_active.instrument = {"SHFE", "rb2701"};
+    q_active.instrument = {"SHFE", "rb2610"};
     session.accept_target(owner, decision, {q_delivery, q_active});
 
-    // rb2610 is abandoned by the delivery-month gate while rb2701 fills cleanly.
-    const auto state = progress(session, owner, filled(1));
+    const auto other_filled = [](const Json& s) {
+        return std::ranges::any_of(s.at("orders"), [](const Json& o) {
+            return o.at("symbol") == "rb2610" && o.at("status") == "filled";
+        });
+    };
+    const auto state = progress(session, owner, other_filled);
+    EXPECT_TRUE(other_filled(state));
     EXPECT_TRUE(session.strategy_failure(owner).empty());
-    ASSERT_EQ(state.at("orders").size(), 1U);
-    EXPECT_EQ(state.at("orders")[0].at("symbol"), "rb2701");
-    EXPECT_EQ(state.at("orders")[0].at("status"), "filled");
+    EXPECT_TRUE(std::ranges::none_of(state.at("orders"), [](const Json& o) {
+        return o.at("symbol") == "sc2603" && o.at("offset") == "open"
+            && o.at("id") != "crude-before-cutoff";
+    }));
     const auto events = session.strategy_events(owner);
     EXPECT_TRUE(std::ranges::any_of(events, [](const auto& ev) {
-        return ev.text().find("delivery month") != std::string::npos;
+        return ev.text().find("delivery window") != std::string::npos;
     }));
 }
 

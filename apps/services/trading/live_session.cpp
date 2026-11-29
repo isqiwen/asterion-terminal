@@ -888,7 +888,7 @@ void LiveAccountState::check_delivery_month(
             contract->delivery_month_for(id, trading_day),
             trading_day))
         throw std::invalid_argument(
-            "opening orders are prohibited in or after the delivery month for natural person accounts");
+            "natural person delivery window prohibits opening this contract");
 }
 
 void LiveAccountState::check_self_trade(const BrokerSnapshot& state, const LimitOrder& order) const

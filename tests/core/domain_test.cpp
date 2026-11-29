@@ -319,9 +319,15 @@ TEST(Domain, delivery_month_resolution_and_natural_person_ban)
     EXPECT_FALSE(prohibits_natural_person_delivery_month("INE", "ec"));
     EXPECT_FALSE(prohibits_natural_person_delivery_month("INE", "EC"));
     EXPECT_FALSE(natural_person_open_prohibited("INE", "ec", "2026-10", "20261012"));
-    // INE sc/lu prohibit natural-person opens in the final 8 weekdays of month M-1.
-    EXPECT_FALSE(natural_person_open_prohibited("INE", "sc", "2026-10", "20260917"));
-    EXPECT_TRUE(natural_person_open_prohibited("INE", "sc", "2026-10", "20260918"));
+    EXPECT_FALSE(natural_person_open_prohibited("INE", "sc", "2026-10", "20260916"));
+    EXPECT_TRUE(natural_person_open_prohibited("INE", "sc", "2026-10", "20260917"));
+    for (const auto* product : {"sc", "lu"}) {
+        EXPECT_FALSE(natural_person_open_prohibited("INE", product, "2026-03", "2026-02-06"));
+        EXPECT_TRUE(natural_person_open_prohibited("INE", product, "2026-03", "2026-02-09"));
+        EXPECT_TRUE(natural_person_open_prohibited("INE", product, "2026-03", "2026-02-10"));
+        EXPECT_FALSE(natural_person_open_prohibited("INE", product, "2028-03", "20280127"));
+        EXPECT_TRUE(natural_person_open_prohibited("INE", product, "2028-03", "20280201"));
+    }
     EXPECT_TRUE(natural_person_open_prohibited("INE", "lu", "2027-01", "20261221"));
     EXPECT_FALSE(natural_person_open_prohibited("SHFE", "rb", "2026-10", "20260930"));
     EXPECT_TRUE(natural_person_open_prohibited("SHFE", "rb", "2026-10", "20261008"));
