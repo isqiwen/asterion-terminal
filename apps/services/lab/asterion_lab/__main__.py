@@ -22,7 +22,7 @@ from asterion_lab.service import MODULE, Service
 from asterion_lab.warehouse_client import Endpoint
 from asterion_lab.version import VERSION, COMMIT
 
-MAX_REQUEST = 1024 * 1024
+MAX_REQUEST = 64 * 1024 * 1024
 
 
 async def connection(service: Service, reader, writer):

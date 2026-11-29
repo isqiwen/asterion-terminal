@@ -403,6 +403,28 @@ public:
         replay_->want(unit, lots ? std::optional{Decimal::from_raw(*lots)} : std::nullopt);
     }
 
+    std::optional<std::int64_t> next_time_ns() const
+    {
+        if (replay_->finished() || replay_->day_done())
+            return std::nullopt;
+        return replay_->next_timestamp_ns();
+    }
+
+    void seed_position(
+        std::size_t contract,
+        bool buy,
+        std::int64_t quantity,
+        std::int64_t price,
+        bool today = false)
+    {
+        replay_->seed_position(
+            contract,
+            buy ? Side::buy : Side::sell,
+            Decimal::from_raw(quantity),
+            Decimal::from_raw(price),
+            today);
+    }
+
     void decide()
     {
         replay_->decide();
@@ -1077,6 +1099,15 @@ PYBIND11_MODULE(asterion_engine, module)
             [](const Engine& e) {
                 return e.replay().day().trading_day;
             })
+        .def_property_readonly("next_time_ns", &Engine::next_time_ns)
+        .def(
+            "seed_position",
+            &Engine::seed_position,
+            py::arg("contract"),
+            py::arg("buy"),
+            py::arg("quantity"),
+            py::arg("price"),
+            py::arg("today") = false)
         .def(
             "unit",
             [](const Engine& e, std::size_t contract) {

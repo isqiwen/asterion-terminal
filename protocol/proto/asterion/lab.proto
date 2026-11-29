@@ -608,6 +608,31 @@ message ReconcileLive {
   string begin_day = 8;
   string end_day = 9;
   common.Decimal deposit = 10;
+  repeated ReconcilePosition initial_positions = 11;
+  repeated ReconcileDayAccount day_accounts = 12;
+}
+
+message ReconcilePosition {
+  string trading_day = 1;
+  common.Instrument instrument = 2;
+  common.Side side = 3;
+  common.Decimal today_lots = 4;
+  common.Decimal yesterday_lots = 5;
+  common.Decimal cost = 6;
+  common.Decimal price = 7;
+}
+
+message ReconcileDayAccount {
+  string trading_day = 1;
+  common.Decimal pre_balance = 2;
+  common.Decimal balance = 3;
+  common.Decimal commission = 4;
+  common.Decimal close_profit = 5;
+  common.Decimal position_profit = 6;
+  common.Decimal margin = 7;
+  common.Decimal deposit = 8;
+  common.Decimal withdraw = 9;
+  repeated ReconcilePosition positions = 10;
 }
 
 message ReconcileStep {

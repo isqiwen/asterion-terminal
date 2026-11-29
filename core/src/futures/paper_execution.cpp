@@ -249,6 +249,18 @@ void PaperExecution::cancel(const std::string& id)
     ++revision_;
 }
 
+void PaperExecution::seed_position(
+    const InstrumentId& instrument,
+    Side side,
+    Decimal quantity,
+    Decimal price,
+    bool today)
+{
+    require_running();
+    account_.seed_position(instrument, side, quantity, price, today);
+    ++revision_;
+}
+
 namespace {
 
 // Called only for FuturesAccount::working_orders(). A bar must reach the

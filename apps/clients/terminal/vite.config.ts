@@ -196,7 +196,7 @@ function localCore(): Plugin {
         let size = 0;
         req.on("data", (chunk: Buffer) => {
           size += chunk.length;
-          if (size > 1024 * 1024) req.destroy();
+          if (size > 64 * 1024 * 1024) req.destroy();
           else chunks.push(chunk);
         });
         req.on("end", () => {

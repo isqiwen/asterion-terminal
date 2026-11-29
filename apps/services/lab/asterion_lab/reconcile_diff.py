@@ -12,6 +12,38 @@ from asterion_strategy import Context, Strategy, quantize_weight, step
 BAR_PRICE_FIELDS = ("open", "high", "low", "close")
 
 
+def _resolve_seed_price(data: lab_data.Data, contracts: list, c_idx: int, pos: dict, seed_day: str) -> Decimal:
+    explicit = pos.get("price")
+    if explicit is not None and explicit > 0:
+        return explicit
+    contract_name = contracts[c_idx]["symbol"]
+    if not pos.get("today", False):
+        prev_raw = None
+        for d, s_raw in contracts[c_idx].get("settlements", ()):
+            if d < seed_day and s_raw > 0:
+                prev_raw = s_raw
+            elif d >= seed_day:
+                break
+        if prev_raw is None:
+            ex, prod, _ = contract_name.split("/")
+            daily = data.product(ex, prod).get(contract_name)
+            if daily is not None:
+                for d in sorted(daily.days):
+                    if d >= seed_day:
+                        break
+                    s_val = daily.days[d].get("settlement")
+                    if s_val is not None and s_val > 0:
+                        prev_raw = lab_data.raw(s_val)
+        if prev_raw is not None and prev_raw > 0:
+            return Decimal(prev_raw).scaleb(-8)
+    cost = pos.get("cost")
+    lots = pos["lots"]
+    mult = Decimal(contracts[c_idx]["multiplier"]).scaleb(-8)
+    if cost is not None and cost > 0 and lots > 0 and mult > 0:
+        return (cost / (lots * mult)).quantize(Decimal("0.00000001"))
+    raise ValueError(f"cannot determine price basis for initial position {contract_name}")
+
+
 def replay_backtest(
     dataset,
     config: backtest.Config,
@@ -20,6 +52,7 @@ def replay_backtest(
     begin_ms: int | None = None,
     end_ms: int | None = None,
     execute_from_ms: int | None = None,
+    initial_positions: list | None = None,
 ) -> dict:
     """Run Lab backtest replay and capture bar-by-bar inputs, strategy decisions, and fills."""
     import asterion_engine
@@ -41,10 +74,13 @@ def replay_backtest(
             lab_data.raw(config.max_gross_lots),
             config.max_working_orders,
             lab_data.raw(config.max_contract_lots),
+            config.max_daily_cancels_per_contract,
+            lab_data.raw(config.max_price_deviation),
         ),
     )
     symbols = {engine.unit(index): symbol for symbol, index in first.items()}
     units = {symbol: unit for unit, symbol in symbols.items()}
+    contract_index_by_name = {c["symbol"]: idx for idx, c in enumerate(contracts)}
     context = Context(
         [symbols[unit] for unit in sorted(symbols)],
         backtest.rolls(contracts),
@@ -54,9 +90,28 @@ def replay_backtest(
     replayed_bars = {}
     decisions = {}
     prev_contracts = {}
+    seed_list = list(initial_positions or ())
+    seeded = not seed_list
 
     while not engine.finished:
         while not engine.day_done:
+            if not seeded:
+                next_ns = engine.next_time_ns
+                if next_ns is not None and (execute_from_ms is None or next_ns // 10**6 >= execute_from_ms):
+                    seed_day = engine.trading_day
+                    for pos in seed_list:
+                        c_idx = contract_index_by_name.get(pos["contract"])
+                        if c_idx is None or pos["lots"] <= 0:
+                            continue
+                        price = _resolve_seed_price(data, contracts, c_idx, pos, seed_day)
+                        engine.seed_position(
+                            c_idx,
+                            pos["side"] == "buy",
+                            lab_data.raw(pos["lots"]),
+                            lab_data.raw(price),
+                            bool(pos.get("today", False)),
+                        )
+                    seeded = True
             replayed = engine.next()
             bars = backtest.visible(replayed, symbols, contracts)
             if not bars:
@@ -88,6 +143,8 @@ def replay_backtest(
                     "open_interest": parse_decimal(bar.open_interest),
                     "roll_ratio": roll_ratio,
                     "roll_yield": parse_decimal(bar.roll_yield),
+                    "near_return": parse_decimal(bar.near_return),
+                    "far_return": parse_decimal(bar.far_return),
                 }
             wanted = step(strategy, context, bars)
             targets = {}
@@ -122,13 +179,14 @@ def replay_backtest(
         engine.settle()
 
     backtest.held_without_prices(engine, contracts)
-    fills_table = backtest.tables(engine, contracts)["fills"]
+    all_tables = backtest.tables(engine, contracts)
     return {
         "data": data,
         "contracts": contracts,
         "bars": replayed_bars,
         "decisions": decisions,
-        "fills": fills_table,
+        "fills": all_tables["fills"],
+        "settlements": all_tables["settlements"],
     }
 
 
@@ -291,24 +349,16 @@ def compare_bar_maps(
                 "delta": format_decimal(oi_delta),
             }
         if include_series_fields:
-            ok_rr, rr_delta = compare_decimal(
-                live.get("roll_ratio"), bt.get("roll_ratio"), roll_yield_tol
-            )
-            if not ok_rr:
-                field_diffs["roll_ratio"] = {
-                    "live": format_decimal(live.get("roll_ratio")),
-                    "backtest": format_decimal(bt.get("roll_ratio")),
-                    "delta": format_decimal(rr_delta),
-                }
-            ok_ry, ry_delta = compare_decimal(
-                live.get("roll_yield"), bt.get("roll_yield"), roll_yield_tol
-            )
-            if not ok_ry:
-                field_diffs["roll_yield"] = {
-                    "live": format_decimal(live.get("roll_yield")),
-                    "backtest": format_decimal(bt.get("roll_yield")),
-                    "delta": format_decimal(ry_delta),
-                }
+            for series_field in ("roll_ratio", "roll_yield", "near_return", "far_return"):
+                ok_s, s_delta = compare_decimal(
+                    live.get(series_field), bt.get(series_field), roll_yield_tol
+                )
+                if not ok_s:
+                    field_diffs[series_field] = {
+                        "live": format_decimal(live.get(series_field)),
+                        "backtest": format_decimal(bt.get(series_field)),
+                        "delta": format_decimal(s_delta),
+                    }
         if field_diffs:
             mismatched += 1
             diffs.append({
@@ -523,5 +573,135 @@ def compare_fills(
         "p90_slippage_ticks": round(_percentile(ordered_ticks, 0.9), 4) if ordered_ticks else None,
         "max_slippage_ticks": round(ordered_ticks[-1], 4) if ordered_ticks else None,
         "ok": live_only == 0 and backtest_only == 0 and mismatched == 0,
+    }
+    return summary, diffs
+
+
+def compare_accounts(
+    live_days: dict,
+    bt_settlements,
+    *,
+    initial_deposit: Decimal,
+    fill_begin_day: str,
+    end_day: str,
+    account_tol: Decimal = Decimal("0.01"),
+) -> tuple[dict, list]:
+    """Compare daily live account commission, margin, net PnL, and settled balance vs backtest."""
+    bt_by_day = {}
+    prev_balance = initial_deposit
+    prev_fees = Decimal(0)
+    for row in bt_settlements.iter_rows(named=True):
+        day = (
+            row["trading_day"].isoformat()
+            if hasattr(row["trading_day"], "isoformat")
+            else str(row["trading_day"])
+        )
+        bal = Decimal(row["balance"])
+        fees = Decimal(row["fees"])
+        margin = Decimal(row["margin"])
+        daily_fee = fees - prev_fees
+        daily_net_pnl = bal - prev_balance
+        prev_balance = bal
+        prev_fees = fees
+        if fill_begin_day <= day <= end_day:
+            bt_by_day[day] = {
+                "balance": bal,
+                "commission": daily_fee,
+                "margin": margin,
+                "net_pnl": daily_net_pnl,
+            }
+
+    live_window = {
+        day: item for day, item in live_days.items() if fill_begin_day <= day <= end_day and day in bt_by_day
+    }
+    if not live_window:
+        return {
+            "days": 0,
+            "matched": 0,
+            "mismatched": 0,
+            "live_commission": None,
+            "backtest_commission": None,
+            "commission_diff": None,
+            "live_net_pnl": None,
+            "backtest_net_pnl": None,
+            "net_pnl_diff": None,
+            "latest_live_margin": None,
+            "latest_backtest_margin": None,
+            "margin_diff": None,
+            "latest_live_balance": None,
+            "latest_backtest_balance": None,
+            "balance_diff": None,
+            "ok": True,
+        }, []
+
+    diffs = []
+    matched = mismatched = 0
+    total_live_comm = Decimal(0)
+    total_bt_comm = Decimal(0)
+    total_live_pnl = Decimal(0)
+    total_bt_pnl = Decimal(0)
+    cum_extra_cashflow = Decimal(0)
+    latest_live_mgn = latest_bt_mgn = Decimal(0)
+    latest_live_bal = latest_bt_bal = Decimal(0)
+
+    ordered_days = sorted(live_window)
+    for idx, day in enumerate(ordered_days):
+        live = live_window[day]
+        bt = bt_by_day[day]
+        if idx > 0:
+            cum_extra_cashflow += live["deposit"] - live["withdraw"]
+        expected_bt_bal = bt["balance"] + cum_extra_cashflow
+        live_net_pnl = live["balance"] - live["pre_balance"] - live["deposit"] + live["withdraw"]
+
+        total_live_comm += live["commission"]
+        total_bt_comm += bt["commission"]
+        total_live_pnl += live_net_pnl
+        total_bt_pnl += bt["net_pnl"]
+        latest_live_mgn = live["margin"]
+        latest_bt_mgn = bt["margin"]
+        latest_live_bal = live["balance"]
+        latest_bt_bal = expected_bt_bal
+
+        ok_comm, comm_delta = compare_decimal(live["commission"], bt["commission"], account_tol)
+        ok_mgn, mgn_delta = compare_decimal(live["margin"], bt["margin"], account_tol)
+        ok_pnl, pnl_delta = compare_decimal(live_net_pnl, bt["net_pnl"], account_tol)
+        ok_bal, bal_delta = compare_decimal(live["balance"], expected_bt_bal, account_tol)
+        if not (ok_comm and ok_mgn and ok_pnl and ok_bal):
+            mismatched += 1
+            diffs.append({
+                "trading_day": day,
+                "live_commission": format_decimal(live["commission"]),
+                "backtest_commission": format_decimal(bt["commission"]),
+                "commission_delta": format_decimal(comm_delta),
+                "live_margin": format_decimal(live["margin"]),
+                "backtest_margin": format_decimal(bt["margin"]),
+                "margin_delta": format_decimal(mgn_delta),
+                "live_net_pnl": format_decimal(live_net_pnl),
+                "backtest_net_pnl": format_decimal(bt["net_pnl"]),
+                "net_pnl_delta": format_decimal(pnl_delta),
+                "live_balance": format_decimal(live["balance"]),
+                "backtest_balance": format_decimal(expected_bt_bal),
+                "balance_delta": format_decimal(bal_delta),
+            })
+        else:
+            matched += 1
+
+    summary = {
+        "days": len(ordered_days),
+        "matched": matched,
+        "mismatched": mismatched,
+        "live_commission": format_decimal(total_live_comm),
+        "backtest_commission": format_decimal(total_bt_comm),
+        "commission_diff": format_decimal(total_live_comm - total_bt_comm),
+        "live_net_pnl": format_decimal(total_live_pnl),
+        "backtest_net_pnl": format_decimal(total_bt_pnl),
+        "net_pnl_diff": format_decimal(total_live_pnl - total_bt_pnl),
+        "latest_live_margin": format_decimal(latest_live_mgn),
+        "latest_backtest_margin": format_decimal(latest_bt_mgn),
+        "margin_diff": format_decimal(latest_live_mgn - latest_bt_mgn),
+        "latest_live_balance": format_decimal(latest_live_bal),
+        "latest_backtest_balance": format_decimal(latest_bt_bal),
+        "balance_diff": format_decimal(latest_live_bal - latest_bt_bal),
+        "ok": mismatched == 0,
     }
     return summary, diffs

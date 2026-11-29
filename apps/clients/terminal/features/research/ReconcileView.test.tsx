@@ -118,10 +118,45 @@ test("reconciles paginated live records, renders diffs, and applies slippage to 
       case "getDay":
         if (!op.value.limit || op.value.limit > 200)
           throw new Error("trade pages contain 1 to 200 records");
+        if (op.value.tradingDay === "2026-01-02") {
+          return create(DaySchema, {
+            tradingDays: ["2026-01-02", "2026-01-05"],
+            total: 0,
+            close: {
+              tradingDay: "2026-01-02",
+              funds: { preBalance: { text: "500000" }, balance: { text: "500000" } },
+              positions: [
+                {
+                  instrument: inst,
+                  side: Side.BUY,
+                  todayLots: { text: "0" },
+                  yesterdayLots: { text: "2" },
+                  cost: { text: "70000" },
+                },
+                {
+                  instrument: { exchange: "DCE", symbol: "m2609" },
+                  side: Side.SELL,
+                  todayLots: { text: "1" },
+                  yesterdayLots: { text: "0" },
+                  cost: { text: "30000" },
+                },
+              ],
+            },
+          }) as never;
+        }
         return create(DaySchema, {
-          tradingDays: ["2026-01-05"],
+          tradingDays: ["2026-01-02", "2026-01-05"],
           total: trades.length,
           trades: trades.slice(op.value.offset ?? 0, (op.value.offset ?? 0) + op.value.limit),
+          close: {
+            tradingDay: "2026-01-05",
+            funds: {
+              preBalance: { text: "500000" },
+              balance: { text: "500180" },
+              commission: { text: "12.5" },
+              margin: { text: "14040" },
+            },
+          },
         }) as never;
     }
     return {} as never;
@@ -137,6 +172,8 @@ test("reconciles paginated live records, renders diffs, and applies slippage to 
       period: "day",
       symbols: ["SHFE/rb/2026-05"],
       slippage_ticks: 0,
+      initial_equity: "500000",
+      initial_positions: 1,
       window_begin_day: "2026-01-05",
       window_end_day: "2026-01-05",
       fill_window_begin: "2026-01-05",
@@ -183,6 +220,24 @@ test("reconciles paginated live records, renders diffs, and applies slippage to 
         max_slippage_ticks: 2.0,
         ok: false,
       },
+      account: {
+        days: 1,
+        matched: 0,
+        mismatched: 1,
+        live_commission: "12.5",
+        backtest_commission: "10",
+        commission_diff: "2.5",
+        live_net_pnl: "180",
+        backtest_net_pnl: "182.5",
+        net_pnl_diff: "-2.5",
+        latest_live_margin: "14040",
+        latest_backtest_margin: "14040",
+        margin_diff: "0",
+        latest_live_balance: "500180",
+        latest_backtest_balance: "500182.5",
+        balance_diff: "-2.5",
+        ok: false,
+      },
     },
     bar_diffs: [],
     recorded_bar_diffs: [],
@@ -201,6 +256,23 @@ test("reconciles paginated live records, renders diffs, and applies slippage to 
         price_delta: "2",
         adverse_price: "2",
         adverse_ticks: 2.0,
+      },
+    ],
+    account_diffs: [
+      {
+        trading_day: "2026-01-05",
+        live_commission: "12.5",
+        backtest_commission: "10",
+        commission_delta: "2.5",
+        live_margin: "14040",
+        backtest_margin: "14040",
+        margin_delta: "0",
+        live_net_pnl: "180",
+        backtest_net_pnl: "182.5",
+        net_pnl_delta: "-2.5",
+        live_balance: "500180",
+        backtest_balance: "500182.5",
+        balance_delta: "-2.5",
       },
     ],
   };
@@ -240,9 +312,15 @@ test("reconciles paginated live records, renders diffs, and applies slippage to 
   if (reconciliation?.case === "reconcileLive") {
     expect(reconciliation.value.liveFills).toHaveLength(201);
     expect(reconciliation.value.steps).toHaveLength(steps.length);
+    expect(reconciliation.value.dayAccounts).toHaveLength(2);
+    expect(reconciliation.value.dayAccounts?.[0]?.tradingDay).toBe("2026-01-02");
+    expect(reconciliation.value.dayAccounts?.[0]?.positions).toHaveLength(1);
+    expect(reconciliation.value.dayAccounts?.[1]?.tradingDay).toBe("2026-01-05");
   }
   expect(screen.getByText("+1.50 / +1.80 跳")).toBeTruthy();
   expect(screen.getByText("成交与滑点差异（1）")).toBeTruthy();
+  expect(screen.getByText("账户结算与费用差异（1）")).toBeTruthy();
+  expect(screen.getByText("费用差 2.5 · 权益差 -2.5")).toBeTruthy();
 
   fireEvent.click(screen.getByRole("button", { name: "应用实盘滑点到回测条件（2 跳）" }));
   await waitFor(() => expect(screen.getByText("已将回测条件滑点更新为 2 跳")).toBeTruthy());

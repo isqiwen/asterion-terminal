@@ -127,6 +127,12 @@ public:
 
     void submit(LimitOrder order, Offset offset);
     void cancel(const std::string& id);
+    void seed_position(
+        const InstrumentId& instrument,
+        Side side,
+        Decimal quantity,
+        Decimal price,
+        bool today = false);
 
     // Limit rejection submits no target but still observes this bar. Risk
     // dependency/invalid-context and account failures propagate and roll back.

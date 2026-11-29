@@ -4,7 +4,7 @@
 // layer where it is, never the page.
 const net = require("node:net");
 
-const MAX_REQUEST = 1024 * 1024;
+const MAX_REQUEST = 64 * 1024 * 1024;
 const MAX_REPLY = 64 * 1024 * 1024;
 // The longest synchronous Lab operation is a report (60 s including cold
 // native imports). Leave time for its explicit timeout reply to arrive.

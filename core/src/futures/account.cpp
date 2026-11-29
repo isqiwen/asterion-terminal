@@ -566,6 +566,36 @@ void FuturesAccount::mark(const InstrumentId& instrument, Decimal price)
     }
 }
 
+void FuturesAccount::seed_position(
+    const InstrumentId& instrument,
+    Side side,
+    Decimal quantity,
+    Decimal price,
+    bool today)
+{
+    if (side != Side::buy && side != Side::sell)
+        throw std::invalid_argument("invalid position side");
+    const auto index = contract_index(instrument);
+    const auto& spec = contracts_[index].instrument;
+    if (quantity <= zero || !quantity.multiple_of(spec.quantity_increment) || price <= zero)
+        throw std::invalid_argument(
+            "seeded position requires positive lot-aligned quantity and price");
+    for (const auto& lot : lots_)
+        if (lot.instrument == spec.id && lot.side != side)
+            throw std::invalid_argument("a target needs the contract held on one side only");
+    const auto prev_mark = marks_[index];
+    if (marks_[index] == zero)
+        marks_[index] = price;
+    lots_.push_back({spec.id, side, today, quantity, price});
+    try {
+        (void)available();
+    } catch (...) {
+        lots_.pop_back();
+        marks_[index] = prev_mark;
+        throw;
+    }
+}
+
 void FuturesAccount::settle(const std::vector<Decimal>& prices)
 {
     settle_traded(std::vector<std::optional<Decimal>>(prices.begin(), prices.end()));

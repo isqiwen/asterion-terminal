@@ -18,7 +18,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "apps/services/comm
 sys.path[:0] = [sys.argv.pop(1), sys.argv.pop(1), sys.argv.pop(1), str(Path(__file__).parent)]
 
 from asterion.common_pb2 import Decimal as WireDecimal, Instrument, Offset, Period, Side  # noqa: E402
-from asterion.lab_pb2 import ReconcileFill, ReconcileLive, ReconcileStep, Request  # noqa: E402
+from asterion.lab_pb2 import (  # noqa: E402
+    ReconcileDayAccount,
+    ReconcileFill,
+    ReconcileLive,
+    ReconcilePosition,
+    ReconcileStep,
+    Request,
+    Response,
+)
 from asterion.strategy_pb2 import (  # noqa: E402
     Bar as WireBar,
     Bars as WireBars,
@@ -67,6 +75,7 @@ def _write_trading_artifacts(
     fills: list,
     archived_orders: list | None = None,
     archived_fills: list | None = None,
+    day_closes: list | None = None,
 ):
     strat_dir = account_dir / "strategies"
     (strat_dir / "runs").mkdir(parents=True, exist_ok=True)
@@ -95,7 +104,13 @@ def _write_trading_artifacts(
                 (int(period), end_ms, bar.instrument.exchange, bar.instrument.symbol, bar.SerializeToString()),
             )
 
-    def _populate_journal(db_path: Path, ord_rows: list, fill_rows: list, segments: list | None = None):
+    def _populate_journal(
+        db_path: Path,
+        ord_rows: list,
+        fill_rows: list,
+        segments: list | None = None,
+        closes: list | None = None,
+    ):
         with sqlite3.connect(db_path) as conn:
             conn.execute("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
             conn.execute("CREATE TABLE records(sequence INTEGER PRIMARY KEY, body TEXT NOT NULL)")
@@ -112,6 +127,10 @@ def _write_trading_artifacts(
                 seq += 1
             if fill_rows:
                 conn.execute("INSERT INTO records VALUES (?, ?)", (seq, json.dumps({"trades_recorded": fill_rows})))
+                seq += 1
+            for c in (closes or []):
+                conn.execute("INSERT INTO records VALUES (?, ?)", (seq, json.dumps({"day_closed": c})))
+                seq += 1
 
     segments = []
     if archived_orders or archived_fills:
@@ -122,7 +141,7 @@ def _write_trading_artifacts(
             archived_fills or [],
         )
         segments.append((1, "00000001.sqlite"))
-    _populate_journal(account_dir / "journal.sqlite", orders, fills, segments)
+    _populate_journal(account_dir / "journal.sqlite", orders, fills, segments, day_closes)
 
 
 class ReconcileTest(unittest.TestCase):
@@ -225,6 +244,10 @@ class ReconcileTest(unittest.TestCase):
                 wire_bar.roll_ratio.CopyFrom(_wdec(b["roll_ratio"]))
             if b["roll_yield"] is not None:
                 wire_bar.roll_yield.CopyFrom(_wdec(b["roll_yield"]))
+            if b.get("near_return") is not None:
+                wire_bar.near_return.CopyFrom(_wdec(b["near_return"]))
+            if b.get("far_return") is not None:
+                wire_bar.far_return.CopyFrom(_wdec(b["far_return"]))
             decision = Decision(sequence=seq, ready=dec["ready"])
             for sym, target in dec["targets"].items():
                 decision.targets.add(instrument=_native_symbol(b["contract"]), lots=int(target["value"]))
@@ -607,6 +630,246 @@ class ReconcileTest(unittest.TestCase):
             self.assertEqual(report_diff["fill_diffs"][0]["adverse_ticks"], 2.0)
         finally:
             service.reads.shutdown(wait=True)
+
+    def test_seeded_initial_positions_live_equity_account_checks_and_multi_mib_socket_frame(self):
+        import struct
+        from asterion_lab import __main__ as lab_main
+
+        # Reference run uses 1,000,000 deposit, while live runs with 500,000 pre_balance
+        # and an existing 2-lot position entering step 13 (after 12 warmup steps).
+        cfg, full_probe = self._run_reference_backtest("bt-seeded")
+        sorted_times = sorted(full_probe["decisions"])
+        live_start_ms = sorted_times[12]
+        live_first_day = full_probe["bars"][(live_start_ms, "SHFE/rb")]["trading_day"]
+        prior_day = full_probe["bars"][(sorted_times[11], "SHFE/rb")]["trading_day"]
+        prior_contract = full_probe["bars"][(sorted_times[11], "SHFE/rb")]["contract"]
+
+        live_cfg = replace(cfg, deposit=Decimal("500000"))
+        replayed = reconcile_diff.replay_backtest(
+            Warehouse(self.lab_dir),
+            live_cfg,
+            repository.load(self.repo, live_cfg.strategy, live_cfg.params),
+            execute_from_ms=live_start_ms,
+            initial_positions=[{
+                "contract": prior_contract,
+                "side": "buy",
+                "lots": Decimal("2"),
+                "today": False,
+            }],
+        )
+        instance, steps, recorded_bars, orders, fills = self._build_matching_live(
+            live_cfg, replayed, "inst-seeded"
+        )
+        instance.local_bars = True
+        instance.warmup_steps = 12
+
+        # Build matching daily DayClose records from `replayed["settlements"]` plus prior_day position.
+        day_closes_json = [{
+            "tradingDay": prior_day,
+            "funds": {
+                "preBalance": {"text": "500000"},
+                "balance": {"text": "500000"},
+                "commission": {"text": "0"},
+                "margin": {"text": "7000"},
+            },
+            "positions": [{
+                "instrument": {
+                    "exchange": _native_symbol(prior_contract).exchange,
+                    "symbol": _native_symbol(prior_contract).symbol,
+                },
+                "side": "SIDE_BUY",
+                "todayLots": {"text": "0"},
+                "yesterdayLots": {"text": "2"},
+                "cost": {"text": "0"},
+            }],
+        }]
+        rpc_day_accounts = [
+            ReconcileDayAccount(
+                trading_day=prior_day,
+                pre_balance=_wdec("500000"),
+                balance=_wdec("500000"),
+                positions=[
+                    ReconcilePosition(
+                        trading_day=prior_day,
+                        instrument=_native_symbol(prior_contract),
+                        side=Side.SIDE_BUY,
+                        today_lots=_wdec("0"),
+                        yesterday_lots=_wdec("2"),
+                    )
+                ],
+            )
+        ]
+        prev_bal = Decimal("500000")
+        prev_fees = Decimal(0)
+        for row in replayed["settlements"].iter_rows(named=True):
+            d = row["trading_day"].isoformat()
+            bal = Decimal(row["balance"])
+            fees = Decimal(row["fees"])
+            mgn = Decimal(row["margin"])
+            comm = fees - prev_fees
+            if d >= live_first_day:
+                day_closes_json.append({
+                    "tradingDay": d,
+                    "funds": {
+                        "preBalance": {"text": str(prev_bal)},
+                        "balance": {"text": str(bal)},
+                        "commission": {"text": str(comm)},
+                        "margin": {"text": str(mgn)},
+                        "deposit": {"text": "0"},
+                        "withdraw": {"text": "0"},
+                    },
+                })
+                rpc_day_accounts.append(
+                    ReconcileDayAccount(
+                        trading_day=d,
+                        pre_balance=_wdec(prev_bal),
+                        balance=_wdec(bal),
+                        commission=_wdec(comm),
+                        margin=_wdec(mgn),
+                    )
+                )
+            prev_bal = bal
+            prev_fees = fees
+
+        live_fills_after = [f for f in fills if f["trading_day"] >= live_first_day]
+        live_orders_after = [o for o in orders if o["trading_day"] >= live_first_day]
+        _write_trading_artifacts(
+            self.account_dir,
+            instance,
+            steps,
+            recorded_bars,
+            live_orders_after,
+            live_fills_after,
+            day_closes=day_closes_json,
+        )
+
+        # 1) Clean CLI reconciliation infers 500,000 initial equity & 2-lot seeded position and checks account PnL/fees/margin.
+        report_ok = reconcile.reconcile(
+            self.account_dir,
+            self.lab_dir,
+            instance_id="inst-seeded",
+            run_id="bt-seeded",
+            strategy_source=self.repo,
+        )
+        self.assertTrue(report_ok["ok"], report_ok)
+        self.assertEqual(report_ok["metadata"]["initial_equity"], "500000")
+        self.assertEqual(report_ok["metadata"]["initial_positions"], 1)
+        self.assertGreater(report_ok["summary"]["account"]["days"], 5)
+        self.assertTrue(report_ok["summary"]["account"]["ok"])
+        self.assertEqual(report_ok["account_diffs"], [])
+
+        # 2) Corrupting near_return/far_return and daily commission is detected cleanly.
+        bad_steps = list(steps)
+        s_idx = 14
+        seq_s, wb_s, dec_s = bad_steps[s_idx]
+        corrupted_bar = WireBar()
+        corrupted_bar.CopyFrom(wb_s.bars[0])
+        corrupted_bar.near_return.CopyFrom(_wdec("0.12345678"))
+        corrupted_bar.far_return.CopyFrom(_wdec("-0.12345678"))
+        bad_steps[s_idx] = (seq_s, WireBars(sequence=seq_s, bars=[corrupted_bar]), dec_s)
+
+        bad_closes = [dict(c) for c in day_closes_json]
+        bad_closes[-1] = {
+            **bad_closes[-1],
+            "funds": {**bad_closes[-1]["funds"], "commission": {"text": "999.99"}},
+        }
+        acct_bad = self.root / "trading-bad"
+        acct_bad.mkdir()
+        shutil.copytree(
+            self.account_dir / "strategies" / "packages",
+            acct_bad / "strategies" / "packages",
+        )
+        _write_trading_artifacts(
+            acct_bad,
+            instance,
+            bad_steps,
+            recorded_bars,
+            live_orders_after,
+            live_fills_after,
+            day_closes=bad_closes,
+        )
+        report_bad = reconcile.reconcile(
+            acct_bad,
+            self.lab_dir,
+            instance_id="inst-seeded",
+            run_id="bt-seeded",
+            strategy_source=self.repo,
+        )
+        self.assertFalse(report_bad["ok"])
+        self.assertIn("near_return", report_bad["bar_diffs"][0]["fields"])
+        self.assertIn("far_return", report_bad["bar_diffs"][0]["fields"])
+        self.assertFalse(report_bad["summary"]["account"]["ok"])
+        self.assertEqual(len(report_bad["account_diffs"]), 1)
+
+        # 3) >1 MiB ReconcileLive request succeeds end-to-end over the Lab Unix socket framing.
+        side_enum = {"buy": Side.SIDE_BUY, "sell": Side.SIDE_SELL}
+        offset_enum = {
+            "open": Offset.OFFSET_OPEN,
+            "close": Offset.OFFSET_CLOSE,
+            "close_today": Offset.OFFSET_CLOSE_TODAY,
+            "close_yesterday": Offset.OFFSET_CLOSE_YESTERDAY,
+        }
+        base_bars = [bar for _, _, bar in recorded_bars]
+        # Pad with extra out-of-window recorded bars so serialized payload exceeds 1.5 MiB.
+        padded_bars = list(base_bars)
+        pad_template = base_bars[0]
+        while len(padded_bars) < 18_000:
+            extra = WireBar()
+            extra.CopyFrom(pad_template)
+            extra.end_ms = 1 + len(padded_bars)
+            padded_bars.append(extra)
+        big_req = Request(
+            id=7,
+            reconcile_live=ReconcileLive(
+                instance=instance,
+                steps=[ReconcileStep(sequence=seq, input=wb, decision=dec) for seq, wb, dec in steps],
+                recorded_bars=padded_bars,
+                live_fills=[
+                    ReconcileFill(
+                        trading_day=f["trading_day"],
+                        instrument=Instrument(exchange=f["venue"], symbol=f["symbol"]),
+                        side=side_enum[f["side"]],
+                        offset=offset_enum[f["offset"]],
+                        lots=_wdec(f["quantity"]),
+                        price=_wdec(f["price"]),
+                    )
+                    for f in live_fills_after
+                ],
+                day_accounts=rpc_day_accounts,
+                run_id="bt-seeded",
+                repository=str(self.repo),
+            ),
+        )
+        payload = big_req.SerializeToString()
+        self.assertGreater(len(payload), 1_200_000)
+
+        async def round_trip_socket():
+            logger = lab_log.ProcessLog("lab", self.root)
+            svc = Service("lab", self.lab_dir, logger)
+            sock_path = Path(tempfile.mkdtemp(prefix="ast-rec-")) / "lab.sock"
+            server = await asyncio.start_unix_server(
+                lambda r, w: lab_main.connection(svc, r, w), path=str(sock_path)
+            )
+            try:
+                reader, writer = await asyncio.open_unix_connection(str(sock_path))
+                writer.write(struct.pack("!I", len(payload)) + payload)
+                await writer.drain()
+                (resp_len,) = struct.unpack("!I", await reader.readexactly(4))
+                raw_resp = await reader.readexactly(resp_len)
+                writer.close()
+                await writer.wait_closed()
+                resp = Response()
+                resp.ParseFromString(raw_resp)
+                return resp
+            finally:
+                server.close()
+                await server.wait_closed()
+                shutil.rmtree(sock_path.parent, ignore_errors=True)
+                svc.reads.shutdown(wait=True)
+
+        socket_resp = asyncio.run(round_trip_socket())
+        self.assertEqual(socket_resp.WhichOneof("result"), "reconcile_live", socket_resp)
+        self.assertTrue(socket_resp.reconcile_live.ok, socket_resp.reconcile_live.report)
 
 
 if __name__ == "__main__":

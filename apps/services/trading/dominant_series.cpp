@@ -182,8 +182,35 @@ void record_series_step_bars(std::vector<LiveSeries>& live_series, const wire::B
                 auto& stats = series.history[series.active_index][bar.trading_day()];
                 if (bar.has_open_interest() && !bar.open_interest().text().empty())
                     stats.open_interest = Decimal::parse(bar.open_interest().text());
-                if (bar.has_close() && !bar.close().text().empty())
-                    series.prev_bar_close[series.active_index] = Decimal::parse(bar.close().text());
+                if (bar.has_close() && !bar.close().text().empty()) {
+                    const auto near_px = Decimal::parse(bar.close().text());
+                    series.prev_bar_close[series.active_index] = near_px;
+                    if (bar.has_far_close() && !bar.far_close().text().empty()) {
+                        const auto far_px = Decimal::parse(bar.far_close().text());
+                        if (series.active_index + 2 == series.candidates.size()) {
+                            series.prev_bar_close[series.active_index + 1] = far_px;
+                        } else if (bar.has_roll_yield() && !bar.roll_yield().text().empty()) {
+                            const auto target_ry = Decimal::parse(bar.roll_yield().text());
+                            std::optional<std::size_t> matched;
+                            for (std::size_t m = series.active_index + 1;
+                                m < series.candidates.size();
+                                ++m) {
+                                if (annualized_roll_yield(
+                                        near_px,
+                                        far_px,
+                                        series.delivery_months[series.active_index],
+                                        series.delivery_months[m])
+                                    == target_ry) {
+                                    matched = matched ? std::nullopt : std::optional{m};
+                                    if (!matched)
+                                        break;
+                                }
+                            }
+                            if (matched)
+                                series.prev_bar_close[*matched] = far_px;
+                        }
+                    }
+                }
             }
         }
     }

@@ -182,6 +182,13 @@ public:
     void cancel(const std::string& id);
     bool fill(const Fill& report);
     void mark(const InstrumentId& instrument, Decimal price);
+    // Places an existing position lot into the ledger at `price` without a fill or fee.
+    void seed_position(
+        const InstrumentId& instrument,
+        Side side,
+        Decimal quantity,
+        Decimal price,
+        bool today = false);
 
     // Whether the account has a price of a contract, in contracts() order, from
     // a mark or a settlement: an order needs one.

@@ -12,8 +12,9 @@ import sys
 
 from asterion.common_pb2 import Offset, Period, Side
 from asterion.strategy_pb2 import Bar as WireBar, Bars as WireBars, Decision, Instance
-from asterion.trading_pb2 import InstanceStatus
+from asterion.trading_pb2 import DayClose, InstanceStatus
 from asterion_strategy import Strategy
+from google.protobuf import json_format
 
 PERIOD_MINUTES = {
     Period.PERIOD_DAY: 0,
@@ -239,6 +240,69 @@ def read_live_fills(trading_account: Path, instance_id: str) -> dict:
         key=lambda f: (f["trading_day"], f["received_ms"], f["trade_id"], f["side"]),
     )
     return {"orders": orders, "fills": fills}
+
+
+def decode_day_close(close: DayClose) -> dict | None:
+    if not close.trading_day or not close.HasField("funds"):
+        return None
+    funds = close.funds
+    bal = wire_decimal(funds.balance)
+    pre = wire_decimal(funds.pre_balance)
+    if bal is None and pre is None:
+        return None
+    positions = []
+    for pos in close.positions:
+        side = SIDE_NAMES.get(pos.side)
+        today_lots = wire_decimal(pos.today_lots) or Decimal(0)
+        yesterday_lots = wire_decimal(pos.yesterday_lots) or Decimal(0)
+        if not side or (today_lots <= 0 and yesterday_lots <= 0):
+            continue
+        positions.append({
+            "trading_day": close.trading_day,
+            "venue": pos.instrument.exchange,
+            "symbol": pos.instrument.symbol,
+            "side": side,
+            "today_lots": today_lots,
+            "yesterday_lots": yesterday_lots,
+            "cost": wire_decimal(pos.cost) or Decimal(0),
+            "price": None,
+        })
+    return {
+        "trading_day": close.trading_day,
+        "pre_balance": pre or Decimal(0),
+        "balance": bal or Decimal(0),
+        "commission": wire_decimal(funds.commission) or Decimal(0),
+        "close_profit": wire_decimal(funds.close_profit) or Decimal(0),
+        "position_profit": wire_decimal(funds.position_profit) or Decimal(0),
+        "margin": wire_decimal(funds.margin) or Decimal(0),
+        "deposit": wire_decimal(funds.deposit) or Decimal(0),
+        "withdraw": wire_decimal(funds.withdraw) or Decimal(0),
+        "positions": positions,
+    }
+
+
+def read_live_day_accounts(trading_account: Path) -> list[dict]:
+    """Read daily account funds and positions from `journal.sqlite` and `latest_close.pb`."""
+    by_day = {}
+    journal_path = trading_account / "journal.sqlite"
+    if journal_path.is_file():
+        for (body,) in _journal_bodies(trading_account):
+            record = json.loads(body)
+            if "day_closed" in record:
+                close = json_format.ParseDict(
+                    record["day_closed"], DayClose(), ignore_unknown_fields=True
+                )
+                decoded = decode_day_close(close)
+                if decoded is not None:
+                    by_day[decoded["trading_day"]] = decoded
+    latest_path = trading_account / "ctp-flow" / "latest_close.pb"
+    if latest_path.is_file():
+        close = DayClose()
+        close.ParseFromString(latest_path.read_bytes())
+        decoded = decode_day_close(close)
+        if decoded is not None and decoded["trading_day"] not in by_day:
+            by_day[decoded["trading_day"]] = decoded
+    return [by_day[d] for d in sorted(by_day)]
 
 
 def load_package_strategy(package_dir: Path, params: dict) -> Strategy:

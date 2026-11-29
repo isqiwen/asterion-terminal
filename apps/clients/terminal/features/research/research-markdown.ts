@@ -183,6 +183,14 @@ export function formatReconcileSummaryMarkdown(report: {
       p90_slippage_ticks: number | null;
       max_slippage_ticks: number | null;
     };
+    account?: {
+      days: number;
+      matched: number;
+      commission_diff: string | null;
+      margin_diff: string | null;
+      net_pnl_diff: string | null;
+      balance_diff: string | null;
+    };
   };
 }) {
   const { metadata: m, summary: s } = report;
@@ -195,7 +203,7 @@ export function formatReconcileSummaryMarkdown(report: {
     const total = x.matched + x.missing_in_live + x.extra_in_live + x.mismatched;
     return total ? `${((x.matched / total) * 100).toFixed(2)}% (${x.matched}/${total})` : "—";
   };
-  return [
+  const lines = [
     `## Live Reconciliation: ${m.package} (${report.ok ? "PASS" : "DIFF"}${m.warmup_only ? ", warmup only" : ""})`,
     `- Instance: ${m.instance_id} · Symbols: ${m.symbols.join(", ")} · ${m.window_begin_day} to ${m.window_end_day} (${m.period})`,
     `- Dataset: ${m.dataset_version.slice(0, 12)}`,
@@ -204,5 +212,11 @@ export function formatReconcileSummaryMarkdown(report: {
     `- Decisions Match: ${ratio(s.decisions)}`,
     `- Fills: live ${s.fills.live_fill_count}, backtest ${s.fills.backtest_fill_count}, matched ${s.fills.matched}`,
     `- Adverse Slippage (ticks, n=${s.fills.slippage_samples}): mean ${fmtNum(s.fills.mean_slippage_ticks, 2)}, median ${fmtNum(s.fills.median_slippage_ticks, 2)}, P90 ${fmtNum(s.fills.p90_slippage_ticks, 2)}, max ${fmtNum(s.fills.max_slippage_ticks, 2)}`,
-  ].join("\n");
+  ];
+  if (s.account && s.account.days > 0) {
+    lines.push(
+      `- Account Settlement: ${s.account.matched}/${s.account.days} days matched (fee diff ${s.account.commission_diff ?? "0"}, margin diff ${s.account.margin_diff ?? "0"}, balance diff ${s.account.balance_diff ?? "0"})`,
+    );
+  }
+  return lines.join("\n");
 }

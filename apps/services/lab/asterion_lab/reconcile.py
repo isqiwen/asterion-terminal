@@ -102,6 +102,16 @@ def _extract_live_window(
                     if bar.HasField("roll_yield")
                     else None
                 ),
+                "near_return": (
+                    reconcile_live.wire_decimal(bar.near_return)
+                    if bar.HasField("near_return")
+                    else None
+                ),
+                "far_return": (
+                    reconcile_live.wire_decimal(bar.far_return)
+                    if bar.HasField("far_return")
+                    else None
+                ),
             }
         if decision is not None:
             targets = {}
@@ -188,7 +198,7 @@ def _resolve_backtest_spec(
     dataset_version: str,
     strategy_source: Path | None,
     fallback_source: Path | None,
-    deposit: Decimal,
+    deposit: Decimal | None,
 ):
     if run_id:
         runs = Runs(lab_directory)
@@ -201,6 +211,7 @@ def _resolve_backtest_spec(
             raise ValueError(f"period mismatch: live={minutes}m vs backtest run={run_period}")
         risk = record["risk"]
         costs = record["costs"]
+        resolved_deposit = deposit if deposit is not None and deposit > 0 else Decimal(costs["deposit"])
         config = backtest.Config(
             repository=record["strategy"]["repository"],
             strategy=record["strategy"]["id"],
@@ -208,7 +219,7 @@ def _resolve_backtest_spec(
             symbols=tuple(data_rec["symbols"]),
             begin_day=first_step_day,
             end_day=last_step_day,
-            deposit=Decimal(costs["deposit"]),
+            deposit=resolved_deposit,
             costs=None,
             slippage_ticks=int(costs["slippage_ticks"]),
             fee_multiplier=Decimal(str(costs.get("fee_multiplier", "1"))),
@@ -252,7 +263,7 @@ def _resolve_backtest_spec(
         symbols=tuple(symbols),
         begin_day=first_step_day,
         end_day=last_step_day,
-        deposit=deposit,
+        deposit=deposit if deposit is not None and deposit > 0 else Decimal("1000000"),
         costs=None,
         slippage_ticks=0,
         max_order_lots=Decimal("1000"),
@@ -281,6 +292,86 @@ def _resolve_backtest_spec(
     return config, strategy
 
 
+def _prepare_live_accounts(
+    window: dict,
+    native_to_contract: dict,
+    initial_positions_raw: list | None,
+    day_accounts_raw: list | None,
+) -> tuple[dict, Decimal | None, list]:
+    day_accounts = {
+        item["trading_day"]: item for item in (day_accounts_raw or ()) if item.get("trading_day")
+    }
+    if window["warmup_only"]:
+        return day_accounts, None, []
+
+    fill_begin = window["fill_begin_day"]
+    live_start_balance = None
+    if fill_begin in day_accounts:
+        first_acct = day_accounts[fill_begin]
+        base = first_acct["pre_balance"] + first_acct["deposit"] - first_acct["withdraw"]
+        if base > 0:
+            live_start_balance = base
+    else:
+        prior_days = [d for d in day_accounts if d < fill_begin]
+        if prior_days:
+            prior_acct = day_accounts[max(prior_days)]
+            if prior_acct["balance"] > 0:
+                live_start_balance = prior_acct["balance"]
+
+    source_positions = list(initial_positions_raw or ())
+    from_prior_close = False
+    if not source_positions:
+        prior_days = [d for d in day_accounts if d < fill_begin]
+        if prior_days:
+            source_positions = list(day_accounts[max(prior_days)].get("positions", ()))
+            from_prior_close = True
+
+    seeded_positions = []
+    for pos in source_positions:
+        native = f"{pos['venue']}/{pos['symbol']}"
+        if native_to_contract and native not in native_to_contract:
+            continue
+        ref_day = pos.get("trading_day") or fill_begin
+        contract = native_to_contract.get(native) or reconcile_live.canonical_contract(
+            pos["venue"], pos["symbol"], ref_day
+        )
+        today_lots = pos.get("today_lots") or Decimal(0)
+        yesterday_lots = pos.get("yesterday_lots") or Decimal(0)
+        total_lots = today_lots + yesterday_lots
+        if total_lots <= 0:
+            continue
+        raw_cost = pos.get("cost")
+        if from_prior_close:
+            seeded_positions.append({
+                "contract": contract,
+                "side": pos["side"],
+                "lots": total_lots,
+                "today": False,
+                "cost": raw_cost,
+                "price": pos.get("price"),
+            })
+        else:
+            if yesterday_lots > 0:
+                seeded_positions.append({
+                    "contract": contract,
+                    "side": pos["side"],
+                    "lots": yesterday_lots,
+                    "today": False,
+                    "cost": raw_cost * yesterday_lots / total_lots if raw_cost else None,
+                    "price": pos.get("price"),
+                })
+            if today_lots > 0:
+                seeded_positions.append({
+                    "contract": contract,
+                    "side": pos["side"],
+                    "lots": today_lots,
+                    "today": True,
+                    "cost": raw_cost * today_lots / total_lots if raw_cost else None,
+                    "price": pos.get("price"),
+                })
+    return day_accounts, live_start_balance, seeded_positions
+
+
 def reconcile_records(
     lab_directory: Path,
     *,
@@ -288,6 +379,8 @@ def reconcile_records(
     steps: list,
     recorded_raw: list,
     live_fills_raw: list,
+    initial_positions_raw: list | None = None,
+    day_accounts_raw: list | None = None,
     events: list | None = None,
     trading_account: Path | None = None,
     run_id: str = "",
@@ -297,12 +390,13 @@ def reconcile_records(
     dataset=None,
     begin_day: str = "",
     end_day: str = "",
-    deposit: Decimal = Decimal("1000000"),
+    deposit: Decimal | None = None,
     price_tol: Decimal = Decimal(0),
     volume_tol: Decimal = Decimal(0),
     roll_yield_tol: Decimal = Decimal("0.00000001"),
     weight_tol: Decimal = Decimal("0.000001"),
     fill_price_tol: Decimal = Decimal(0),
+    account_tol: Decimal = Decimal("0.01"),
 ) -> dict:
     """Reconcile in-memory live strategy records against a Lab backtest replay."""
     instance_id = instance.id
@@ -320,6 +414,10 @@ def reconcile_records(
     window = _extract_live_window(
         instance, steps, recorded_raw, native_to_symbol, native_to_contract, begin_day, end_day
     )
+    day_accounts, live_start_balance, seeded_positions = _prepare_live_accounts(
+        window, native_to_contract, initial_positions_raw, day_accounts_raw
+    )
+    effective_deposit = deposit if deposit is not None and deposit > 0 else live_start_balance
     config, strategy = _resolve_backtest_spec(
         lab_directory,
         instance,
@@ -332,14 +430,18 @@ def reconcile_records(
         dataset_version=dataset_version,
         strategy_source=strategy_source,
         fallback_source=fallback_source,
-        deposit=deposit,
+        deposit=effective_deposit,
     )
 
     store = dataset if dataset is not None else Dataset(lab_directory)
     replayed = reconcile_diff.replay_backtest(
-        store, config, strategy, begin_ms=steps[0][1].bars[0].end_ms,
+        store,
+        config,
+        strategy,
+        begin_ms=steps[0][1].bars[0].end_ms,
         end_ms=steps[-1][1].bars[0].end_ms,
-        execute_from_ms=window["execute_from_ms"]
+        execute_from_ms=window["execute_from_ms"],
+        initial_positions=seeded_positions,
     )
 
     # Align backtest step bars & decisions to the live instance window.
@@ -400,12 +502,31 @@ def reconcile_records(
     fill_summary, fill_diffs = reconcile_diff.compare_fills(
         live_fills, bt_fills, fill_price_tol, tick_lookup=reconcile_diff.tick_lookup(replayed["contracts"])
     )
+    if window["warmup_only"]:
+        account_summary, account_diffs = reconcile_diff.compare_accounts(
+            {},
+            replayed["settlements"],
+            initial_deposit=config.deposit,
+            fill_begin_day=fill_window_begin,
+            end_day=window["end_day"],
+            account_tol=account_tol,
+        )
+    else:
+        account_summary, account_diffs = reconcile_diff.compare_accounts(
+            day_accounts,
+            replayed["settlements"],
+            initial_deposit=config.deposit,
+            fill_begin_day=fill_window_begin,
+            end_day=window["end_day"],
+            account_tol=account_tol,
+        )
 
     overall_ok = (
         bar_summary["ok"]
         and recorded_summary["ok"]
         and decision_summary["ok"]
         and fill_summary["ok"]
+        and account_summary["ok"]
     )
     return {
         "ok": overall_ok,
@@ -417,6 +538,8 @@ def reconcile_records(
             "period": "day" if minutes == 0 else f"{minutes}m",
             "symbols": list(config.symbols),
             "slippage_ticks": config.slippage_ticks,
+            "initial_equity": reconcile_live.format_decimal(config.deposit),
+            "initial_positions": len(seeded_positions),
             "window_begin_day": window["begin_day"],
             "window_end_day": window["end_day"],
             "fill_window_begin": fill_window_begin,
@@ -427,11 +550,13 @@ def reconcile_records(
             "recorded_bars": recorded_summary,
             "decisions": decision_summary,
             "fills": fill_summary,
+            "account": account_summary,
         },
         "bar_diffs": bar_diffs,
         "recorded_bar_diffs": recorded_diffs,
         "decision_diffs": decision_diffs,
         "fill_diffs": fill_diffs,
+        "account_diffs": account_diffs,
         "events": list(events or ()),
     }
 
@@ -447,12 +572,13 @@ def reconcile(
     dataset=None,
     begin_day: str = "",
     end_day: str = "",
-    deposit: Decimal = Decimal("1000000"),
+    deposit: Decimal | None = None,
     price_tol: Decimal = Decimal(0),
     volume_tol: Decimal = Decimal(0),
     roll_yield_tol: Decimal = Decimal("0.00000001"),
     weight_tol: Decimal = Decimal("0.000001"),
     fill_price_tol: Decimal = Decimal(0),
+    account_tol: Decimal = Decimal("0.01"),
 ) -> dict:
     """Reconcile a Trading strategy instance against a Lab backtest on the same dataset version."""
     instance_id = instance_id or reconcile_live.default_instance_id(trading_account)
@@ -468,12 +594,14 @@ def reconcile(
         steps[0][1].bars[0].end_ms, steps[-1][1].bars[0].end_ms,
     )
     journal = reconcile_live.read_live_fills(trading_account, instance_id)
+    day_accounts_raw = reconcile_live.read_live_day_accounts(trading_account)
     return reconcile_records(
         lab_directory,
         instance=instance,
         steps=steps,
         recorded_raw=recorded_raw,
         live_fills_raw=journal["fills"],
+        day_accounts_raw=day_accounts_raw,
         events=live_run["events"],
         trading_account=trading_account,
         run_id=run_id,
@@ -488,7 +616,26 @@ def reconcile(
         roll_yield_tol=roll_yield_tol,
         weight_tol=weight_tol,
         fill_price_tol=fill_price_tol,
+        account_tol=account_tol,
     )
+
+
+def _decode_wire_position(pos) -> dict | None:
+    side = reconcile_live.SIDE_NAMES.get(pos.side)
+    today_lots = reconcile_live.wire_decimal(pos.today_lots) or Decimal(0)
+    yesterday_lots = reconcile_live.wire_decimal(pos.yesterday_lots) or Decimal(0)
+    if not side or (today_lots <= 0 and yesterday_lots <= 0):
+        return None
+    return {
+        "trading_day": pos.trading_day,
+        "venue": pos.instrument.exchange,
+        "symbol": pos.instrument.symbol,
+        "side": side,
+        "today_lots": today_lots,
+        "yesterday_lots": yesterday_lots,
+        "cost": reconcile_live.wire_decimal(pos.cost) if pos.HasField("cost") else None,
+        "price": reconcile_live.wire_decimal(pos.price) if pos.HasField("price") else None,
+    }
 
 
 def reconcile_rpc(lab_directory: Path, request, *, dataset=None) -> dict:
@@ -524,6 +671,45 @@ def reconcile_rpc(lab_directory: Path, request, *, dataset=None) -> dict:
             "quantity": qty,
             "price": price,
         })
+    initial_positions_raw = [
+        decoded
+        for pos in request.initial_positions
+        if (decoded := _decode_wire_position(pos)) is not None
+    ]
+    day_accounts_raw = []
+    for acct in request.day_accounts:
+        bal = reconcile_live.wire_decimal(acct.balance) if acct.HasField("balance") else None
+        pre = reconcile_live.wire_decimal(acct.pre_balance) if acct.HasField("pre_balance") else None
+        if not acct.trading_day or (bal is None and pre is None):
+            continue
+        day_accounts_raw.append({
+            "trading_day": acct.trading_day,
+            "pre_balance": pre or Decimal(0),
+            "balance": bal or Decimal(0),
+            "commission": (
+                reconcile_live.wire_decimal(acct.commission) if acct.HasField("commission") else None
+            ) or Decimal(0),
+            "close_profit": (
+                reconcile_live.wire_decimal(acct.close_profit) if acct.HasField("close_profit") else None
+            ) or Decimal(0),
+            "position_profit": (
+                reconcile_live.wire_decimal(acct.position_profit) if acct.HasField("position_profit") else None
+            ) or Decimal(0),
+            "margin": (
+                reconcile_live.wire_decimal(acct.margin) if acct.HasField("margin") else None
+            ) or Decimal(0),
+            "deposit": (
+                reconcile_live.wire_decimal(acct.deposit) if acct.HasField("deposit") else None
+            ) or Decimal(0),
+            "withdraw": (
+                reconcile_live.wire_decimal(acct.withdraw) if acct.HasField("withdraw") else None
+            ) or Decimal(0),
+            "positions": [
+                decoded
+                for pos in acct.positions
+                if (decoded := _decode_wire_position(pos)) is not None
+            ],
+        })
     deposit = reconcile_live.wire_decimal(request.deposit) if request.HasField("deposit") else None
     return reconcile_records(
         lab_directory,
@@ -531,13 +717,15 @@ def reconcile_rpc(lab_directory: Path, request, *, dataset=None) -> dict:
         steps=steps,
         recorded_raw=recorded_raw,
         live_fills_raw=live_fills_raw,
+        initial_positions_raw=initial_positions_raw,
+        day_accounts_raw=day_accounts_raw,
         run_id=request.run_id,
         dataset_version=request.dataset_version,
         fallback_source=Path(request.repository) if request.repository else None,
         dataset=dataset,
         begin_day=request.begin_day,
         end_day=request.end_day,
-        deposit=deposit if deposit and deposit > 0 else Decimal("1000000"),
+        deposit=deposit if deposit and deposit > 0 else None,
     )
 
 
@@ -581,11 +769,20 @@ def format_report(report: dict) -> str:
         f"一致={f['matched']} 差异={f['mismatched']} 仅实盘={f['live_only']} "
         f"仅回测={f['backtest_only']} 最大均价差={f['max_price_diff']}{slip_text}"
     )
+    acct = summary.get("account")
+    if acct and acct.get("days", 0) > 0:
+        lines.append(
+            f"  [账户结算与费用] {'OK' if acct['ok'] else 'DIFF'} "
+            f"一致={acct['matched']}/{acct['days']}日 "
+            f"手续费差={acct['commission_diff']} 保证金差={acct['margin_diff']} "
+            f"净盈亏差={acct['net_pnl_diff']} 结算权益差={acct['balance_diff']}"
+        )
     for title, items in (
         ("策略输入 K 线差异", report["bar_diffs"]),
         ("bars.sqlite 差异", report["recorded_bar_diffs"]),
         ("目标仓位差异", report["decision_diffs"]),
         ("成交差异", report["fill_diffs"]),
+        ("账户结算与费用差异", report.get("account_diffs", ())),
     ):
         if items:
             lines.append(f"\n{title}（共 {len(items)} 条，展示前 10 条）：")
@@ -623,11 +820,12 @@ def main(argv=None):
     parser.add_argument("--strategy-source", type=Path, default=None, help="Strategy repository/snapshot directory")
     parser.add_argument("--begin-day", default="", help="Filter start trading day YYYY-MM-DD")
     parser.add_argument("--end-day", default="", help="Filter end trading day YYYY-MM-DD")
-    parser.add_argument("--deposit", default="1000000", help="Deposit when replaying without --run-id")
+    parser.add_argument("--deposit", default="", help="Explicit starting deposit override")
     parser.add_argument("--price-tol", default="0", help="Allowed OHLC price delta")
     parser.add_argument("--volume-tol", default="0", help="Allowed volume/OI delta")
     parser.add_argument("--weight-tol", default="0.000001", help="Allowed target weight delta")
     parser.add_argument("--fill-price-tol", default="0", help="Allowed fill VWAP slippage delta")
+    parser.add_argument("--account-tol", default="0.01", help="Allowed daily fee/margin/balance delta")
     parser.add_argument("--output", type=Path, default=None, help="Write full JSON report to this path")
     args = parser.parse_args(argv)
 
@@ -640,11 +838,12 @@ def main(argv=None):
         strategy_source=args.strategy_source,
         begin_day=args.begin_day,
         end_day=args.end_day,
-        deposit=Decimal(args.deposit),
+        deposit=Decimal(args.deposit) if args.deposit else None,
         price_tol=Decimal(args.price_tol),
         volume_tol=Decimal(args.volume_tol),
         weight_tol=Decimal(args.weight_tol),
         fill_price_tol=Decimal(args.fill_price_tol),
+        account_tol=Decimal(args.account_tol),
     )
     print(format_report(report))
     if args.output is not None:

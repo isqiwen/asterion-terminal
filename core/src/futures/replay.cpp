@@ -134,6 +134,35 @@ bool Replay::day_done() const
     return index_ == execution_.size() || schedule_.event(index_).day != day_;
 }
 
+std::int64_t Replay::next_timestamp_ns() const
+{
+    if (finished() || day_done())
+        throw std::logic_error("the trading day has no more bars");
+    return execution_.bar(execution_.event(index_)).timestamp_ns;
+}
+
+void Replay::seed_position(
+    std::size_t contract,
+    Side side,
+    Decimal quantity,
+    Decimal price,
+    bool today)
+{
+    const auto& id = execution_.contract(contract).terms.instrument.id;
+    execution_.seed_position(id, side, quantity, price, today);
+    const auto member = series_.at(contract);
+    if (member != none && !finished()
+        && rolls_[member].on(day().trading_day).contract == contract) {
+        const auto& account = execution_.account();
+        const bool other_held = std::ranges::any_of(account.positions(), [&](const auto& lot) {
+            const auto c = account.contract_index(lot.instrument);
+            return c != contract && series_[c] == member;
+        });
+        if (!other_held)
+            took_over_[contract] = true;
+    }
+}
+
 std::optional<Decimal> Replay::target(std::size_t contract) const
 {
     return wanted_[unit_[contract]];

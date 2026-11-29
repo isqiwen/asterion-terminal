@@ -1,11 +1,17 @@
+import type { MessageInitShape } from "@bufbuild/protobuf";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { TradingConnection } from "../../src/bridge/client";
 import { lab } from "../../src/bridge/lab";
 import { tradingCall } from "../../src/bridge/trading";
 import type { Instrument } from "../../src/generated/asterion/common_pb";
-import type { ReconcileFill, ReconcileStep } from "../../src/generated/asterion/lab_pb";
+import type {
+  ReconcileDayAccountSchema,
+  ReconcileFill,
+  ReconcilePositionSchema,
+  ReconcileStep,
+} from "../../src/generated/asterion/lab_pb";
 import type { Bar } from "../../src/generated/asterion/strategy_pb";
-import type { StrategyStep } from "../../src/generated/asterion/trading_pb";
+import type { DayClose, StrategyStep } from "../../src/generated/asterion/trading_pb";
 import { ActionError, useActionError } from "../../src/host/action-error";
 import { type MessageValues, listSeparator, translate } from "../../src/i18n";
 import { StatusBadge } from "../../src/ui/StatusBadge";
@@ -95,6 +101,41 @@ type FillDiff = {
   adverse_ticks?: number | null;
 };
 
+type AccountSummary = {
+  days: number;
+  matched: number;
+  mismatched: number;
+  live_commission: string | null;
+  backtest_commission: string | null;
+  commission_diff: string | null;
+  live_net_pnl: string | null;
+  backtest_net_pnl: string | null;
+  net_pnl_diff: string | null;
+  latest_live_margin: string | null;
+  latest_backtest_margin: string | null;
+  margin_diff: string | null;
+  latest_live_balance: string | null;
+  latest_backtest_balance: string | null;
+  balance_diff: string | null;
+  ok: boolean;
+};
+
+type AccountDiff = {
+  trading_day: string;
+  live_commission: string | null;
+  backtest_commission: string | null;
+  commission_delta: string | null;
+  live_margin: string | null;
+  backtest_margin: string | null;
+  margin_delta: string | null;
+  live_net_pnl: string | null;
+  backtest_net_pnl: string | null;
+  net_pnl_delta: string | null;
+  live_balance: string | null;
+  backtest_balance: string | null;
+  balance_delta: string | null;
+};
+
 export type ReconcileReport = {
   ok: boolean;
   metadata: {
@@ -105,6 +146,8 @@ export type ReconcileReport = {
     period: string;
     symbols: string[];
     slippage_ticks?: number;
+    initial_equity?: string | null;
+    initial_positions?: number;
     window_begin_day: string;
     window_end_day: string;
     fill_window_begin: string;
@@ -115,11 +158,13 @@ export type ReconcileReport = {
     recorded_bars: BarSummary;
     decisions: DecisionSummary;
     fills: FillSummary;
+    account?: AccountSummary;
   };
   bar_diffs: BarDiff[];
   recorded_bar_diffs: BarDiff[];
   decision_diffs: DecisionDiff[];
   fill_diffs: FillDiff[];
+  account_diffs?: AccountDiff[];
 };
 
 const instrumentKey = (inst?: Instrument) => (inst ? `${inst.exchange}/${inst.symbol}` : "");
@@ -168,6 +213,39 @@ const diffKindText = (kind: string) =>
     }) as Record<string, string>
   )[kind] ?? kind;
 
+function encodeDayAccount(
+  day: string,
+  close: DayClose | undefined,
+  tracked: Map<string, Instrument>,
+): MessageInitShape<typeof ReconcileDayAccountSchema> | null {
+  const funds = close?.funds;
+  if (!funds || (!funds.balance?.text && !funds.preBalance?.text)) return null;
+  const positions: Array<MessageInitShape<typeof ReconcilePositionSchema>> = [];
+  for (const pos of close.positions) {
+    if (tracked.size > 0 && !tracked.has(instrumentKey(pos.instrument))) continue;
+    positions.push({
+      tradingDay: day,
+      instrument: pos.instrument,
+      side: pos.side,
+      todayLots: pos.todayLots,
+      yesterdayLots: pos.yesterdayLots,
+      cost: pos.cost,
+    });
+  }
+  return {
+    tradingDay: day,
+    preBalance: funds.preBalance,
+    balance: funds.balance,
+    commission: funds.commission,
+    closeProfit: funds.closeProfit,
+    positionProfit: funds.positionProfit,
+    margin: funds.margin,
+    deposit: funds.deposit,
+    withdraw: funds.withdraw,
+    positions,
+  };
+}
+
 async function fetchLiveAndReconcile(
   accountId: string,
   instanceId: string,
@@ -213,26 +291,35 @@ async function fetchLiveAndReconcile(
     }
   }
 
-  const recordedBars: Bar[] = [];
-  for (const inst of tracked.values()) {
-    let afterEndMs = firstEndMs - 1n;
-    while (afterEndMs < lastEndMs) {
-      const page = await tradingCall(accountId, {
-        case: "getRecordedBars",
-        value: {
-          period: configuration.period,
-          instrument: inst,
-          afterEndMs,
-          limit: BAR_PAGE,
-        },
-      });
-      if (!page.bars.length) break;
-      recordedBars.push(...page.bars.filter(bar => bar.endMs <= lastEndMs));
-      const lastEnd = page.bars[page.bars.length - 1]?.endMs ?? 0n;
-      if (page.bars.length < BAR_PAGE || lastEnd <= afterEndMs) break;
-      afterEndMs = lastEnd;
+  const trackedList = Array.from(tracked.values());
+  const perContractBars: Bar[][] = Array.from({ length: trackedList.length }, () => []);
+  const period = configuration.period;
+  let nextIdx = 0;
+  const fetchContractWorker = async () => {
+    while (nextIdx < trackedList.length) {
+      const slot = nextIdx++;
+      const inst = trackedList[slot]!;
+      const bucket = perContractBars[slot]!;
+      let afterEndMs = firstEndMs - 1n;
+      while (afterEndMs < lastEndMs) {
+        const page = await tradingCall(accountId, {
+          case: "getRecordedBars",
+          value: { period, instrument: inst, afterEndMs, limit: BAR_PAGE },
+        });
+        if (!page.bars.length) break;
+        bucket.push(...page.bars.filter(bar => bar.endMs <= lastEndMs));
+        const lastEnd = page.bars[page.bars.length - 1]?.endMs ?? 0n;
+        if (page.bars.length < BAR_PAGE || lastEnd <= afterEndMs) break;
+        afterEndMs = lastEnd;
+      }
     }
-  }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(6, Math.max(1, trackedList.length)) }, () =>
+      fetchContractWorker(),
+    ),
+  );
+  const recordedBars = perContractBars.flat();
 
   const stepDays = Array.from(
     new Set(
@@ -241,6 +328,8 @@ async function fetchLiveAndReconcile(
   ).sort();
   const seenFills = new Set<string>();
   const liveFills: Array<Omit<ReconcileFill, "$typeName" | "$unknown">> = [];
+  const dayAccountsByDay = new Map<string, MessageInitShape<typeof ReconcileDayAccountSchema>>();
+  let accountDays: string[] = [];
   for (const day of stepDays) {
     let offset = 0;
     while (true) {
@@ -248,6 +337,11 @@ async function fetchLiveAndReconcile(
         case: "getDay",
         value: { tradingDay: day, offset, limit: TRADE_PAGE, oldestFirst: true },
       });
+      if (offset === 0) {
+        if (page.tradingDays.length > accountDays.length) accountDays = page.tradingDays;
+        const encoded = encodeDayAccount(day, page.close, tracked);
+        if (encoded) dayAccountsByDay.set(day, encoded);
+      }
       if (!page.trades.length) break;
       for (const trade of page.trades) {
         const instKey = instrumentKey(trade.instrument);
@@ -271,6 +365,20 @@ async function fetchLiveAndReconcile(
       if (offset >= page.total || page.trades.length < TRADE_PAGE) break;
     }
   }
+  if (stepDays.length > 0 && accountDays.length > 0) {
+    const priorDay = accountDays.filter(d => d < stepDays[0]!).at(-1);
+    if (priorDay && !dayAccountsByDay.has(priorDay)) {
+      const priorPage = await tradingCall(accountId, {
+        case: "getDay",
+        value: { tradingDay: priorDay, offset: 0, limit: 1, oldestFirst: true },
+      });
+      const encoded = encodeDayAccount(priorDay, priorPage.close, tracked);
+      if (encoded) dayAccountsByDay.set(priorDay, encoded);
+    }
+  }
+  const dayAccounts = Array.from(dayAccountsByDay.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([, item]) => item);
 
   const stepsPayload: Array<Omit<ReconcileStep, "$typeName" | "$unknown">> = allSteps.map(
     (step, index) => ({
@@ -287,6 +395,7 @@ async function fetchLiveAndReconcile(
       steps: stepsPayload,
       recordedBars,
       liveFills,
+      dayAccounts,
       runId: resolvedRunId,
       repository,
       datasetVersion: resolvedDatasetVersion,
@@ -464,6 +573,12 @@ export function ReconcileView({
             {report.metadata.symbols.join(listSeparator())} · {report.metadata.window_begin_day} –{" "}
             {report.metadata.window_end_day} · {report.metadata.period} ·{" "}
             {report.metadata.dataset_version.slice(0, 12)}
+            {report.metadata.initial_equity
+              ? ` · ${t("起始权益 {equity}", { equity: report.metadata.initial_equity })}`
+              : ""}
+            {report.metadata.initial_positions
+              ? ` · ${t("初始持仓 {count} 项", { count: report.metadata.initial_positions })}`
+              : ""}
           </p>
           <dl className="lab-kpis">
             <div>
@@ -507,6 +622,20 @@ export function ReconcileView({
                 })}
               </dd>
             </div>
+            {report.summary.account && report.summary.account.days > 0 && (
+              <div>
+                <dt>{t("结算与费用一致")}</dt>
+                <dd className="numeric">
+                  {report.summary.account.matched} / {report.summary.account.days}
+                </dd>
+                <dd className="subtle numeric">
+                  {t("费用差 {fee} · 权益差 {balance}", {
+                    fee: report.summary.account.commission_diff ?? "0",
+                    balance: report.summary.account.balance_diff ?? "0",
+                  })}
+                </dd>
+              </div>
+            )}
           </dl>
           {recommendedTicks !== null && (
             <div className="lab-toolbar">
@@ -669,6 +798,49 @@ export function ReconcileView({
                       </td>
                       <td className="numeric">
                         {diff.adverse_ticks != null ? ticksText(diff.adverse_ticks) : "—"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+          )}
+          {report.account_diffs && report.account_diffs.length > 0 && (
+            <section>
+              <h3>{t("账户结算与费用差异（{count}）", { count: report.account_diffs.length })}</h3>
+              <table className="lab-table">
+                <thead>
+                  <tr>
+                    <th scope="col">{t("交易日")}</th>
+                    <th scope="col" className="numeric">
+                      {t("实盘 / 回测手续费")}
+                    </th>
+                    <th scope="col" className="numeric">
+                      {t("实盘 / 回测保证金")}
+                    </th>
+                    <th scope="col" className="numeric">
+                      {t("实盘 / 回测日净盈亏")}
+                    </th>
+                    <th scope="col" className="numeric">
+                      {t("实盘 / 回测结算权益")}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {report.account_diffs.slice(0, 50).map(diff => (
+                    <tr key={diff.trading_day}>
+                      <td>{diff.trading_day}</td>
+                      <td className="numeric">
+                        {diff.live_commission ?? "—"} / {diff.backtest_commission ?? "—"}
+                      </td>
+                      <td className="numeric">
+                        {diff.live_margin ?? "—"} / {diff.backtest_margin ?? "—"}
+                      </td>
+                      <td className="numeric">
+                        {diff.live_net_pnl ?? "—"} / {diff.backtest_net_pnl ?? "—"}
+                      </td>
+                      <td className="numeric">
+                        {diff.live_balance ?? "—"} / {diff.backtest_balance ?? "—"}
                       </td>
                     </tr>
                   ))}

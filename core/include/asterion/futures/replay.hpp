@@ -116,6 +116,17 @@ public:
     // Whether every bar of the trading day is replayed.
     bool day_done() const;
 
+    // Timestamp of the next bar in the current trading day.
+    std::int64_t next_timestamp_ns() const;
+
+    // Seeds an existing position lot on `contract` before live execution begins.
+    void seed_position(
+        std::size_t contract,
+        Side side,
+        Decimal quantity,
+        Decimal price,
+        bool today = false);
+
     // Replays the bars of the day's next timestamp. Throws when `stop` is requested.
     const std::vector<Bar>& next(Observer& observer, std::stop_token stop = {});
 
