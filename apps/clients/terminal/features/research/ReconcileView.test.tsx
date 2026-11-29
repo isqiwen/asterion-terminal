@@ -145,9 +145,12 @@ test("reconciles paginated live records, renders diffs, and applies slippage to 
         expect(op.value.settledOnly).toBe(true);
         if (!op.value.limit || op.value.limit > 200)
           throw new Error("trade pages contain 1 to 200 records");
+        if (op.value.tradingDay === "2026-01-04") {
+          return create(DaySchema, { total: 1 }) as never;
+        }
         if (op.value.tradingDay === "2026-01-02") {
           return create(DaySchema, {
-            tradingDays: ["2026-01-02", "2026-01-05"],
+            tradingDays: ["2026-01-02", "2026-01-04", "2026-01-05"],
             total: 0,
             close: {
               tradingDay: "2026-01-02",
@@ -172,7 +175,7 @@ test("reconciles paginated live records, renders diffs, and applies slippage to 
           }) as never;
         }
         return create(DaySchema, {
-          tradingDays: ["2026-01-02", "2026-01-05"],
+          tradingDays: ["2026-01-02", "2026-01-04", "2026-01-05"],
           total: trades.length,
           trades: trades.slice(op.value.offset ?? 0, (op.value.offset ?? 0) + op.value.limit),
           close: {

@@ -204,6 +204,7 @@ def _extract_live_window(
         "begin_day": window_begin_day,
         "end_day": window_end_day,
         "execute_from_ms": execute_from_ms,
+        "execution_day": first_live.trading_day if first_live else "",
         "warmup_steps": warmup_steps,
         "fill_begin_day": max(window_begin_day, first_live.trading_day) if first_live else window_begin_day,
         "warmup_only": window_last_ms < execute_from_ms,
@@ -329,34 +330,30 @@ def _prepare_live_accounts(
     if window["warmup_only"]:
         return day_accounts, None, []
 
-    fill_begin = window["fill_begin_day"]
+    execution_day = window["execution_day"]
+    prior_day = max((day for day in day_accounts if day < execution_day), default="")
+    prior_acct = day_accounts.get(prior_day)
     live_start_balance = None
-    if fill_begin in day_accounts:
-        first_acct = day_accounts[fill_begin]
+    if execution_day in day_accounts:
+        first_acct = day_accounts[execution_day]
         base = first_acct["pre_balance"] + first_acct["deposit"] - first_acct["withdraw"]
         if base > 0:
             live_start_balance = base
-    else:
-        prior_days = [d for d in day_accounts if d < fill_begin]
-        if prior_days:
-            prior_acct = day_accounts[max(prior_days)]
-            if prior_acct["balance"] > 0:
-                live_start_balance = prior_acct["balance"]
+    elif prior_acct and prior_acct["balance"] > 0:
+        live_start_balance = prior_acct["balance"]
 
     source_positions = list(initial_positions_raw or ())
     from_prior_close = False
-    if not source_positions:
-        prior_days = [d for d in day_accounts if d < fill_begin]
-        if prior_days:
-            source_positions = list(day_accounts[max(prior_days)].get("positions", ()))
-            from_prior_close = True
+    if not source_positions and prior_acct:
+        source_positions = list(prior_acct.get("positions", ()))
+        from_prior_close = True
 
     seeded_positions = []
     for pos in source_positions:
         native = f"{pos['venue']}/{pos['symbol']}"
         if native_to_contract and native not in native_to_contract:
             continue
-        ref_day = pos.get("trading_day") or fill_begin
+        ref_day = pos.get("trading_day") or execution_day
         contract = native_to_contract.get(native) or reconcile_live.canonical_contract(
             pos["venue"], pos["symbol"], ref_day
         )
@@ -443,13 +440,14 @@ def reconcile_records(
         window, native_to_contract, initial_positions_raw, day_accounts_raw
     )
     effective_deposit = deposit if deposit is not None and deposit > 0 else live_start_balance
+    replay_end_day = min(window["end_day"], last_step_day)
     config, strategy = _resolve_backtest_spec(
         lab_directory,
         instance,
         symbols=symbols,
         minutes=minutes,
         first_step_day=first_step_day,
-        last_step_day=last_step_day,
+        last_step_day=replay_end_day,
         trading_account=trading_account,
         run_id=run_id,
         dataset_version=dataset_version,
@@ -464,7 +462,7 @@ def reconcile_records(
         config,
         strategy,
         begin_ms=steps[0][1].bars[0].end_ms,
-        end_ms=steps[-1][1].bars[0].end_ms,
+        end_ms=window["last_ms"],
         execute_from_ms=window["execute_from_ms"],
         initial_positions=seeded_positions,
     )
@@ -543,7 +541,6 @@ def reconcile_records(
     closed_through = now.date()
     if now.hour * 60 + now.minute < close_minute:
         closed_through -= datetime.timedelta(days=1)
-    account_end = min(window["end_day"], last_step_day)
     expected_days = set()
     if not window["warmup_only"]:
         data = replayed["data"]
@@ -551,10 +548,11 @@ def reconcile_records(
             name = contract["symbol"]
             exchange = name.split("/", 1)[0]
             life = data.contract_life(exchange, name)
-            expected_days.update(data.contract_days(exchange, life, fill_window_begin, account_end))
+            expected_days.update(data.contract_days(exchange, life, fill_window_begin, replay_end_day))
     account_summary, account_diffs = reconcile_diff.compare_accounts(
         day_accounts, replayed["settlements"], initial_deposit=config.deposit,
-        fill_begin_day=fill_window_begin, end_day=account_end, closed_through=closed_through.isoformat(),
+        execution_day=window["execution_day"], fill_begin_day=fill_window_begin, end_day=replay_end_day,
+        closed_through=closed_through.isoformat(),
         warmup_only=window["warmup_only"], expected_days=expected_days, account_tol=account_tol,
     )
 

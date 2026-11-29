@@ -347,7 +347,7 @@ class ReconcileTest(unittest.TestCase):
                                for d in (previous, replay_only, pending)])
         summary, diffs = reconcile_diff.compare_accounts(
             {d: broker for d in (previous, broker_only, pending)}, replay,
-            initial_deposit=Decimal(100), fill_begin_day=broker_only, end_day=pending,
+            initial_deposit=Decimal(100), execution_day=broker_only, fill_begin_day=broker_only, end_day=pending,
             expected_days={both_missing}, closed_through=replay_only, warmup_only=False,
         )
         self.assertFalse(summary["ok"])
@@ -382,6 +382,52 @@ class ReconcileTest(unittest.TestCase):
         self.assertFalse(report["summary"]["account"]["ok"])
         self.assertEqual(report["summary"]["account"]["missing_in_live"], [missing_day.isoformat()])
         self.assertEqual(report["summary"]["account"]["missing_in_backtest"], [missing_day.isoformat()])
+
+    def test_one_day_inspection_replays_prior_positions_and_fees_from_the_instance_start(self):
+        last_day = "2026-01-30"
+        cfg, replay = self._run_reference_backtest("bt-window", end_day=last_day)
+        instance, steps, recorded, orders, fills = self._build_matching_live(cfg, replay)
+        instance.warmup_steps = 3
+        closes = closing_funds(replay, cfg.deposit)
+        prior = closes[-2]
+        prior["positions"] = [dict(instrument=dict(exchange="SHFE", symbol="rb2610"), side="SIDE_BUY",
+                                  yesterdayLots={"text": "2"})]
+        for close in closes:
+            day, funds = close["trading_day"], close["funds"]
+            if day >= "2026-01-20":
+                funds["balance"] = {"text": str(Decimal(funds["balance"]["text"]) + 200)}
+                if day == "2026-01-20":
+                    funds["deposit"] = {"text": "200"}
+                else:
+                    funds["pre_balance"] = {"text": str(Decimal(funds["pre_balance"]["text"]) + 200)}
+            if day == last_day:
+                funds["withdraw"] = {"text": "50"}
+                funds["balance"] = {"text": str(Decimal(funds["balance"]["text"]) - 50)}
+        # Trading continued after the pinned Warehouse data. The January report ends before this bar.
+        sequence = steps[-1][0] + 1
+        later = WireBar()
+        later.CopyFrom(steps[-1][1].bars[0])
+        later.trading_day = "2026-02-16"
+        later.end_ms = lab_data.close_ns(later.trading_day) // 10**6
+        steps.append((sequence, WireBars(sequence=sequence, bars=[later]), None))
+        _write_trading_artifacts(self.account_dir, instance, steps, recorded, orders, fills, day_closes=closes)
+
+        def inspect(first=""):
+            return reconcile.reconcile(self.account_dir, self.lab_dir, instance_id=instance.id,
+                                       run_id="bt-window", strategy_source=self.repo,
+                                       begin_day=first, end_day=last_day)
+
+        full, day = inspect(), inspect(last_day)
+        self.assertTrue(full["ok"], full["account_diffs"])
+        self.assertTrue(day["ok"], day["account_diffs"])
+        self.assertEqual(day["metadata"]["initial_equity"], full["metadata"]["initial_equity"])
+        self.assertEqual(day["summary"]["account"]["matched_days"], [last_day])
+        self.assertEqual(day["summary"]["account"]["latest_backtest_balance"],
+                         full["summary"]["account"]["latest_backtest_balance"])
+        self.assertGreater(Decimal(day["summary"]["account"]["backtest_commission"]), 0)
+        self.assertEqual(day["summary"]["fills"]["matched"], 2)
+        self.assertEqual(day["summary"]["decisions"]["matched"], 1)
+        self.assertTrue(any(f["trading_day"] == last_day and f["offset"] == "close_yesterday" for f in fills))
 
     def test_far_close_uses_price_tolerance_and_preserves_the_missing_side_at_a_roll(self):
         cfg, replayed = self._run_reference_backtest("bt-far")

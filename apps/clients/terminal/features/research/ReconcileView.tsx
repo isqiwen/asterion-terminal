@@ -383,14 +383,16 @@ async function fetchLiveAndReconcile(
     }
   }
   if (stepDays.length > 0 && accountDays.length > 0) {
-    const priorDay = accountDays.filter(d => d < stepDays[0]!).at(-1);
-    if (priorDay && !dayAccountsByDay.has(priorDay)) {
+    for (const priorDay of accountDays.filter(d => d < stepDays[0]!).reverse()) {
       const priorPage = await tradingCall(accountId, {
         case: "getDay",
         value: { tradingDay: priorDay, offset: 0, limit: 1, oldestFirst: true, settledOnly: true },
       });
       const encoded = encodeDayAccount(priorDay, priorPage.close, tracked);
-      if (encoded) dayAccountsByDay.set(priorDay, encoded);
+      if (encoded) {
+        dayAccountsByDay.set(priorDay, encoded);
+        break;
+      }
     }
   }
   const dayAccounts = Array.from(dayAccountsByDay.entries())

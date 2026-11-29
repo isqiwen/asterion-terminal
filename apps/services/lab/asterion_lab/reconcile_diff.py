@@ -617,6 +617,7 @@ def compare_accounts(
     bt_settlements,
     *,
     initial_deposit: Decimal,
+    execution_day: str,
     fill_begin_day: str,
     end_day: str,
     closed_through: str,
@@ -686,7 +687,9 @@ def compare_accounts(
     total_bt_comm = Decimal(0)
     total_live_pnl = Decimal(0)
     total_bt_pnl = Decimal(0)
-    cum_extra_cashflow = Decimal(0)
+    # The initial deposit already includes the first execution day's net cashflow.
+    cum_extra_cashflow = sum((live["deposit"] - live["withdraw"] for day, live in live_days.items()
+                              if execution_day < day < fill_begin_day), Decimal(0))
     latest_live_mgn = latest_bt_mgn = Decimal(0)
     latest_live_bal = latest_bt_bal = Decimal(0)
 
@@ -694,7 +697,7 @@ def compare_accounts(
         if day not in live_days:
             continue
         live = live_days[day]
-        if day != fill_begin_day:
+        if day != execution_day:
             cum_extra_cashflow += live["deposit"] - live["withdraw"]
         if day not in bt_by_day:
             continue
