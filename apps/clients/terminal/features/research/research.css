@@ -64,6 +64,7 @@ button.lab-link.strong:enabled:not([aria-disabled="true"]):is(:hover, :active) {
   min-width: 0;
   min-height: 0;
   overflow: auto;
+  scrollbar-gutter: stable;
   padding: var(--space-4);
 }
 .lab-config > h2 {
@@ -587,6 +588,7 @@ button.lab-add-module:enabled:not([aria-disabled="true"]):is(:hover, :active) {
 }
 .lab-scroll {
   overflow: auto;
+  scrollbar-gutter: stable;
 }
 .lab-scroll:focus-visible {
   outline: 1px solid var(--accent);

@@ -221,5 +221,17 @@
   "失败 {count}": "{count} failed",
   "最近完成": "Completed",
   "另有 {count} 个任务": "{count} more tasks",
-  "{count} 运行中": "{count} running"
+  "{count} 运行中": "{count} running",
+  "一": "Mo",
+  "二": "Tu",
+  "三": "We",
+  "四": "Th",
+  "五": "Fr",
+  "六": "Sa",
+  "日": "Su",
+  "上个月": "Previous month",
+  "下个月": "Next month",
+  "今天": "Today",
+  "复制": "Copy",
+  "已复制": "Copied"
 }

@@ -369,14 +369,8 @@ function TerminalWorkbench({ settingsWindow = false }: { settingsWindow?: boolea
     [baseContext, route.options.page, route.options.params],
   );
   // The selected built-in feature uses the application context.
-  const currentFeature = terminalFeatures.find(feature =>
-    feature.workspaces.some(item => item.id === view),
-  );
-  const current = currentFeature?.workspaces.find(item => item.id === view);
-  const WorkspaceToolbar = current?.toolbar;
   const marketEndpoint = snapshot?.market_endpoint;
   const warehouseEndpoint = snapshot?.warehouse_endpoint;
-  const panelContext = context;
   const tradingConnections = useMemo(
     () => (snapshot?.trading_connections ?? []).flatMap(item => ("error" in item ? [] : [item])),
     [snapshot?.trading_connections],
@@ -393,7 +387,13 @@ function TerminalWorkbench({ settingsWindow = false }: { settingsWindow?: boolea
           busy={busy}
         />
       ) : (
-        <TradingAccountsProvider connections={tradingConnections}>
+        <TradingAccountsProvider
+          connections={tradingConnections}
+          onOpenAccount={id => {
+            setUserNavigated(true);
+            context.navigate("workspace.trading", { params: { account: id } });
+          }}
+        >
           <OpenLiveTrading
             accounts={tradingConnections.length}
             cancelled={userNavigated}
@@ -413,6 +413,10 @@ function TerminalWorkbench({ settingsWindow = false }: { settingsWindow?: boolea
                   ? `${warehouseEndpoint.host}:${warehouseEndpoint.port}/${warehouseEndpoint.fingerprint}`
                   : ""
               }
+              onOpenDataset={() => {
+                setUserNavigated(true);
+                context.navigate("workspace.data-dataset");
+              }}
             >
               <LabActivityProvider
                 ready={snapshot?.lab?.state === "ready"}
@@ -427,7 +431,6 @@ function TerminalWorkbench({ settingsWindow = false }: { settingsWindow?: boolea
                 }
               >
                 <Workbench
-                  showToolbar={!current?.hideToolbar && !!WorkspaceToolbar}
                   navigation={modules.map((item, index) => ({
                     id: item.id,
                     title: t(item.title),
@@ -449,7 +452,6 @@ function TerminalWorkbench({ settingsWindow = false }: { settingsWindow?: boolea
                       <Icon name="settings" />
                     </button>
                   }
-                  toolbar={WorkspaceToolbar && <WorkspaceToolbar {...panelContext} />}
                   notices={
                     !snapshot && !error ? (
                       <div className="notice" role="status">
@@ -481,7 +483,7 @@ function TerminalWorkbench({ settingsWindow = false }: { settingsWindow?: boolea
                               <WorkspaceActiveContext.Provider value={isActive}>
                                 <WorkspaceDraftScope store={drafts} namespace={feature.id}>
                                   <Suspense fallback={null}>
-                                    <ViewPanel {...(isActive ? panelContext : baseContext)} />
+                                    <ViewPanel {...(isActive ? context : baseContext)} />
                                   </Suspense>
                                 </WorkspaceDraftScope>
                               </WorkspaceActiveContext.Provider>

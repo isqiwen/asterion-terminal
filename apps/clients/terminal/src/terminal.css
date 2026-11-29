@@ -79,18 +79,6 @@
   overflow: auto;
 }
 
-.terminal-business > section > .panel-heading,
-.terminal-business > .workspace-panel > section > .panel-heading {
-  min-height: 64px;
-  background: transparent;
-  padding: var(--space-4) var(--space-page);
-}
-.terminal-business > section > .panel-heading h2,
-.terminal-business > .workspace-panel > section > .panel-heading h2 {
-  font-size: var(--font-size-xl);
-  font-weight: 500;
-  color: var(--text-strong);
-}
 .futures-data > form {
   width: 100%;
   max-width: 1160px;
@@ -116,9 +104,6 @@
   .futures-fields {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .panel-heading {
-    flex-wrap: wrap;
-  }
 }
 
 .account-field-group .futures-fields {
@@ -128,24 +113,6 @@
   .account-field-group .futures-fields {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-}
-
-.dataset-list {
-  display: grid;
-  gap: var(--space-2);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.dataset-list:empty {
-  display: none;
-}
-.dataset-list li {
-  display: grid;
-  gap: var(--space-1);
-  padding: var(--space-3) var(--space-3);
-  border: 1px solid var(--line);
-  border-radius: var(--panel-radius);
 }
 
 /* Why the user's last action failed, under the control they used. */

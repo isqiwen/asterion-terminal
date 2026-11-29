@@ -2,9 +2,13 @@ import { useState } from "react";
 import type { CommandCall, CommandHandler } from "../bridge/commands";
 import type { Snapshot } from "../bridge/client";
 import { translate } from "../i18n";
-import { SettingsDialog } from "./SettingsDialog";
 import { SettingsSection } from "./Section";
-import { ServiceFacts, ServiceStatusBadge, useServiceBuild } from "./ServiceFacts";
+import {
+  ClientFingerprintCopy,
+  ServiceFacts,
+  ServiceStatusBadge,
+  useServiceBuild,
+} from "./ServiceFacts";
 import { ActionError, useActionError } from "../host/action-error";
 import { asDisplayError, type DisplayError } from "../i18n/errors";
 const t = (key: string) => translate("host", key);
@@ -94,7 +98,7 @@ export function ServiceConnection({
       }
     >
       {saved && "error" in saved && <p role="alert">{t(word.unreadable)}</p>}
-      {endpoint && (
+      {!editing && endpoint && (
         <>
           <ServiceFacts
             address={`${endpoint.host}:${endpoint.port}`}
@@ -105,10 +109,8 @@ export function ServiceConnection({
         </>
       )}
       {editing && (
-        <SettingsDialog
-          title={t(endpoint ? word.edit : word.add)}
-          busy={busy}
-          onCancel={() => setEditing(false)}
+        <form
+          className="settings-inline-form"
           onSubmit={async event => {
             event.preventDefault();
             try {
@@ -123,6 +125,7 @@ export function ServiceConnection({
             }
           }}
         >
+          <ClientFingerprintCopy fingerprint={snapshot?.client_fingerprint} />
           <fieldset disabled={busy} className="futures-fields">
             <label>
               {t("主机地址")}
@@ -134,6 +137,7 @@ export function ServiceConnection({
                 spellCheck={false}
                 autoCorrect="off"
                 autoCapitalize="none"
+                autoFocus
                 value={host}
                 onChange={event => setHost(event.target.value)}
               />
@@ -173,7 +177,7 @@ export function ServiceConnection({
               {t("保存连接")}
             </button>
           </div>
-        </SettingsDialog>
+        </form>
       )}
     </SettingsSection>
   );

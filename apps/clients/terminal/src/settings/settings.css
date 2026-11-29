@@ -58,6 +58,7 @@
   flex: 1;
   min-width: 0;
   overflow: auto;
+  scrollbar-gutter: stable;
   padding: var(--space-5);
 }
 .settings-content > p {
@@ -71,13 +72,25 @@
 .settings-content > * {
   max-width: 880px;
 }
+.settings-page-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-bottom: var(--space-4);
+  margin-bottom: var(--space-5);
+  border-bottom: 1px solid var(--line);
+}
+.settings-page-head > span[role="status"] {
+  color: var(--muted);
+  font-size: var(--font-size-aux);
+}
 .settings-content h1 {
   font-size: var(--font-size-2xl);
   color: var(--text-strong);
   font-weight: 500;
-  padding: 0 0 var(--space-4);
-  margin: 0 0 var(--space-5);
-  border-bottom: 1px solid var(--line);
+  padding: 0;
+  margin: 0;
   background: transparent;
   letter-spacing: -0.02em;
 }
@@ -257,7 +270,8 @@
 .settings-dialog {
   width: min(560px, calc(100vw - 48px));
 }
-.settings-dialog form {
+.settings-dialog form,
+.settings-inline-form {
   display: grid;
   gap: var(--space-4);
 }
@@ -265,23 +279,59 @@
 .settings-dialog h2 {
   margin-bottom: var(--space-4);
 }
-.settings-dialog .futures-fields {
+:is(.settings-dialog, .settings-inline-form) .futures-fields {
+  display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--space-4) var(--space-4);
   margin: 0;
 }
-.settings-dialog .settings-field-wide {
+:is(.settings-dialog, .settings-inline-form) .settings-field-wide {
   grid-column: 1 / -1;
 }
-.settings-dialog label {
+:is(.settings-dialog, .settings-inline-form) label {
   display: grid;
   gap: var(--space-2);
   color: var(--muted);
   font-size: var(--font-size-body);
 }
-.settings-dialog input,
-.settings-dialog select {
+:is(.settings-dialog, .settings-inline-form) input,
+:is(.settings-dialog, .settings-inline-form) select {
   width: 100%;
+}
+:is(.settings-dialog, .settings-inline-form) .source-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+.settings-client-pin {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  background: var(--pane);
+  color: var(--muted);
+  font-size: var(--font-size-aux);
+  min-width: 0;
+}
+.settings-client-pin > span {
+  flex: none;
+}
+.settings-client-pin > code {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-strong);
+  font-size: var(--font-size-xs);
+}
+.settings-client-pin > button {
+  flex: none;
+  min-height: 24px;
+  padding: 0 var(--space-2);
+  font-size: var(--font-size-aux);
 }
 .settings-dialog fieldset {
   border: 0;

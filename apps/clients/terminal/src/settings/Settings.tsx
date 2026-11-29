@@ -97,9 +97,11 @@ export function Settings({
           ))}
         </nav>
       </aside>
-      <main className="settings-content">
-        <h1>{t(pages.find(([item]) => item === page)?.[1] ?? "偏好设置")}</h1>
-        {busy && snapshot && <p role="status">{t("正在处理…")}</p>}
+      <main className="settings-content" aria-busy={busy || undefined}>
+        <div className="settings-page-head">
+          <h1>{t(pages.find(([item]) => item === page)?.[1] ?? "偏好设置")}</h1>
+          {busy && snapshot && <span role="status">{t("正在处理…")}</span>}
+        </div>
         {page === "preferences" && (
           <SettingsSection title={t("显示")}>
             <div className="settings-fields">

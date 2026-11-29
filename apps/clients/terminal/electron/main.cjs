@@ -182,7 +182,7 @@ function chrome() {
     return { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 12, y: 10 } };
   return {
     titleBarStyle: "hidden",
-    titleBarOverlay: { color: "#06080b", symbolColor: "#c5ccd6", height: 33 },
+    titleBarOverlay: { color: "#121822", symbolColor: "#d0d7e2", height: 33 },
   };
 }
 function preferences() {
@@ -255,7 +255,7 @@ async function openSettings(category) {
     minWidth: 640,
     minHeight: 440,
     show: false,
-    backgroundColor: "#06080b",
+    backgroundColor: "#0c1017",
     title: "Asterion Terminal — Settings",
     autoHideMenuBar: true,
     webPreferences: preferences(),
@@ -408,7 +408,7 @@ app
       minWidth: 800,
       minHeight: 600,
       show: false,
-      backgroundColor: "#06080b",
+      backgroundColor: "#0c1017",
       title: "Asterion Terminal",
       autoHideMenuBar: true,
       webPreferences: preferences(),

@@ -10,6 +10,7 @@ import {
   type DisplayError,
 } from "../i18n/errors";
 import { useErrorNotification } from "../host/notifications";
+import { Icon } from "../ui/Icon";
 import { StatusBadge } from "../ui/StatusBadge";
 const t = (key: string) => translate("host", key);
 
@@ -69,7 +70,30 @@ export function ServiceStatusBadge({
 }) {
   if (error) return <StatusBadge tone="danger">{t("连接失败")}</StatusBadge>;
   if (build) return <StatusBadge tone="ok">{t("已连接")}</StatusBadge>;
-  return null;
+  return <StatusBadge tone="neutral">{t("连接中")}</StatusBadge>;
+}
+
+export function ClientFingerprintCopy({ fingerprint }: { fingerprint?: string }) {
+  const [copied, setCopied] = useState(false);
+  if (!fingerprint) return null;
+  return (
+    <div className="settings-client-pin">
+      <span>{t("本机证书指纹")}</span>
+      <code className="client-fingerprint">{fingerprint}</code>
+      <button
+        type="button"
+        onClick={() => {
+          void navigator.clipboard?.writeText(fingerprint).then(() => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1500);
+          });
+        }}
+      >
+        <Icon name={copied ? "check" : "copy"} size={13} />
+        {t(copied ? "已复制" : "复制")}
+      </button>
+    </div>
+  );
 }
 
 export function ServiceFacts({

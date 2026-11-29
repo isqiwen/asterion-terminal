@@ -167,6 +167,12 @@ function NewModuleDialog({
       className="lab-module-dialog"
       aria-labelledby={heading}
       onClick={backdropDismiss(close)}
+      onKeyDown={event => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          close();
+        }
+      }}
       onCancel={event => {
         event.preventDefault();
         close();

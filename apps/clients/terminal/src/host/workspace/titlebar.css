@@ -39,6 +39,9 @@
   color: var(--subtle);
   pointer-events: none;
 }
+.terminal-shell:has(.settings-window) .terminal-titlebar::before {
+  content: none;
+}
 @media (max-width: 700px) {
   .terminal-titlebar::before {
     display: none;

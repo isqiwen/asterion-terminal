@@ -130,48 +130,30 @@ button.data-summary-item[aria-pressed="true"] {
   min-width: 0;
 }
 .data-browse-groups {
-  display: inline-grid;
-  grid-auto-flow: column;
-  grid-auto-columns: 1fr;
-  gap: var(--space-1);
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  background: var(--field);
 }
 .data-browse-tables {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: safe center;
-  gap: var(--space-1);
   padding-left: var(--space-3);
   border-left: 1px solid var(--line);
 }
 .data-browse-groups > button {
-  min-width: 84px;
-  height: var(--control-height);
-  min-height: var(--control-height);
+  min-width: 76px;
+  min-height: calc(var(--control-height) - 6px);
   padding: 0 var(--space-3);
-  border-color: var(--line);
+  border: 0;
+  border-radius: calc(var(--control-radius) - 1px);
   color: var(--muted);
   font-size: var(--font-size-body);
 }
 .data-browse-groups > button[aria-pressed="true"] {
-  border-color: var(--accent);
-  background: var(--accent-surface);
+  background: var(--raised);
   color: var(--text-strong);
   font-weight: 500;
-}
-/* The tables of the chosen group: same height as groups, lighter surface. */
-.data-browse-tables > button {
-  min-width: 60px;
-  height: var(--control-height);
-  min-height: var(--control-height);
-  padding: 0 var(--space-3);
-  border-color: transparent;
-  color: var(--muted);
-  font-size: var(--font-size-body);
-}
-.data-browse-tables > button[aria-pressed="true"] {
-  border-color: var(--accent-line);
-  background: var(--accent-surface);
-  color: var(--accent);
 }
 .reference-filters {
   display: inline-flex;
@@ -503,6 +485,7 @@ html[lang="en-US"] .col-act-metric {
   min-width: 0;
   min-height: 0;
   overflow: auto;
+  scrollbar-gutter: stable;
 }
 .coverage-list:focus-visible {
   outline: 1px solid var(--accent);
@@ -782,33 +765,12 @@ html[lang="en-US"] :is(button.coverage-action, .coverage-busy, .coverage-done) {
   padding-right: var(--space-page);
 }
 
-.contract-choices {
-  display: flex;
-  flex-direction: column;
-  padding: var(--space-1) 0;
-}
-.contract-choice {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-1) var(--space-3);
-  cursor: pointer;
-}
-.contract-choice:hover {
-  background: var(--hover);
-}
-.contract-choice code {
-  font-family: var(--font-terminal);
-}
-.contract-choice small {
-  font-size: var(--font-size-xs);
-}
 /* Shown only while an earlier dataset version replaces the latest data. */
 .data-earlier {
   margin: 0;
   padding: var(--space-2) var(--space-3);
   border-top: 1px solid var(--warning);
-  background: color-mix(in srgb, var(--warning) 10%, transparent);
+  background: color-mix(in oklab, var(--warning) 10%, transparent);
   color: var(--warning);
   font-size: var(--font-size-body);
 }

@@ -167,13 +167,6 @@
   flex-direction: column;
   overflow: auto;
 }
-.terminal-business > .paper-trading > .panel-heading,
-.terminal-business > .workspace-panel > .paper-trading > .panel-heading {
-  position: sticky;
-  top: 0;
-  z-index: 3;
-  background: var(--canvas);
-}
 .ctp-accounts {
   display: grid;
   grid-template-columns: 200px minmax(0, 1fr);

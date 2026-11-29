@@ -109,51 +109,6 @@ html[lang="en-US"] .activity-rail.expanded {
   background: var(--accent-surface);
   color: var(--accent);
 }
-.workbench-header {
-  display: flex;
-  align-items: stretch;
-  min-height: 24px;
-  flex-shrink: 0;
-  padding: 0 var(--space-3);
-  gap: var(--space-3);
-  background: var(--panel);
-  border-bottom: 1px solid var(--line);
-}
-.workbench-header[hidden] {
-  display: none;
-}
-.workbench-context {
-  display: flex;
-  align-items: center;
-  gap: var(--space-4);
-}
-.environment {
-  font-size: var(--font-size-body);
-  color: var(--muted);
-  background: var(--panel);
-  border-color: var(--line);
-  padding: 2px var(--space-2);
-}
-.workbench-header .environment {
-  border: 0;
-  background: var(--raised);
-  padding: 2px var(--space-2);
-  color: var(--text-strong);
-}
-.terminal-business {
-  background: var(--canvas);
-}
-@media (max-width: 1000px) {
-  .workbench-header {
-    padding-inline: var(--space-3);
-    gap: var(--space-1);
-  }
-}
-@media (max-width: 700px) {
-  .workbench-context .environment {
-    display: none;
-  }
-}
 
 .module-workspace {
   display: flex;

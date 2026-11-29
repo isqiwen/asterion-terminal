@@ -167,7 +167,7 @@ export function QuoteTable({
               : "flat";
             return (
               <tr
-                title={status}
+                title={status !== realtimeLabel ? status : undefined}
                 key={id}
                 data-selected={selected === id}
                 onClick={

@@ -11,25 +11,42 @@ type Navigation = {
   shortcut?: string;
   select: () => void;
 };
+const railCollapsedKey = "asterion.rail.collapsed";
+
+function readCollapsed(): boolean {
+  try {
+    return localStorage.getItem(railCollapsedKey) === "1";
+  } catch {
+    return false;
+  }
+}
+
 /** Product-independent chrome. Features supply content through named slots. */
 export function Workbench({
-  showToolbar = true,
   navigation,
   rail,
-  toolbar,
   notices,
   body,
   status,
 }: {
-  showToolbar?: boolean;
   navigation: readonly Navigation[];
   rail: ReactNode;
-  toolbar: ReactNode;
   notices: ReactNode;
   body: ReactNode;
   status: ReactNode;
 }) {
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(readCollapsed);
+  const toggleRail = () =>
+    setCollapsed(value => {
+      const next = !value;
+      try {
+        if (next) localStorage.setItem(railCollapsedKey, "1");
+        else localStorage.removeItem(railCollapsedKey);
+      } catch {
+        // Storage may be unavailable in restricted contexts.
+      }
+      return next;
+    });
   useEffect(() => {
     const toggleNavigation = (event: KeyboardEvent) => {
       if (
@@ -45,7 +62,7 @@ export function Workbench({
       // Rich-text editors own their formatting shortcuts.
       if (event.target instanceof HTMLElement && event.target.isContentEditable) return;
       event.preventDefault();
-      setCollapsed(value => !value);
+      toggleRail();
     };
     window.addEventListener("keydown", toggleNavigation);
     return () => window.removeEventListener("keydown", toggleNavigation);
@@ -80,7 +97,7 @@ export function Workbench({
               aria-expanded={!collapsed}
               aria-label={t(collapsed ? "展开导航栏" : "收起导航栏")}
               title={`${t(collapsed ? "展开导航栏" : "收起导航栏")} · ⌘B / Ctrl+B`}
-              onClick={() => setCollapsed(value => !value)}
+              onClick={toggleRail}
             >
               <Icon name={collapsed ? "chevronRight" : "chevronLeft"} size={16} />
             </button>
@@ -88,9 +105,6 @@ export function Workbench({
           </div>
         </aside>
         <div className="terminal-content">
-          <header className="workbench-header" hidden={!showToolbar}>
-            <div className="workbench-context">{toolbar}</div>
-          </header>
           {notices}
           {body}
         </div>

@@ -177,11 +177,15 @@ function isProtocolMismatch(reason: unknown) {
 // its health and strategy instance every five seconds, hidden window or not.
 export function TradingAccountsProvider({
   connections,
+  onOpenAccount,
   children,
 }: {
   connections: readonly (Pick<TradingConnection, "id" | "revision"> & { instance?: string })[];
+  onOpenAccount?: (id: string) => void;
   children: ReactNode;
 }) {
+  const openAccountRef = useRef(onOpenAccount);
+  openAccountRef.current = onOpenAccount;
   const key = JSON.stringify(connections.map(({ id, revision }) => [id, revision]));
   const identities = useMemo(
     () =>
@@ -266,7 +270,10 @@ export function TradingAccountsProvider({
                   "unavailable",
                   `CTP trading rejected: ${label}: ${session.ctpError}`,
                 ),
-                { namespace: "asterion.terminal.trading" },
+                {
+                  namespace: "asterion.terminal.trading",
+                  onClick: openAccountRef.current ? () => openAccountRef.current?.(id) : undefined,
+                },
               );
             }
           } else {
@@ -278,6 +285,7 @@ export function TradingAccountsProvider({
             if (!previous?.has(code))
               notify(new BackendError("risk_breached", `${id}: ${code}`), {
                 namespace: "asterion.terminal.trading",
+                onClick: openAccountRef.current ? () => openAccountRef.current?.(id) : undefined,
               });
           breached.set(id, next);
         }
@@ -292,6 +300,7 @@ export function TradingAccountsProvider({
             stalling.add(id);
             notify(new BackendError("trading_stalled", id), {
               namespace: "asterion.terminal.trading",
+              onClick: openAccountRef.current ? () => openAccountRef.current?.(id) : undefined,
             });
           }
           const strategies = await tradingRequest(id, { case: "getStrategies", value: {} });

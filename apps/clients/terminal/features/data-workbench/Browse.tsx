@@ -108,7 +108,7 @@ function BrowseBody({ context, address }: { context: TerminalContext; address: s
           </button>
         ))}
       </div>
-      <div className="data-browse-tables" role="group" aria-label={t(group.name)}>
+      <div className="data-browse-tables tabs" role="group" aria-label={t(group.name)}>
         {group.tabs.map(item => (
           <button
             key={item}

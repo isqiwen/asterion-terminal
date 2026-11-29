@@ -27,8 +27,6 @@ export type TerminalFeature = {
     id: string;
     title: string;
     component: ComponentType<TerminalContext>;
-    toolbar?: ComponentType<TerminalContext>;
-    hideToolbar?: boolean;
   }[];
 };
 // Built-in registration only; React owns component lifetimes.

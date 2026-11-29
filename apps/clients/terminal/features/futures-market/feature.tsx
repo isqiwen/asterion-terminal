@@ -13,7 +13,6 @@ export const feature: TerminalFeature = {
   workspaces: [
     {
       id: "workspace.market",
-      hideToolbar: true,
       get title() {
         return t("市场");
       },

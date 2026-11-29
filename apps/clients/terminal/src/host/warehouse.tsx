@@ -150,11 +150,15 @@ const Warehouse = createContext<WarehouseView | null>(null);
 // Single host poll for Warehouse status, active task progress and newly failed tasks.
 export function WarehouseProvider({
   endpoint,
+  onOpenDataset,
   children,
 }: {
   endpoint: string;
+  onOpenDataset?: () => void;
   children: ReactNode;
 }) {
+  const openDatasetRef = useRef(onOpenDataset);
+  openDatasetRef.current = onOpenDataset;
   const [state, setState] = useState<{
     key: string;
     error?: DisplayError;
@@ -246,6 +250,7 @@ export function WarehouseProvider({
                 ),
             {
               namespace: "asterion.terminal.data-workbench",
+              onClick: openDatasetRef.current ? () => openDatasetRef.current?.() : undefined,
             },
           );
         }

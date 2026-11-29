@@ -18,6 +18,8 @@
   /* Structure: 1px hairlines and layered elevation. */
   --line: #1f2938;
   --line-strong: #314054;
+  --scrollbar-thumb: #68778c;
+  --scrollbar-track: transparent;
   --field: #0e131b;
   --grid: #17202e;
   --row-alt: rgb(255 255 255 / 2.2%);

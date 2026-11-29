@@ -3,13 +3,21 @@ import type { RefObject } from "react";
 
 export const VIRTUALIZE_FROM = 80;
 
+function themeRowHeight(): number {
+  if (typeof window === "undefined" || typeof getComputedStyle === "undefined") return 30;
+  const raw = Number.parseFloat(
+    getComputedStyle(document.documentElement).getPropertyValue("--row-height"),
+  );
+  return Number.isFinite(raw) && raw >= 20 ? raw : 30;
+}
+
 export function useVirtualRows(
   parentRef: RefObject<HTMLElement | null>,
   count: number,
   options?: { enabled?: boolean; rowHeight?: number; viewportHeight?: number },
 ) {
   const enabled = (options?.enabled ?? true) && count >= VIRTUALIZE_FROM;
-  const rowHeight = options?.rowHeight ?? 30;
+  const rowHeight = options?.rowHeight ?? themeRowHeight();
   const viewportHeight = options?.viewportHeight ?? 520;
   const virtualizer = useVirtualizer({
     count,

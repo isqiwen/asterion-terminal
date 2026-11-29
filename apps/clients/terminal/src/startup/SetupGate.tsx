@@ -1,5 +1,5 @@
 import { BrandMark } from "../ui/BrandMark";
-import { asDisplayError, type DisplayError } from "../i18n/errors";
+import { ErrorNotice, asDisplayError, type DisplayError } from "../i18n/errors";
 import { translate } from "../i18n";
 const t = (key: string) => translate("host", key);
 import { useLocale } from "../i18n";
@@ -156,9 +156,16 @@ export function SetupGate({ children }: { children: ReactNode }) {
               })}
             </div>
             {(error || failed) && (
-              <button type="button" className="setup-begin primary" onClick={() => void retry()}>
-                {t("重试")}
-              </button>
+              <>
+                {Boolean(error || runtime?.error) && (
+                  <p className="setup-error">
+                    <ErrorNotice error={error || runtime?.error || ""} />
+                  </p>
+                )}
+                <button type="button" className="setup-begin primary" onClick={() => void retry()}>
+                  {t("重试")}
+                </button>
+              </>
             )}
           </section>
         </main>

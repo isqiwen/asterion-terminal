@@ -22,11 +22,12 @@
 }
 .notification-center > .notification-kept {
   gap: var(--space-2);
+  color: var(--muted);
 }
-.notification-center > button.error {
+.notification-center > .notification-latest.error {
   color: var(--danger);
 }
-.notification-center > button.warning {
+.notification-center > .notification-latest.warning {
   color: var(--warning);
 }
 .notification-center > .warning > .notification-count {
@@ -70,9 +71,7 @@
 }
 .notification-panel {
   position: fixed;
-  inset: auto;
-  right: anchor(right);
-  bottom: calc(anchor(top) + var(--space-2));
+  inset: auto 16px 32px auto;
   margin: 0;
   padding: 0;
   color: var(--text);
@@ -84,6 +83,14 @@
   background: var(--raised);
   box-shadow: var(--surface-highlight), var(--shadow-popover);
   font-size: var(--font-size-body);
+}
+@supports (top: anchor(top)) {
+  .notification-panel {
+    inset: auto;
+    right: anchor(right);
+    bottom: calc(anchor(top) + var(--space-2));
+    position-try-fallbacks: flip-block, flip-inline;
+  }
 }
 .notification-panel:popover-open {
   display: grid;

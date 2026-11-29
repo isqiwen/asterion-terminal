@@ -49,6 +49,16 @@
 .setup-steps {
   border-top: 1px solid var(--line);
 }
+.setup-steps:empty {
+  border-top: 0;
+}
+.setup-error {
+  margin: var(--space-4) 0 0;
+  color: var(--danger);
+  font-size: var(--font-size-body);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
 .setup-step {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 56px minmax(110px, 160px) minmax(72px, auto);

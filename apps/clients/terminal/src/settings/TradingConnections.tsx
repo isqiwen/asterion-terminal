@@ -6,7 +6,12 @@ import { asDisplayError, type DisplayError } from "../i18n/errors";
 import { ActionError } from "../host/action-error";
 import { SettingsDialog } from "./SettingsDialog";
 import { SettingsSection } from "./Section";
-import { ServiceFacts, ServiceStatusBadge, useServiceBuild } from "./ServiceFacts";
+import {
+  ClientFingerprintCopy,
+  ServiceFacts,
+  ServiceStatusBadge,
+  useServiceBuild,
+} from "./ServiceFacts";
 const t = (key: string) => translate("host", key);
 const blank = { host: "", port: "7460", instance: "", fingerprint: "" };
 
@@ -148,6 +153,7 @@ export function TradingConnections({
               }
             }}
           >
+            <ClientFingerprintCopy fingerprint={snapshot?.client_fingerprint} />
             <fieldset disabled={busy} className="futures-fields">
               {(
                 [

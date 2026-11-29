@@ -32,11 +32,7 @@ export function QuoteChart({
   const showVolume = useMemo(() => points.some(p => p.volume !== undefined), [points]);
   const available = market.online && market.board.feed?.state === FeedState.CONNECTED;
   return (
-    <section
-      className="contract-live-chart"
-      aria-label={t("最近报价走势")}
-      title={t("每个合约最近 512 条报价，每 0.25 秒一帧")}
-    >
+    <section className="contract-live-chart" aria-label={t("最近报价走势")}>
       {available && points.length ? (
         <PriceChart
           compact
