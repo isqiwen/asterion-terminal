@@ -1,4 +1,5 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
+import { backdropDismiss, useModalDialog } from "../../src/ui/dialog";
 import { type MessageValues, translate } from "../../src/i18n";
 import { Icon } from "../../src/ui/Icon";
 const t = (key: string, values?: MessageValues) =>
@@ -23,16 +24,7 @@ export function QuoteColumns({
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useId();
   const dragged = useRef<QuoteColumn | null>(null);
-  useLayoutEffect(() => {
-    const element = dialog.current;
-    const previous = document.activeElement;
-    element?.showModal();
-    return () => {
-      // Close before React detaches the dialog so Chromium can restore focus.
-      element?.close();
-      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
-    };
-  }, []);
+  useModalDialog(dialog);
   function move(column: QuoteColumn, target: QuoteColumn) {
     setDraft(previous => {
       const from = previous.findIndex(item => item.column === column);
@@ -48,6 +40,7 @@ export function QuoteColumns({
       ref={dialog}
       className="quote-columns-dialog"
       aria-labelledby={heading}
+      onClick={backdropDismiss(close)}
       onCancel={event => {
         event.preventDefault();
         close();

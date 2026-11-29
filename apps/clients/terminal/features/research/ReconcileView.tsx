@@ -432,6 +432,8 @@ export function ReconcileView({
   autoStart,
   back,
   openRun,
+  openSettings,
+  openStrategy,
 }: {
   accounts: TradingConnection[];
   repository: string;
@@ -441,6 +443,8 @@ export function ReconcileView({
   autoStart?: boolean;
   back: () => void;
   openRun?: (id: string) => void;
+  openSettings?: () => void;
+  openStrategy?: (strategyId: string) => void;
 }) {
   const [accountId, setAccountId] = useState(
     () => accounts.find(a => a.id === initialAccount)?.id ?? accounts[0]?.id ?? "",
@@ -619,14 +623,15 @@ export function ReconcileView({
           {t("正在拉取实盘记录并重放回测…")}
         </p>
       )}
-      {!running && !report && !error && (
-        <p className="lab-placeholder">
-          {t(
-            accounts.length
-              ? "选择交易账户并开始对账，核对实盘 K 线、目标仓位与成交滑点。"
-              : "请先在设置中连接至少一个交易账户。",
+      {!running && !report && !error && accounts.length === 0 && (
+        <div className="lab-placeholder">
+          <p>{t("请先在设置中连接至少一个交易账户。")}</p>
+          {openSettings && (
+            <button type="button" onClick={openSettings}>
+              {t("打开交易设置")}
+            </button>
           )}
-        </p>
+        </div>
       )}
       {report && (
         <div className="lab-result">
@@ -729,6 +734,17 @@ export function ReconcileView({
               <button type="button" onClick={applySlippage}>
                 {t("应用实盘滑点到回测条件（{ticks} 跳）", { ticks: recommendedTicks })}
               </button>
+              {openStrategy && report.metadata.package && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    applySlippage();
+                    openStrategy(report.metadata.package.split("/")[0]!);
+                  }}
+                >
+                  {t("以此滑点前往策略")}
+                </button>
+              )}
               {appliedTicks !== null && (
                 <span className="subtle" role="status">
                   {t("已将回测条件滑点更新为 {ticks} 跳", { ticks: appliedTicks })}

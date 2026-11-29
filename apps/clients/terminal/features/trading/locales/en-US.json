@@ -120,7 +120,6 @@
   "风控": "Risk",
   "无": "None",
   "本机": "Local machine",
-  "资金、持仓、订单和成交可能来自不同时间；同步完成时间不代表原子账本或完整历史。": "Funds, positions, orders and trades may be observed at different times. Synchronization completion is neither an atomic ledger cut nor complete history.",
   "策略版本": "Strategy versions",
   "交易服务连接": "Trading connection",
   "服务未连接": "Service disconnected",
@@ -333,7 +332,6 @@
   "批次": "Batch",
   "偏差": "Drift",
   "策略执行": "Strategy execution",
-  "策略运行期间暂停手动开仓；撤单、平仓与停止下单始终可用。": "Manual opening orders are paused while a strategy runs; cancelling, closing, and stopping orders remain available.",
   "前往允许下单": "Go to allow orders",
   "策略已运行，但账户尚未允许下单：目标仅记录不发送。": "Strategy is running, but the account has not allowed orders yet: targets are recorded only and not sent.",
   "买一": "Best Bid",
@@ -357,7 +355,6 @@
   "全部 ({n})": "All ({n})",
   "仅告警 ({n})": "Alerts ({n})",
   "按来源品种勾选": "Select backtest symbols",
-  "填写新实例 ID 后可沿用上次合约与预热记录": "Enter a new instance ID to reuse previous contracts and warmup",
   "填入轻仓仿真参考": "Fill conservative simulation preset",
   "单合约持仓上限不能大于账户总持仓上限": "Max contract quantity cannot exceed account gross quantity",
   "单笔数量上限不能大于单合约持仓上限": "Max order quantity cannot exceed max contract quantity",
@@ -414,5 +411,12 @@
   "必需输入：{fields}": "Required inputs: {fields}",
   "当前交易服务不提供实时基本面字段（{fields}），无法启动。": "Trading does not provide live fundamental fields ({fields}); this strategy cannot start live.",
   "日频基本面策略（{fields}）须填写历史预热 K 线数以加载盘后固定版本 PIT 快照。": "Daily fundamental strategies ({fields}) require historical warmup bars to load a pinned post-close PIT snapshot.",
-  "该策略依赖主力连续字段（{fields}），请选择品种主力连续。": "This strategy requires dominant-series fields ({fields}); select dominant product series instead of fixed contracts."
+  "该策略依赖主力连续字段（{fields}），请选择品种主力连续。": "This strategy requires dominant-series fields ({fields}); select dominant product series instead of fixed contracts.",
+  "保证金率上限须在 0–100% 范围内。": "Max margin ratio must be between 0% and 100%.",
+  "跳": "ticks",
+  "片": "slices",
+  "今 {t} / 昨 {y}": "today {t} / prev {y}",
+  "存在未确认委托时不可修改风控设置": "Risk settings cannot be changed while unconfirmed orders exist",
+  "持仓核对完成后可修改风控设置": "Reconcile positions before editing risk settings",
+  "有持仓或挂单的合约不可移除": "Contracts with open positions or working orders cannot be removed"
 }

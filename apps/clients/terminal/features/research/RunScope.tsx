@@ -14,6 +14,7 @@ import {
   sameScope,
   saveConditions,
   scopeOf,
+  subscribeConditions,
   type RunForm,
   type ScopeFields,
 } from "./research-lab";
@@ -44,10 +45,10 @@ const riskLimitFields = [
 ] as const;
 
 const portfolioFields = [
-  ["总权重上限", "maxGrossWeight", "如 1.0"],
-  ["净权重上限", "maxNetWeight", "如 1.0"],
-  ["保证金率上限", "maxMarginRatio", "0–1，如 0.8"],
-  ["最小调仓偏离", "minRebalanceWeight", "如 0.05"],
+  ["总权重上限", "maxGrossWeight", "不限"],
+  ["净权重上限", "maxNetWeight", "不限"],
+  ["保证金率上限", "maxMarginRatio", "不限"],
+  ["最小调仓偏离", "minRebalanceWeight", "不限"],
   ["每年期数", "annualPeriods", "252"],
 ] as const;
 
@@ -57,6 +58,7 @@ const periodName = (minutes: string) =>
 const store: ConditionStore<ScopeFields> = {
   read: readConditions,
   write: saveConditions,
+  subscribe: subscribeConditions,
   defaults: () => scopeOf(defaultForm()),
   name: fields => `${symbolNames(fields.symbols)} · ${periodName(fields.minutes)}`,
   same: sameScope,

@@ -4,7 +4,6 @@ import {
   useCallback,
   useEffect,
   useId,
-  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -15,6 +14,7 @@ import { ActionError, useActionError } from "../../src/host/action-error";
 import { notify } from "../../src/host/notifications";
 import { useWorkspaceDraft } from "../../src/host/workspace/drafts";
 import { type MessageValues, translate } from "../../src/i18n";
+import { backdropDismiss, useModalDialog } from "../../src/ui/dialog";
 import { Icon } from "../../src/ui/Icon";
 import {
   readAnnotations,
@@ -148,15 +148,10 @@ function NewModuleDialog({
   const inputRef = useRef<HTMLInputElement>(null);
   const [name, setName] = useState(generated?.name ?? copying?.name ?? "");
   const { error, attempt } = useActionError();
-  useLayoutEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    return () => element?.close();
-  }, []);
-  useEffect(() => {
+  useModalDialog(dialog, true, () => {
     inputRef.current?.focus();
     inputRef.current?.select();
-  }, []);
+  });
   const title = generated
     ? generated.title
     : copying
@@ -171,6 +166,7 @@ function NewModuleDialog({
       ref={dialog}
       className="lab-module-dialog"
       aria-labelledby={heading}
+      onClick={backdropDismiss(close)}
       onCancel={event => {
         event.preventDefault();
         close();
@@ -178,12 +174,6 @@ function NewModuleDialog({
     >
       <h2 id={heading}>{t(title)}</h2>
       <form
-        onKeyDown={event => {
-          if (event.key === "Escape") {
-            event.preventDefault();
-            close();
-          }
-        }}
         onSubmit={event => {
           event.preventDefault();
           const path = `${folder}/${name}.py`;
@@ -386,6 +376,7 @@ export function LabCentre({
   modules,
   focus = "",
   changed,
+  onRun,
   onDuplicate,
   onDelete,
 }: {
@@ -395,6 +386,7 @@ export function LabCentre({
   // The chosen `<module>.<symbol>`, shown when its module is open.
   focus?: string;
   changed: () => void;
+  onRun?: () => void;
   onDuplicate?: (path: string, content: string, symbol?: string) => void;
   onDelete?: (path: string) => void;
 }) {
@@ -420,6 +412,7 @@ export function LabCentre({
             edited={content => source.draft(source.path, content)}
             saved={content => source.saved(source.path, content)}
             changed={changed}
+            onRun={onRun}
             opened={source.jump}
             back={source.back}
             onBack={source.goBack}

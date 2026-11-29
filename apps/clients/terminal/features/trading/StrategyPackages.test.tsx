@@ -334,7 +334,9 @@ test("review sends explicit configuration and exact values only on confirmation,
   fireEvent.click(screen.getByLabelText("设置策略权重预算"));
   fireEvent.change(screen.getByLabelText("总绝对权重预算"), { target: { value: "1.00000001" } });
   fireEvent.change(screen.getByLabelText("净权重绝对值预算"), { target: { value: "0" } });
+  fireEvent.change(screen.getByLabelText("保证金率上限"), { target: { value: "70" } });
   await click("核对启动配置");
+  expect(screen.getByText("70%")).toBeDefined();
   expect(writes()).toEqual([]);
   await click("确认启动");
   expect(writes()).toHaveLength(1);
@@ -346,7 +348,11 @@ test("review sends explicit configuration and exact values only on confirmation,
     id: "new-run",
     instruments: [rb],
     period: Period.MINUTES_5,
-    weightLimits: { gross: { text: "1.00000001" }, net: { text: "0" } },
+    weightLimits: {
+      gross: { text: "1.00000001" },
+      net: { text: "0" },
+      maxMarginRatio: { text: "0.7" },
+    },
     params: { window: { value: { case: "integer", value: 9007199254740993n } } },
   });
   expect(Object.keys(operation.value.params!)).toEqual(["window"]);

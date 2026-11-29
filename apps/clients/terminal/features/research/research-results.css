@@ -23,9 +23,10 @@
   font-size: var(--font-size-body);
   font-weight: 400;
 }
-.lab-figures {
+.lab-figures,
+.lab-kpis {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
   gap: 1px;
   margin: 0;
   border: 1px solid var(--line);
@@ -34,11 +35,13 @@
   background: var(--line);
   box-shadow: var(--surface-highlight);
 }
-.lab-figures > div {
+.lab-figures > div,
+.lab-kpis > div {
   padding: var(--space-3) var(--space-3);
   background: var(--panel);
 }
-.lab-figures dt {
+.lab-figures dt,
+.lab-kpis dt {
   color: var(--muted);
   font-size: var(--font-size-aux);
 }
@@ -48,10 +51,20 @@
 .lab-figures dd.lab-down {
   color: var(--quote-down);
 }
-.lab-figures dd {
+.lab-figures dd,
+.lab-kpis dd {
   margin: var(--space-1) 0 0;
   color: var(--text-strong);
   font-size: var(--font-size-xl);
+  font-family: var(--font-terminal);
+}
+.lab-kpis dd.subtle,
+.lab-kpis dd:not(.numeric) {
+  color: var(--muted);
+  font-size: var(--font-size-aux);
+  font-family: var(--font-ui);
+}
+.lab-kpis dd.subtle.numeric {
   font-family: var(--font-terminal);
 }
 

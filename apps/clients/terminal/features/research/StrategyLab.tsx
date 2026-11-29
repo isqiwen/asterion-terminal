@@ -1,5 +1,6 @@
 import { StatusBadge } from "../../src/ui/StatusBadge";
-import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useWorkspaceActive } from "../../src/host/polling";
 import { useWorkspaceDraft } from "../../src/host/workspace/drafts";
 import { lab } from "../../src/bridge/lab";
 import { ActionError, useActionError } from "../../src/host/action-error";
@@ -424,26 +425,32 @@ export function StrategyLab(context: TerminalContext) {
   const shortName = (run: RunSummary) =>
     run.label || runName(run).replace(`${chosen.split(".")[1]} `, "");
   const sameName = (item: ModuleItem) => items.filter(other => other.name === item.name).length > 1;
-  const onRunShortcut = (event: KeyboardEvent) => {
-    if (
-      !library &&
-      strategy &&
-      !busy &&
-      !context.busy &&
-      (event.metaKey || event.ctrlKey) &&
-      event.key === "Enter"
-    ) {
-      event.preventDefault();
-      void submit();
-    }
+  const workspaceActive = useWorkspaceActive();
+  const triggerRunRef = useRef(() => {});
+  triggerRunRef.current = () => {
+    if (!library && strategy && !busy && !context.busy) void submit();
   };
+  useEffect(() => {
+    if (!workspaceActive || library) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        !(event.metaKey || event.ctrlKey) ||
+        event.altKey ||
+        event.shiftKey ||
+        event.key !== "Enter" ||
+        document.querySelector("dialog[open]")
+      )
+        return;
+      event.preventDefault();
+      triggerRunRef.current();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [workspaceActive, library]);
 
   return (
-    <section
-      className="lab-research"
-      data-folded={(!library && folded) || undefined}
-      onKeyDown={onRunShortcut}
-    >
+    <section className="lab-research" data-folded={(!library && folded) || undefined}>
       <RunScope
         context={context}
         form={form}
@@ -661,6 +668,7 @@ export function StrategyLab(context: TerminalContext) {
               modules={strategies}
               focus={chosen}
               changed={() => void readStrategies()}
+              onRun={() => triggerRunRef.current()}
               onDuplicate={source.path.startsWith("strategies/") ? menu.copy : undefined}
               onDelete={path => menu.remove(path)}
             />

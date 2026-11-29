@@ -16,7 +16,15 @@ import {
 import { decimal, decimalText } from "../../src/bridge/decimal";
 import { lab } from "../../src/bridge/lab";
 import { ActionError, useActionError } from "../../src/host/action-error";
-import { isProductPolicy, key, rowProduct, t, useTradingCatalog } from "./live-shared";
+import {
+  isProductPolicy,
+  key,
+  percentRatio,
+  ratioPercent,
+  rowProduct,
+  t,
+  useTradingCatalog,
+} from "./live-shared";
 import {
   activeStrategy,
   parameterText,
@@ -164,10 +172,20 @@ export function StrategyInstance({
     setBudget(!!source?.weightLimits);
     setGross(source?.weightLimits?.gross?.text ?? "");
     setNet(source?.weightLimits?.net?.text ?? "");
-    setMaxMarginRatio(source?.weightLimits?.maxMarginRatio?.text ?? "");
+    setMaxMarginRatio(
+      source?.weightLimits?.maxMarginRatio?.text
+        ? ratioPercent(source.weightLimits.maxMarginRatio.text)
+        : "",
+    );
     setMinRebalanceWeight(source?.weightLimits?.minRebalanceWeight?.text ?? "");
     setSelected([]);
   };
+  useEffect(() => {
+    if (!ended || id.trim()) return;
+    const nextId = suggestInstanceId(ended.packageName, ended.id);
+    autoIdRef.current = nextId;
+    setId(nextId);
+  }, [ended, id]);
   useEffect(() => {
     if (!repository) return;
     let current = true;
@@ -257,6 +275,22 @@ export function StrategyInstance({
       (ended?.period !== Period.DAY || !ended?.warmup?.datasetVersion)) ||
     (requiredSeriesFields.length > 0 && (ended?.instruments.length ?? 0) > 0),
   );
+
+  const buildWeightLimits = () => {
+    if (!budget) return undefined;
+    const trimmedRatio = maxMarginRatio.trim();
+    if (trimmedRatio) {
+      const pct = Number(trimmedRatio);
+      if (!Number.isFinite(pct) || pct <= 0 || pct > 100)
+        throw new Error(t("保证金率上限须在 0–100% 范围内。"));
+    }
+    return {
+      gross: decimal(gross),
+      net: decimal(net),
+      maxMarginRatio: trimmedRatio ? decimal(percentRatio(trimmedRatio)) : undefined,
+      minRebalanceWeight: minRebalanceWeight.trim() ? decimal(minRebalanceWeight) : undefined,
+    };
+  };
 
   const buildExecution = () => {
     if (!customExec) return undefined;
@@ -370,7 +404,7 @@ export function StrategyInstance({
                 {review.configuration.weightLimits.maxMarginRatio?.text && (
                   <>
                     <dt>{t("保证金率上限")}</dt>
-                    <dd>{decimalText(review.configuration.weightLimits.maxMarginRatio)}</dd>
+                    <dd>{`${ratioPercent(decimalText(review.configuration.weightLimits.maxMarginRatio))}%`}</dd>
                   </>
                 )}
                 {review.configuration.weightLimits.minRebalanceWeight?.text && (
@@ -503,16 +537,7 @@ export function StrategyInstance({
                   series,
                   period,
                   params: typedParameters(),
-                  weightLimits: budget
-                    ? {
-                        gross: decimal(gross),
-                        net: decimal(net),
-                        maxMarginRatio: maxMarginRatio.trim() ? decimal(maxMarginRatio) : undefined,
-                        minRebalanceWeight: minRebalanceWeight.trim()
-                          ? decimal(minRebalanceWeight)
-                          : undefined,
-                      }
-                    : undefined,
+                  weightLimits: buildWeightLimits(),
                   warmup,
                   localBars,
                   execution: buildExecution(),
@@ -547,18 +572,10 @@ export function StrategyInstance({
                       configuration.params = research
                         ? typedParameters()
                         : { ...ended.params, ...typedParameters() };
-                      if (budget)
+                      const limits = buildWeightLimits();
+                      if (limits)
                         configuration.weightLimits = create(InstanceSchema, {
-                          weightLimits: {
-                            gross: decimal(gross),
-                            net: decimal(net),
-                            maxMarginRatio: maxMarginRatio.trim()
-                              ? decimal(maxMarginRatio)
-                              : undefined,
-                            minRebalanceWeight: minRebalanceWeight.trim()
-                              ? decimal(minRebalanceWeight)
-                              : undefined,
-                          },
+                          weightLimits: limits,
                         }).weightLimits;
                       const exec = buildExecution();
                       if (exec)
@@ -571,12 +588,9 @@ export function StrategyInstance({
                 >
                   {t("从实例 {id} 的记录恢复", { id: ended.id })}
                 </button>
-                {!validId && (
-                  <span className="subtle">{t("填写新实例 ID 后可沿用上次合约与预热记录")}</span>
-                )}
               </div>
             )}
-            <div className="futures-fields">
+            <div className="futures-fields strategy-head-fields">
               <label>
                 {t("实例 ID")}
                 <input
@@ -806,11 +820,15 @@ export function StrategyInstance({
                 </label>
                 <label>
                   {t("保证金率上限")}
-                  <input
-                    inputMode="decimal"
-                    value={maxMarginRatio}
-                    onChange={event => setMaxMarginRatio(event.target.value)}
-                  />
+                  <span className="unit-input">
+                    <input
+                      aria-label={t("保证金率上限")}
+                      inputMode="decimal"
+                      value={maxMarginRatio}
+                      onChange={event => setMaxMarginRatio(event.target.value)}
+                    />
+                    <span aria-hidden="true">%</span>
+                  </span>
                 </label>
                 <label>
                   {t("最小调仓偏离")}
@@ -834,63 +852,89 @@ export function StrategyInstance({
               <div className="futures-fields">
                 <label>
                   {t("超价跳数")}
-                  <input
-                    type="number"
-                    min={0}
-                    max={5}
-                    value={aggressiveTicks}
-                    onChange={event => setAggressiveTicks(event.target.value)}
-                  />
+                  <span className="unit-input">
+                    <input
+                      aria-label={t("超价跳数")}
+                      type="number"
+                      min={0}
+                      max={5}
+                      value={aggressiveTicks}
+                      onChange={event => setAggressiveTicks(event.target.value)}
+                    />
+                    <span aria-hidden="true">{t("跳")}</span>
+                  </span>
                 </label>
                 <label>
                   {t("最大追价次数")}
-                  <input
-                    type="number"
-                    min={0}
-                    max={5}
-                    value={maxReprices}
-                    onChange={event => setMaxReprices(event.target.value)}
-                  />
+                  <span className="unit-input">
+                    <input
+                      aria-label={t("最大追价次数")}
+                      type="number"
+                      min={0}
+                      max={5}
+                      value={maxReprices}
+                      onChange={event => setMaxReprices(event.target.value)}
+                    />
+                    <span aria-hidden="true">{t("次")}</span>
+                  </span>
                 </label>
                 <label>
                   {t("追价间隔（毫秒）")}
-                  <input
-                    type="number"
-                    min={1000}
-                    max={30000}
-                    value={repriceIntervalMs}
-                    onChange={event => setRepriceIntervalMs(event.target.value)}
-                  />
+                  <span className="unit-input">
+                    <input
+                      aria-label={t("追价间隔（毫秒）")}
+                      type="number"
+                      min={1000}
+                      max={30000}
+                      disabled={!(Number(maxReprices.trim() || "0") > 0)}
+                      value={repriceIntervalMs}
+                      onChange={event => setRepriceIntervalMs(event.target.value)}
+                    />
+                    <span aria-hidden="true">ms</span>
+                  </span>
                 </label>
                 <label>
                   {t("TWAP 切片数")}
-                  <input
-                    type="number"
-                    min={1}
-                    max={10}
-                    value={twapSlices}
-                    onChange={event => setTwapSlices(event.target.value)}
-                  />
+                  <span className="unit-input">
+                    <input
+                      aria-label={t("TWAP 切片数")}
+                      type="number"
+                      min={1}
+                      max={10}
+                      value={twapSlices}
+                      onChange={event => setTwapSlices(event.target.value)}
+                    />
+                    <span aria-hidden="true">{t("片")}</span>
+                  </span>
                 </label>
                 <label>
                   {t("切片间隔（毫秒）")}
-                  <input
-                    type="number"
-                    min={1000}
-                    max={60000}
-                    value={twapIntervalMs}
-                    onChange={event => setTwapIntervalMs(event.target.value)}
-                  />
+                  <span className="unit-input">
+                    <input
+                      aria-label={t("切片间隔（毫秒）")}
+                      type="number"
+                      min={1000}
+                      max={60000}
+                      disabled={!(Number(twapSlices.trim() || "1") > 1)}
+                      value={twapIntervalMs}
+                      onChange={event => setTwapIntervalMs(event.target.value)}
+                    />
+                    <span aria-hidden="true">ms</span>
+                  </span>
                 </label>
                 <label>
                   {t("最大买卖价差（跳）")}
-                  <input
-                    type="number"
-                    min={0}
-                    max={50}
-                    value={maxSpreadTicks}
-                    onChange={event => setMaxSpreadTicks(event.target.value)}
-                  />
+                  <span className="unit-input">
+                    <input
+                      aria-label={t("最大买卖价差（跳）")}
+                      type="number"
+                      min={0}
+                      max={50}
+                      value={maxSpreadTicks}
+                      onChange={event => setMaxSpreadTicks(event.target.value)}
+                    />
+                    <span aria-hidden="true">{t("跳")}</span>
+                  </span>
                 </label>
               </div>
             )}

@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
+import { useModalDialog } from "../../src/ui/dialog";
 import {
   InstanceState,
   type InstanceStatus,
@@ -45,12 +46,7 @@ export function StrategyCard({
   const configuration = instance.instance!;
   const [confirm, setConfirm] = useState<"stop" | "flatten">();
   const confirmDialog = useRef<HTMLDialogElement>(null);
-  useLayoutEffect(() => {
-    if (!confirm) return;
-    const element = confirmDialog.current;
-    element?.showModal();
-    return () => element?.close();
-  }, [confirm]);
+  useModalDialog(confirmDialog, Boolean(confirm));
   const shortName = configuration.packageName.split(".").at(-1) || configuration.packageName;
 
   return (
@@ -170,9 +166,6 @@ export function StrategyCard({
             ))}
         </ul>
       )}
-      <p className="subtle strategy-card-note">
-        {t("策略运行期间暂停手动开仓；撤单、平仓与停止下单始终可用。")}
-      </p>
       {confirm && (
         <dialog
           ref={confirmDialog}

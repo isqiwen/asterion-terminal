@@ -400,23 +400,25 @@ export function SweepResult({
                     const column = grid.columns[c]!;
                     const match = cellRuns?.get(`${row}\0${column}`);
                     const text = cell === null ? "—" : metric(cell, percent);
-                    const ratio =
-                      cell === null || high === low
-                        ? null
-                        : lowerBetter
+                    let cellBg: string | undefined;
+                    if (cell !== null && high !== low) {
+                      if (!lowerBetter && cell < 0) {
+                        const negScale = low < 0 ? Math.min(1, Math.abs(cell) / Math.abs(low)) : 1;
+                        cellBg = `color-mix(in oklab, var(--quote-down) ${Math.round(10 + 34 * negScale)}%, var(--panel))`;
+                      } else {
+                        const ratio = lowerBetter
                           ? (high - cell) / (high - low)
-                          : (cell - low) / (high - low);
+                          : high > 0
+                            ? cell / high
+                            : (cell - low) / (high - low);
+                        cellBg = `color-mix(in oklab, var(--accent) ${Math.round(12 + 56 * Math.max(0, Math.min(1, ratio)))}%, var(--panel))`;
+                      }
+                    }
                     return (
                       <td
                         key={c}
                         className={match?.id === selected ? "selected" : undefined}
-                        style={
-                          ratio === null
-                            ? undefined
-                            : {
-                                background: `color-mix(in oklab, var(--accent) ${Math.round(12 + 56 * ratio)}%, var(--panel))`,
-                              }
-                        }
+                        style={cellBg ? { background: cellBg } : undefined}
                       >
                         {match?.state === "succeeded" ? (
                           <button
@@ -565,7 +567,7 @@ export function SweepResult({
                         const bg =
                           !finite || r === c
                             ? undefined
-                            : `color-mix(in oklab, ${val >= 0 ? "var(--positive)" : "var(--negative)"} ${Math.round(8 + 44 * Math.min(1, Math.abs(val)))}%, var(--panel))`;
+                            : `color-mix(in oklab, ${val >= 0 ? "var(--quote-up)" : "var(--quote-down)"} ${Math.round(8 + 44 * Math.min(1, Math.abs(val)))}%, var(--panel))`;
                         return (
                           <td
                             key={`${colName}-${c}`}

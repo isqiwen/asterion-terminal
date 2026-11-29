@@ -1,11 +1,5 @@
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type KeyboardEvent,
-  type ReactNode,
-} from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useWorkspaceActive } from "../../src/host/polling";
 import { lab } from "../../src/bridge/lab";
 import { Period } from "../../src/generated/asterion/common_pb";
 import { RunState, TaskKind, type FactorResult } from "../../src/generated/asterion/lab_pb";
@@ -491,26 +485,31 @@ export function FactorLab(context: TerminalContext) {
   const sameName = (item: ModuleItem) => items.filter(other => other.name === item.name).length > 1;
   const reportName = shownResult ? resultName(shownResult) : recordName(report);
   const showsResult = !library && tab !== "code" && Boolean(report);
-  const onEvaluateShortcut = (event: KeyboardEvent) => {
-    if (
-      !library &&
-      factor &&
-      !submitting &&
-      !activeSingleTask &&
-      !context.busy &&
-      (event.metaKey || event.ctrlKey) &&
-      event.key === "Enter"
-    ) {
-      event.preventDefault();
-      void evaluate();
-    }
+  const workspaceActive = useWorkspaceActive();
+  const triggerEvaluateRef = useRef(() => {});
+  triggerEvaluateRef.current = () => {
+    if (!library && factor && !submitting && !activeSingleTask && !context.busy) void evaluate();
   };
+  useEffect(() => {
+    if (!workspaceActive || library) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        !(event.metaKey || event.ctrlKey) ||
+        event.altKey ||
+        event.shiftKey ||
+        event.key !== "Enter" ||
+        document.querySelector("dialog[open]")
+      )
+        return;
+      event.preventDefault();
+      triggerEvaluateRef.current();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [workspaceActive, library]);
   return (
-    <section
-      className="lab-research"
-      data-folded={(!library && folded) || undefined}
-      onKeyDown={onEvaluateShortcut}
-    >
+    <section className="lab-research" data-folded={(!library && folded) || undefined}>
       <FactorScopeBar
         context={context}
         form={form}
@@ -740,6 +739,7 @@ export function FactorLab(context: TerminalContext) {
               modules={modules}
               focus={chosen}
               changed={() => void read()}
+              onRun={() => triggerEvaluateRef.current()}
               onDuplicate={source.path.startsWith("factors/") ? menu.copy : undefined}
               onDelete={path => menu.remove(path)}
             />

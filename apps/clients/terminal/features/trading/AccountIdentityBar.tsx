@@ -76,15 +76,9 @@ export function AccountIdentityBar({
           </span>
         )}
         {live && (
-          <span
-            title={t(
-              "资金、持仓、订单和成交可能来自不同时间；同步完成时间不代表原子账本或完整历史。",
-            )}
-          >
-            <StatusBadge tone={live.positionsReconciled ? "neutral" : "attention"}>
-              {t(live.positionsReconciled ? "持仓已核对" : "持仓待核对")}
-            </StatusBadge>
-          </span>
+          <StatusBadge tone={live.positionsReconciled ? "neutral" : "attention"}>
+            {t(live.positionsReconciled ? "持仓已核对" : "持仓待核对")}
+          </StatusBadge>
         )}
       </div>
       {/* The account's actions stay together when the line wraps. */}

@@ -170,3 +170,17 @@ test("deleting the set in use moves to the next one", () => {
   expect(readConditions().items.map(item => item.name)).toEqual(["高滑点"]);
   expect(line(container)).toContain("滑点 3 跳");
 });
+
+test("external saveConditions updates an already-mounted RunScope immediately", () => {
+  seed();
+  const { container } = render(<Page />);
+  expect(line(container)).toContain("滑点 1 跳");
+  act(() => {
+    const current = readConditions();
+    saveConditions({
+      ...current,
+      current: scopeOf({ ...defaultForm(), symbols: "SHFE/rb", slippage: "4" }),
+    });
+  });
+  expect(line(container)).toContain("滑点 4 跳");
+});

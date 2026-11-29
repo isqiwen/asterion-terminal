@@ -1,4 +1,5 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
+import { backdropDismiss, useModalDialog } from "../../src/ui/dialog";
 import { PriceChart } from "@asterion/terminal/charts/PriceChart";
 import { Period } from "../../src/generated/asterion/common_pb";
 import type { FactorResult } from "../../src/generated/asterion/lab_pb";
@@ -651,11 +652,7 @@ function CodeSnapshotDialog({
   const heading = useId();
   const snippet = useMemo(() => factorFunctionSnippet(code, factorId), [code, factorId]);
   const [scope, setScope] = useState<"factor" | "module">(snippet ? "factor" : "module");
-  useLayoutEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    return () => element?.close();
-  }, []);
+  useModalDialog(dialog);
   const shown = scope === "factor" && snippet ? snippet : code;
   return (
     <dialog
@@ -666,9 +663,7 @@ function CodeSnapshotDialog({
         event.preventDefault();
         close();
       }}
-      onClick={event => {
-        if (event.target === event.currentTarget) close();
-      }}
+      onClick={backdropDismiss(close)}
     >
       <header className="lab-snapshot-head">
         <h2 id={heading}>{t("评价时的源码")}</h2>

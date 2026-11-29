@@ -10,7 +10,7 @@ import { indentWithTab } from "@codemirror/commands";
 import { python, pythonLanguage } from "@codemirror/lang-python";
 import { HighlightStyle, indentUnit, syntaxHighlighting } from "@codemirror/language";
 import { lintGutter, setDiagnostics, type Diagnostic } from "@codemirror/lint";
-import { EditorState } from "@codemirror/state";
+import { EditorState, Prec } from "@codemirror/state";
 import {
   Decoration,
   EditorView,
@@ -363,6 +363,7 @@ export function SourceEditor({
   edited,
   saved,
   changed,
+  onRun,
   opened,
   back,
   onBack,
@@ -377,6 +378,7 @@ export function SourceEditor({
   edited: (content: string | null) => void;
   saved: (content: string) => void;
   changed: () => void;
+  onRun?: () => void;
   opened?: (path: string) => void;
   back?: string;
   onBack?: () => void;
@@ -389,12 +391,16 @@ export function SourceEditor({
     draft: string | undefined;
     symbol?: string;
     edited: (content: string | null) => void;
+    changed: () => void;
+    onRun?: () => void;
     opened?: (path: string) => void;
     save: () => Promise<unknown>;
-  }>({ draft, symbol, edited, opened, save: () => Promise.resolve() });
+  }>({ draft, symbol, edited, changed, onRun, opened, save: () => Promise.resolve() });
   stateRef.current.draft = draft;
   stateRef.current.symbol = symbol;
   stateRef.current.edited = edited;
+  stateRef.current.changed = changed;
+  stateRef.current.onRun = onRun;
   stateRef.current.opened = opened;
   const loadedRef = useRef("");
   const savingRef = useRef(false);
@@ -403,6 +409,7 @@ export function SourceEditor({
   const [readOnly, setReadOnly] = useState(true);
   const [loadedText, setLoadedText] = useState("");
   const [dirty, setDirty] = useState(draft !== undefined);
+  const [diskConflict, setDiskConflict] = useState<string | null>(null);
   const [armedDelete, setArmedDelete] = useState(false);
   const { error, attempt } = useActionError();
   const save = () =>
@@ -419,6 +426,7 @@ export function SourceEditor({
       if (view.current === editor) {
         loadedRef.current = content;
         setLoadedText(content);
+        setDiskConflict(null);
         setDirty(editor.state.doc.toString() !== content);
       }
       saved(content);
@@ -432,6 +440,7 @@ export function SourceEditor({
       loadedRef.current = current;
       setLoadedText(current);
     }
+    setDiskConflict(null);
     setDirty(false);
   }, [draft]);
   useEffect(() => {
@@ -439,17 +448,32 @@ export function SourceEditor({
     void attempt(async () => {
       const source = await lab({ case: "readSource", value: { repository, path } });
       if (!active || !host.current) return;
+      if (stateRef.current.draft !== undefined && stateRef.current.draft === source.content) {
+        stateRef.current.edited(null);
+      }
       const initial = stateRef.current.draft ?? source.content;
       setReadOnly(source.readOnly);
       setLoaded(true);
       loadedRef.current = source.content;
       setLoadedText(source.content);
+      setDiskConflict(null);
       setDirty(initial !== source.content);
       view.current = new EditorView({
         parent: host.current,
         state: EditorState.create({
           doc: initial,
           extensions: [
+            Prec.highest(
+              keymap.of([
+                {
+                  key: "Mod-Enter",
+                  run: () => {
+                    stateRef.current.onRun?.();
+                    return true;
+                  },
+                },
+              ]),
+            ),
             basicSetup,
             ...(source.readOnly ? [] : [keymap.of([indentWithTab])]),
             indentUnit.of("    "),
@@ -490,7 +514,7 @@ export function SourceEditor({
               const next = update.state.doc.toString();
               const nextDirty = next !== loadedRef.current;
               setDirty(nextDirty);
-              stateRef.current.edited(next);
+              stateRef.current.edited(nextDirty || savingRef.current ? next : null);
             }),
           ],
         }),
@@ -498,28 +522,41 @@ export function SourceEditor({
       reveal(view.current, stateRef.current.symbol);
     });
     const reload = () => {
-      if (!active || savingRef.current || stateRef.current.draft !== undefined || !view.current)
-        return;
+      if (!active || savingRef.current || !view.current) return;
       void lab({ case: "readSource", value: { repository, path } })
         .then(source => {
           const editor = view.current;
-          if (
-            !active ||
-            !editor ||
-            savingRef.current ||
-            stateRef.current.draft !== undefined ||
-            source.content === loadedRef.current
-          )
+          if (!active || !editor || savingRef.current) return;
+          if (source.content === loadedRef.current) {
+            setDiskConflict(null);
             return;
+          }
+          const currentDoc = editor.state.doc.toString();
+          if (currentDoc !== loadedRef.current) {
+            if (currentDoc === source.content) {
+              loadedRef.current = source.content;
+              setLoadedText(source.content);
+              setReadOnly(source.readOnly);
+              setDirty(false);
+              setDiskConflict(null);
+              stateRef.current.edited(null);
+              stateRef.current.changed();
+            } else {
+              setDiskConflict(source.content);
+            }
+            return;
+          }
           loadedRef.current = source.content;
           setLoadedText(source.content);
           setReadOnly(source.readOnly);
           setDirty(false);
+          setDiskConflict(null);
           syncingRef.current = true;
           editor.dispatch({
             changes: { from: 0, to: editor.state.doc.length, insert: source.content },
           });
           syncingRef.current = false;
+          stateRef.current.changed();
         })
         .catch(() => {});
     };
@@ -583,6 +620,47 @@ export function SourceEditor({
         )}
         <code>{path}</code>
         {dirty && <span className="lab-unsaved">{t("未保存")}</span>}
+        {diskConflict !== null && (
+          <>
+            <span className="lab-unsaved" role="alert">
+              {t("磁盘文件已在外部修改")}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                const editor = view.current;
+                if (!editor) return;
+                loadedRef.current = diskConflict;
+                setLoadedText(diskConflict);
+                setDirty(false);
+                setDiskConflict(null);
+                syncingRef.current = true;
+                editor.dispatch({
+                  changes: { from: 0, to: editor.state.doc.length, insert: diskConflict },
+                });
+                syncingRef.current = false;
+                stateRef.current.edited(null);
+                stateRef.current.changed();
+              }}
+            >
+              {t("加载磁盘版本")}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                loadedRef.current = diskConflict;
+                setLoadedText(diskConflict);
+                setDiskConflict(null);
+                const current = view.current?.state.doc.toString() ?? "";
+                const stillDirty = current !== diskConflict;
+                setDirty(stillDirty);
+                stateRef.current.edited(stillDirty ? current : null);
+              }}
+            >
+              {t("保留当前草稿")}
+            </button>
+          </>
+        )}
         {readOnly ? (
           <>
             <span className="lab-readonly">{t("只读")}</span>

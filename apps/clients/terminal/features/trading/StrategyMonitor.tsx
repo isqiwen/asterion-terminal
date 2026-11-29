@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
+import { useModalDialog } from "../../src/ui/dialog";
 import {
   BrokerState,
   InstanceState,
@@ -9,7 +10,7 @@ import { decimalText } from "../../src/bridge/decimal";
 import { listSeparator } from "../../src/i18n";
 import { BackendError, ErrorNotice } from "../../src/i18n/errors";
 import { StatusBadge, type Tone } from "../../src/ui/StatusBadge";
-import { key, t } from "./live-shared";
+import { key, ratioPercent, t } from "./live-shared";
 import {
   activeStrategy,
   eventTone,
@@ -73,12 +74,7 @@ export function StrategyMonitor({
     confirm.id === configuration.id &&
     activeStrategy(instance?.state)
   );
-  useLayoutEffect(() => {
-    if (!confirmOpen) return;
-    const element = confirmDialog.current;
-    element?.showModal();
-    return () => element?.close();
-  }, [confirmOpen]);
+  useModalDialog(confirmDialog, confirmOpen);
   if (!instance || !configuration) return null;
   const positions = account?.positions;
   const positionState = account?.failed
@@ -321,7 +317,7 @@ export function StrategyMonitor({
               {configuration.weightLimits.maxMarginRatio?.text && (
                 <>
                   <dt>{t("保证金率上限")}</dt>
-                  <dd>{decimalText(configuration.weightLimits.maxMarginRatio)}</dd>
+                  <dd>{`${ratioPercent(decimalText(configuration.weightLimits.maxMarginRatio))}%`}</dd>
                 </>
               )}
               {configuration.weightLimits.minRebalanceWeight?.text && (
@@ -335,7 +331,8 @@ export function StrategyMonitor({
           {configuration.execution &&
             (configuration.execution.aggressiveTicks > 0 ||
               configuration.execution.maxReprices > 0 ||
-              configuration.execution.twapSlices > 1) && (
+              configuration.execution.twapSlices > 1 ||
+              configuration.execution.maxSpreadTicks > 0) && (
               <>
                 <dt>{t("实盘执行选项")}</dt>
                 <dd>
@@ -354,6 +351,9 @@ export function StrategyMonitor({
                           n: String(configuration.execution.twapSlices),
                           ms: String(configuration.execution.twapIntervalMs || 5000),
                         })
+                      : "",
+                    configuration.execution.maxSpreadTicks > 0
+                      ? t("价差上限 {n} 跳", { n: String(configuration.execution.maxSpreadTicks) })
                       : "",
                   ]
                     .filter(Boolean)

@@ -77,21 +77,57 @@ export function AccountPolicyEditor({
     ];
   }, [available, contracts]);
   const hasLimitErrors = Object.keys(limitValidationErrors(limits)).length > 0;
+  const editable =
+    live.brokerState === BrokerState.READY &&
+    live.positionsReconciled &&
+    live.unconfirmed.length === 0;
+  const occupiedKeys = useMemo(() => {
+    const used = new Set<string>();
+    const mark = (instrument?: { exchange: string; symbol: string }) => {
+      if (!instrument) return;
+      used.add(contractKey(instrument));
+      const prod = instrument.symbol.match(/^[A-Za-z]+/)?.[0];
+      if (prod) used.add(`${instrument.exchange}.${prod}`);
+    };
+    for (const pos of live.positions)
+      if (Number(pos.todayLots?.text || 0) + Number(pos.yesterdayLots?.text || 0) > 0)
+        mark(pos.instrument);
+    for (const ord of live.workingOrders) mark(ord.instrument);
+    return used;
+  }, [live.positions, live.workingOrders]);
+  const labelFor = useMemo(() => {
+    const names = new Map<string, string>();
+    for (const { key: id, sample } of policyProducts(available)) {
+      const name = catalogName(sample);
+      if (name) names.set(id, `${name} · ${t("品种")}`);
+    }
+    for (const item of available) {
+      const name = catalogName(item);
+      if (name) names.set(listedKey(item), name);
+    }
+    return (id: string) => names.get(id);
+  }, [available]);
   return (
     <section className="policy-editor" aria-label={t("风控设置")}>
       <div className="workflow-heading">
         <h2>{t("风控设置")}</h2>
         <code title={live.policyRevision}>{live.policyRevision.slice(0, 8)}</code>
       </div>
-      {live.brokerState !== BrokerState.READY && (
+      {!editable && (
         <p role="status" className="subtle">
-          {t("账户连接并同步后可修改风控设置")}
+          {t(
+            live.brokerState !== BrokerState.READY
+              ? "账户连接并同步后可修改风控设置"
+              : live.unconfirmed.length > 0
+                ? "存在未确认委托时不可修改风控设置"
+                : "持仓核对完成后可修改风控设置",
+          )}
         </p>
       )}
       <form
         onSubmit={event => {
           event.preventDefault();
-          if (!confirmed || !contracts.length || hasLimitErrors) return;
+          if (!editable || !confirmed || !contracts.length || hasLimitErrors) return;
           // A contract already allowed keeps the terms it was recorded with.
           void command(run, record, () => ({
             case: "changePolicy",
@@ -112,7 +148,7 @@ export function AccountPolicyEditor({
           });
         }}
       >
-        <fieldset disabled={disabled || live.brokerState !== BrokerState.READY}>
+        <fieldset disabled={disabled || !editable}>
           <div className="policy-limits">
             <LimitFields
               limits={limits}
@@ -126,20 +162,29 @@ export function AccountPolicyEditor({
           <section className="policy-contracts">
             <h3>{t("可交易合约")}</h3>
             <ul aria-label={t("可交易合约")}>
-              {contracts.map(value => (
-                <li key={value}>
-                  {value}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setContracts(contracts.filter(item => item !== value));
-                      setConfirmed(false);
-                    }}
-                  >
-                    {t("移除")}
-                  </button>
-                </li>
-              ))}
+              {contracts.map(value => {
+                const inUse = occupiedKeys.has(value);
+                const name = labelFor(value);
+                return (
+                  <li key={value}>
+                    <span>
+                      {value}
+                      {name ? ` · ${name}` : ""}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={inUse}
+                      title={inUse ? t("有持仓或挂单的合约不可移除") : undefined}
+                      onClick={() => {
+                        setContracts(contracts.filter(item => item !== value));
+                        setConfirmed(false);
+                      }}
+                    >
+                      {t("移除")}
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
             <div className="policy-add">
               <ContractPicker

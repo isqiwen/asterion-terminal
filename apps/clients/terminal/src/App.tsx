@@ -271,7 +271,10 @@ function TerminalWorkbench({ settingsWindow = false }: { settingsWindow?: boolea
       if (event.key === ",") {
         event.preventDefault();
         if (!settingsWindow) showSettings();
+        return;
       }
+      // Keep the active workspace visible while a modal <dialog> holds top-layer inertness.
+      if (document.querySelector("dialog[open]")) return;
       const module = modules[Number(event.key) - 1];
       if (module) {
         event.preventDefault();

@@ -1,6 +1,7 @@
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { listSeparator, type MessageValues, translate } from "../../src/i18n";
 import { warehouseName } from "../../src/ui/contract-names";
+import { backdropDismiss, useModalDialog } from "../../src/ui/dialog";
 import { DeleteRecord } from "./LabParts";
 import { symbolsOf, type ConditionSet } from "./research-storage";
 
@@ -27,6 +28,7 @@ export function dayRange(begin: string, end: string, storedBegin: string, stored
 export type ConditionStore<F> = {
   read: () => ConditionSet<F>;
   write: (conditions: ConditionSet<F>) => void;
+  subscribe?: (listener: () => void) => () => void;
   // What the page uses with no saved set.
   defaults: () => F;
   // Suggested name when saving the current draft as a preset.
@@ -37,6 +39,17 @@ export type ConditionStore<F> = {
 // Working condition draft decoupled from explicitly saved benchmark presets.
 export function useConditions<F>(store: ConditionStore<F>, apply: (fields: F) => void) {
   const [conditions, setConditions] = useState(store.read);
+  const applyRef = useRef(apply);
+  applyRef.current = apply;
+  useEffect(() => {
+    if (!store.subscribe) return;
+    return store.subscribe(() => {
+      const next = store.read();
+      setConditions(next);
+      const preset = next.items.find(item => item.name === next.active);
+      applyRef.current(next.current ?? preset?.fields ?? store.defaults());
+    });
+  }, [store]);
   const activePreset = conditions.items.find(item => item.name === conditions.active);
   const currentFields = conditions.current ?? activePreset?.fields ?? store.defaults();
   const dirty = Boolean(activePreset && !store.same(currentFields, activePreset.fields));
@@ -242,19 +255,17 @@ function ConditionDialog<F extends { symbols: string }>({
   close: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
   const heading = useId();
   const [form, setForm] = useState(initial);
   const hasSymbols = symbolsOf(form.symbols).length > 0;
-  useLayoutEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    return () => element?.close();
-  }, []);
+  useModalDialog(dialog, true, () => headingRef.current?.focus());
   return (
     <dialog
       ref={dialog}
       className="lab-scope-dialog"
       aria-labelledby={heading}
+      onClick={backdropDismiss(close)}
       onCancel={event => {
         event.preventDefault();
         close();
@@ -269,7 +280,7 @@ function ConditionDialog<F extends { symbols: string }>({
         }}
       >
         {/* Focus starts here: the symbol field opens its list when focused. */}
-        <h2 id={heading} tabIndex={-1}>
+        <h2 ref={headingRef} id={heading} tabIndex={-1}>
           {title}
         </h2>
         <div className="lab-scope-fields">
@@ -315,18 +326,16 @@ function SavePresetDialog({
   const heading = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   const [label, setLabel] = useState(suggested);
-  useLayoutEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
+  useModalDialog(dialog, true, () => {
     inputRef.current?.focus();
     inputRef.current?.select();
-    return () => element?.close();
-  }, []);
+  });
   return (
     <dialog
       ref={dialog}
       className="lab-module-dialog"
       aria-labelledby={heading}
+      onClick={backdropDismiss(close)}
       onCancel={event => {
         event.preventDefault();
         close();

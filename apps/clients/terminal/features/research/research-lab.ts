@@ -134,10 +134,20 @@ export type RunConditions = ConditionSet<ScopeFields>;
 export const scopeOf = (form: RunForm) =>
   Object.fromEntries(scopeFields.map(field => [field, form[field]])) as ScopeFields;
 
+const conditionListeners = new Set<() => void>();
+
 export const readConditions = () => readConditionSet(conditionsKey, () => scopeOf(defaultForm()));
 
 export function saveConditions(conditions: RunConditions) {
   localStorage.setItem(conditionsKey, JSON.stringify(conditions));
+  for (const listener of conditionListeners) listener();
+}
+
+export function subscribeConditions(listener: () => void) {
+  conditionListeners.add(listener);
+  return () => {
+    conditionListeners.delete(listener);
+  };
 }
 
 // The form, on the working draft or active preset from the last session.

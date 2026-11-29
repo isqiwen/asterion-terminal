@@ -792,7 +792,9 @@ h2,
 
 /* A field reads its label above its control. */
 :where(.terminal-business)
-  :where(label):has(> :where(input:not([type="checkbox"], [type="radio"]), select, textarea)) {
+  :where(label:not(.lab-inline)):has(
+    > :where(input:not([type="checkbox"], [type="radio"]), select, textarea)
+  ) {
   display: inline-flex;
   flex-direction: column;
   gap: var(--space-1);
@@ -801,7 +803,7 @@ h2,
   font-size: var(--font-size-body);
 }
 :where(.terminal-business)
-  :where(label)
+  :where(label:not(.lab-inline))
   > :where(input:not([type="checkbox"], [type="radio"]), select, textarea) {
   min-width: 180px;
   color: var(--text);

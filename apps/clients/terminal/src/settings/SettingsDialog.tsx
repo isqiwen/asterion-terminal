@@ -1,4 +1,5 @@
-import { useId, useLayoutEffect, useRef, type ReactNode } from "react";
+import { useId, useRef, type ReactNode } from "react";
+import { backdropDismiss, useModalDialog } from "../ui/dialog";
 // A settings form opens over the list: adding or editing never moves the
 // items being looked at, and Escape or Cancel leaves them untouched.
 export function SettingsDialog({
@@ -16,16 +17,13 @@ export function SettingsDialog({
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useId();
-  useLayoutEffect(() => {
-    const value = dialog.current!;
-    value.showModal();
-    return () => value.close();
-  }, []);
+  useModalDialog(dialog);
   return (
     <dialog
       ref={dialog}
       className="service-action-dialog settings-dialog"
       aria-labelledby={heading}
+      onClick={backdropDismiss(onCancel, busy)}
       onCancel={event => {
         event.preventDefault();
         if (!busy) onCancel();

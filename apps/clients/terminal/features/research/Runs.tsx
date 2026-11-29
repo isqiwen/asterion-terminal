@@ -431,6 +431,10 @@ export function Runs(context: TerminalContext) {
         autoStart={shown.autoStart}
         back={back}
         openRun={id => setShown({ kind: "run", id })}
+        openSettings={() => context.openSettings("trading")}
+        openStrategy={strategyId =>
+          context.navigate("workspace.lab-strategies", { params: { openStrategy: strategyId } })
+        }
       />
     );
 

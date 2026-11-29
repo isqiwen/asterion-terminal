@@ -501,3 +501,46 @@ test("future-dated broker quotes report ahead-of-clock time rather than stale an
   expect(screen.getByRole("status").textContent).toContain("来源时间超前");
   expect((screen.getByRole("button", { name: /买1/ }) as HTMLButtonElement).disabled).toBe(true);
 });
+
+test("all-closable shortcut uses the selected SHFE close_today or close_yesterday bucket instead of total lots", () => {
+  const record = create(AccountSchema, {
+    id: "sim",
+    session: {
+      policyRevision: "p1",
+      policy: {
+        contracts: [
+          { instrument: { exchange: "SHFE", symbol: "rb2610" }, priceTick: { text: "1" } },
+        ],
+        limits: { maxOrderLots: { text: "10" }, maxContractLots: { text: "10" } },
+      },
+      positions: [
+        {
+          instrument: { exchange: "SHFE", symbol: "rb2610" },
+          side: Side.BUY,
+          todayLots: { text: "2" },
+          yesterdayLots: { text: "3" },
+        },
+      ],
+    },
+  });
+  render(
+    <OrderTicket
+      record={record}
+      snapshot={null}
+      busy={false}
+      accountName="sim"
+      confirm={false}
+      run={vi.fn()}
+      onSent={() => {}}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "平今" }));
+  expect(screen.getByLabelText("可开与可平手数").textContent).toContain("可平多 2 (今 2 / 昨 3)");
+  fireEvent.click(screen.getByRole("button", { name: "全部可平" }));
+  expect((screen.getByLabelText("委托手数") as HTMLInputElement).value).toBe("2");
+
+  fireEvent.click(screen.getByRole("button", { name: "平昨" }));
+  expect(screen.getByLabelText("可开与可平手数").textContent).toContain("可平多 3 (今 2 / 昨 3)");
+  fireEvent.click(screen.getByRole("button", { name: "全部可平" }));
+  expect((screen.getByLabelText("委托手数") as HTMLInputElement).value).toBe("3");
+});

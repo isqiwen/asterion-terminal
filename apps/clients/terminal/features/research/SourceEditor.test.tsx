@@ -231,3 +231,62 @@ test("source header offers duplicate-and-edit for read-only modules and two-clic
   fireEvent.click(screen.getByRole("button", { name: "确认删除 strategies/custom.py" }));
   expect(onDelete).toHaveBeenCalledTimes(1);
 });
+
+test("Mod+Enter runs without inserting a blank line and reverted edits clear zombie drafts so disk changes reload", async () => {
+  let diskContent = "alpha = 1";
+  const onRun = vi.fn();
+  vi.mocked(lab).mockImplementation(async operation => {
+    if (operation.case === "readSource")
+      return create(SourceSchema, { content: diskContent, readOnly: false }) as never;
+    return {} as never;
+  });
+  function Harness() {
+    const source = useSource("/research");
+    return (
+      <>
+        <button onClick={() => source.open("strategies/a.py")}>Open A</button>
+        <LabCentre source={source} repository="/research" changed={() => {}} onRun={onRun} />
+        <output>{JSON.stringify(source.drafts)}</output>
+      </>
+    );
+  }
+  render(
+    <WorkspaceDraftScope store={createWorkspaceDrafts()} namespace="zombie-draft">
+      <Harness />
+    </WorkspaceDraftScope>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Open A" }));
+  await waitFor(() => expect(document.querySelector(".cm-editor")).not.toBeNull());
+  const editor = EditorView.findFromDOM(document.querySelector(".cm-editor") as HTMLElement)!;
+
+  fireEvent.keyDown(editor.contentDOM, { key: "Enter", ctrlKey: true });
+  expect(onRun).toHaveBeenCalledTimes(1);
+  expect(editor.state.doc.toString()).toBe("alpha = 1");
+
+  // Type and revert back to disk content: zombie draft is cleared so external AI edits reload on focus.
+  act(() =>
+    editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: "alpha = 2" } }),
+  );
+  act(() =>
+    editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: "alpha = 1" } }),
+  );
+  expect(screen.getByRole("status").textContent).toBe("{}");
+
+  diskContent = "alpha = 99";
+  await act(async () => {
+    window.dispatchEvent(new Event("focus"));
+  });
+  await waitFor(() => expect(editor.state.doc.toString()).toBe("alpha = 99"));
+
+  // External disk change while holding unsaved local edits surfaces explicit conflict actions.
+  act(() =>
+    editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: "local = 1" } }),
+  );
+  diskContent = "external_ai = 2";
+  await act(async () => {
+    window.dispatchEvent(new Event("focus"));
+  });
+  expect(await screen.findByText("磁盘文件已在外部修改")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "加载磁盘版本" }));
+  expect(editor.state.doc.toString()).toBe("external_ai = 2");
+});

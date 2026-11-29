@@ -22,8 +22,15 @@
 .strategy-instance .futures-fields {
   margin-block: 0;
 }
+.strategy-instance .futures-fields > label:not(.checkbox) {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  color: var(--muted);
+  font-size: var(--font-size-body);
+}
 /* A published version's name and stamp need the widest field. */
-.strategy-instance form > fieldset > .futures-fields:first-child {
+.strategy-instance .strategy-head-fields {
   grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr);
 }
 .strategy-instance .futures-fields > .checkbox {
@@ -392,9 +399,4 @@
 .strategy-monitor tr[data-off] td.strategy-delta {
   color: var(--warning);
   font-weight: 600;
-}
-.strategy-card-note {
-  margin: 0;
-  font-size: var(--font-size-aux);
-  line-height: 1.45;
 }

@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useModalDialog } from "../../src/ui/dialog";
 import { useMarket } from "../../src/host/market";
 import { decimal, decimalText, groupedText, priceTone } from "../../src/bridge/decimal";
 import { Offset, Side } from "../../src/generated/asterion/common_pb";
@@ -128,12 +129,7 @@ export function OrderTicket({
   const submittingRef = useRef(false);
   const formRef = useRef<HTMLFormElement>(null);
   const confirmDialog = useRef<HTMLDialogElement>(null);
-  useLayoutEffect(() => {
-    if (pending === undefined) return;
-    const element = confirmDialog.current;
-    element?.showModal();
-    return () => element?.close();
-  }, [pending]);
+  useModalDialog(confirmDialog, pending !== undefined);
   const [order, setOrder] = useState<{
     contract: string;
     offset: keyof typeof offsetValues;
@@ -210,13 +206,6 @@ export function OrderTicket({
   }, [tradedKey, explicit, onContract, onDefaultContract]);
   const explicitBuckets = explicitCloseBuckets(snapshot, exchange);
   const session = record.session;
-  // Lots of the contract's long or short position free to close now.
-  const closable = (side: Side) => {
-    const position = session?.positions.find(
-      item => traded && key(item.instrument) === key(traded.instrument) && item.side === side,
-    );
-    return position && session ? closableLots(session, position, explicitBuckets).total : 0;
-  };
   const offset =
     order.offset === "open"
       ? "open"
@@ -225,6 +214,31 @@ export function OrderTicket({
           ? "close_today"
           : order.offset
         : "close";
+  // Lots of the contract's long or short position free to close now.
+  const closableBuckets = (side: Side) => {
+    const position = session?.positions.find(
+      item => traded && key(item.instrument) === key(traded.instrument) && item.side === side,
+    );
+    return position && session
+      ? closableLots(session, position, explicitBuckets)
+      : { today: 0, yesterday: 0, total: 0 };
+  };
+  const closable = (side: Side) => {
+    const buckets = closableBuckets(side);
+    if (!explicitBuckets || offset === "open") return buckets.total;
+    return offset === "close_today"
+      ? buckets.today
+      : offset === "close_yesterday"
+        ? buckets.yesterday
+        : buckets.total;
+  };
+  const formatClosable = (labelKey: string, side: Side) => {
+    const buckets = closableBuckets(side);
+    const active = closable(side);
+    if (explicitBuckets && buckets.today > 0 && buckets.yesterday > 0)
+      return `${t(labelKey, { n: active })} (${t("今 {t} / 昨 {y}", { t: buckets.today, y: buckets.yesterday })})`;
+    return t(labelKey, { n: active });
+  };
   const market = useMarket();
   const rows = market?.board.rows;
   const catalog = market?.board.catalog;
@@ -533,8 +547,8 @@ export function OrderTicket({
           <p className="ticket-capacity" aria-label={t("可开与可平手数")}>
             {[
               t("可开 {n}", { n: openableLots(session, key(traded.instrument)) }),
-              t("可平多 {n}", { n: closable(Side.BUY) }),
-              t("可平空 {n}", { n: closable(Side.SELL) }),
+              formatClosable("可平多 {n}", Side.BUY),
+              formatClosable("可平空 {n}", Side.SELL),
             ].join(" · ")}
           </p>
         )}
