@@ -13,11 +13,13 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "apps/services/common/python"))
 sys.path[:0] = [sys.argv.pop(1), sys.argv.pop(1), sys.argv.pop(1), str(Path(__file__).parent)]
 
-from asterion.common_pb2 import Decimal as WireDecimal, Instrument, Period  # noqa: E402
+from asterion import strategy_pb2, trading_pb2
+from asterion.common_pb2 import Decimal as WireDecimal, Instrument, Offset, Period, Side  # noqa: E402
 from asterion.strategy_pb2 import (  # noqa: E402
     Bar as WireBar,
     Bars as WireBars,
@@ -258,7 +260,8 @@ class PostCloseTest(unittest.TestCase):
         self._steps = steps
         self._orders = orders
         self._fills = fills
-        _write_trading_account(self.account_dir, instance, steps, orders, fills, closing_funds(replayed, cfg.deposit))
+        self.closes = closing_funds(replayed, cfg.deposit)
+        _write_trading_account(self.account_dir, instance, steps, orders, fills, self.closes)
         raw_bars = reconcile_diff.warehouse_contract_bars(
             replayed["data"], {"SHFE/rb/2026-05", "SHFE/rb/2026-10"}, 0, cfg.begin_day, cfg.end_day
         )
@@ -275,6 +278,62 @@ class PostCloseTest(unittest.TestCase):
                     instance.period, end_ms, instrument.exchange, instrument.symbol, bar.SerializeToString(),
                 ))
 
+    def test_remote_inspection_replays_frozen_source_and_reports_missing_close(self):
+        connection = "sim.1"
+        saved = self.root / "trading-connections"
+        saved.mkdir()
+        (saved / f"{connection}.json").write_text(json.dumps({"id": connection, "instance": "sim"}))
+        shutil.copytree(self.repo, self.lab_dir / "sources/run-bt-1-frozen")
+        shutil.rmtree(self.repo)
+        with sqlite3.connect(self.account_dir / "strategies/bars.sqlite") as conn:
+            bars = [WireBar.FromString(row[0]) for row in conn.execute("SELECT bar FROM bars ORDER BY end_ms")]
+        shutil.rmtree(self.account_dir)
+        days = [c["trading_day"] for c in self.closes]
+        by_day = {c["trading_day"]: trading_pb2.DayClose(**c) for c in self.closes}
+        manifest = strategy_pb2.Manifest(name=self._instance.package_name, version=self._instance.package_version,
+                                         research=strategy_pb2.ResearchRun(run_id="bt-1"))
+
+        def read(operation, **kw):
+            if operation == "get_health":
+                return trading_pb2.Health(protocol=post_close.post_close_trading.TRADING_PROTOCOL)
+            if operation == "get_account":
+                return trading_pb2.Account(id="sim")
+            if operation == "list_strategy_runs":
+                return trading_pb2.StrategyRuns(runs=[dict(id=self._instance.id,
+                                               first_day=days[0], last_day=days[-1])])
+            if operation == "get_strategies":
+                return trading_pb2.Strategies(packages=[manifest])
+            if operation == "get_strategy_run":
+                return trading_pb2.StrategyRun(configuration=self._instance,
+                    steps=[dict(input=batch, decision=decision) for seq, batch, decision in self._steps
+                           if seq > kw["after_sequence"]][:kw["limit"]])
+            if operation == "get_recorded_bars":
+                return trading_pb2.RecordedBars(bars=[b for b in bars if b.instrument == kw["instrument"]
+                                            and b.end_ms > kw["after_end_ms"]][:kw["limit"]])
+            self.assertEqual(operation, "get_day")
+            self.assertTrue(kw["settled_only"])
+            day = kw.get("trading_day", "")
+            fills = [trading_pb2.Trade(id=f["id"], instrument=Instrument(exchange=f["venue"], symbol=f["symbol"]),
+                     strategy_instance=self._instance.id, trading_day=day, price=_wdec(f["price"]),
+                     lots=_wdec(f["quantity"]), side=Side.Value("SIDE_" + f["side"].upper()),
+                     offset=Offset.Value("OFFSET_" + f["offset"].upper())) for f in self._fills if f["trading_day"] == day]
+            return trading_pb2.Day(trading_days=days, total=len(fills), close=by_day.get(day),
+                                  trades=fills[kw.get("offset", 0):][:kw["limit"]])
+
+        opts = dict(connections=[connection], skip_audit=True, lab_dir=self.lab_dir, terminal_data=self.root,
+                    version_id=self.version.identity, begin_day=days[0], end_day=days[-1])
+        with patch.object(post_close.post_close_trading.TradingReader, "read", side_effect=read):
+            report = post_close.run_inspection(**opts)
+            self.assertTrue(report["ok"], report["headline"])
+            self.assertEqual(report["accounts"][0]["metadata"]["run_id"], "bt-1")
+            daily = post_close.run_inspection(**dict(opts, begin_day=days[-1], end_day=days[-1]))
+            self.assertTrue(daily["ok"], daily["accounts"])
+            self.assertEqual(daily["accounts"][0]["summary"]["account"]["matched_days"], [days[-1]])
+            del by_day[days[-1]]
+            report = post_close.run_inspection(**opts)
+            self.assertFalse(report["ok"])
+            self.assertIn(f"柜台缺日 {days[-1]}", report["headline"])
+
     def test_clean_inspection_and_always_notify(self):
         recorder = _WebhookRecorder()
         self.addCleanup(recorder.close)
@@ -290,11 +349,14 @@ class PostCloseTest(unittest.TestCase):
                 "--strategy-source", str(self.repo),
                 "--webhook-url", secret_url,
                 "--output", str(out_path),
+                "--report-dir", str(self.root / "reports"),
             ])
         self.assertEqual(ctx.exception.code, 0)
         raw_out = out_path.read_text(encoding="utf-8")
         self.assertNotIn("secret-token-xyz", raw_out)
         report = json.loads(raw_out)
+        archive = self.root / "reports" / f"{report['time_ms']}.json"
+        self.assertEqual(archive.read_text(), raw_out)
         self.assertTrue(report["ok"], report)
         self.assertTrue(report["audit"]["ok"])
         self.assertTrue(report["accounts"][0]["ok"])

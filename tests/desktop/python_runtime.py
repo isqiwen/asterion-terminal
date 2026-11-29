@@ -68,7 +68,7 @@ class Startup(unittest.TestCase):
             for version, commit, protocol in (("1.2.3", "abc123", "abc"), ("1.2.4", "def456", "def")):
                 (source / "repository.py").write_text(f"# {commit}\n")
                 (self.build / "product.json").write_text(json.dumps({
-                    "version": version, "commit": commit, "warehouse_protocol": protocol}))
+                    "version": version, "commit": commit, "warehouse_protocol": protocol, "trading_protocol": "trade-" + protocol}))
                 runtime.ensure(self.build)
                 packaged = destination / "app/asterion_lab"
                 self.assertEqual((packaged / "repository.py").read_text(), f"# {commit}\n")
@@ -76,6 +76,7 @@ class Startup(unittest.TestCase):
                 exec((packaged / "version.py").read_text(), values)
                 self.assertEqual((values["VERSION"], values["COMMIT"]), (version, commit))
                 self.assertEqual(values["WAREHOUSE_PROTOCOL"], protocol)
+                self.assertEqual(values["TRADING_PROTOCOL"], "trade-" + protocol)
             prepare.assert_not_called()
             manifest.assert_called_once_with()
 

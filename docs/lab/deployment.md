@@ -58,3 +58,22 @@ Lab 以 `python3 -I -B -m asterion_lab` 启动，由 `LabSupervisor` 统一传�
 | 本机备份 | 关闭 Terminal 并确认 Lab 退出后，备份策略目录、运行记录与源码副本 |
 
 完整冷备范围见[备份与恢复](../services.md#备份与恢复)。排查异常依次查看研究状态、通知中心诊断与 `lab/logs/`；若涉及读数故障，同步核对 Warehouse 连接状态与目标版本是否可读。
+
+## 无人值守盘后巡检
+
+在常开的 Linux x86_64 主机上使用同一用户完成 Terminal 运行时安装、Warehouse 与 Trading 配对，并在该用户的 Lab 保存已发布策略的研究运行和冻结源码。巡检按账户实例分页读取 Trading 的录制 K 线、决策、成交和日结，用本次 Warehouse 的固定版本复跑。报告记录数据版本、研究运行及实例。桌面窗口和 Lab 服务均可关闭。
+
+Linux 安装包的 `/opt/Asterion Terminal/resources/systemd/` 附带系统单元。在巡检主机以运行 Terminal 的普通用户执行以下命令，先将示例中的 `sim` 替换成已保存的 Trading 连接 ID。Webhook 使用该主机的加密凭据。
+
+```sh
+units='/opt/Asterion Terminal/resources/systemd'
+sudo install -m 0644 "$units"/asterion-post-close@.* /etc/systemd/system/
+sudo install -d -m 0755 /etc/asterion
+printf '%s\n' 'ASTERION_TRADING_CONNECTION=sim' | sudo tee "/etc/asterion/post-close-$USER.conf" >/dev/null
+sudo install -d -m 0700 /etc/credstore.encrypted
+systemd-ask-password '盘后告警 Webhook' | sudo systemd-creds encrypt --name=alert_webhook_url - "/etc/credstore.encrypted/asterion-post-close-$USER"
+sudo systemctl daemon-reload
+sudo systemctl enable --now "asterion-post-close@$USER.timer"
+```
+
+周二至周六北京时间 07:30 检查前一日，给 Warehouse 的 06:00 更新留出时间。以固定版本交易日历判断休市；缺日历、缺录制、缺冻结源码或账户对不上均记为异常。完整 JSON 留在 `~/.local/share/asterion/lab/post-close/reports/`，通过 `journalctl -u "asterion-post-close@$USER.service"` 查运行与投递结果。主机停机跨过多个执行日时，在上述运行时中使用 `--begin-day` 和 `--end-day` 指定漏查的日期补验。

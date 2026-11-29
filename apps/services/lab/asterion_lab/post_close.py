@@ -17,7 +17,8 @@ import time
 import urllib.error
 import urllib.request
 
-from asterion_lab import audit, reconcile
+from asterion_lab import audit, post_close_trading, reconcile
+from asterion_lab.warehouse import write_durably
 from asterion_lab.warehouse_client import Dataset, Endpoint
 
 
@@ -125,25 +126,26 @@ def _normalize_lab_root(lab_dir: Path) -> Path:
 
 
 def _alert_digest(audit_report: dict | None, account_results: list[dict]) -> str:
-    fingerprint = {
-        "audit": None if audit_report is None else {
-            "ok": audit_report.get("ok"),
-            "dataset_version": audit_report.get("dataset_version", ""),
-            "summary": audit_report.get("summary"),
-            "error": audit_report.get("error", ""),
-        },
-        "accounts": [
-            {
-                "account": item["account"],
-                "ok": item["ok"],
-                "skipped": item.get("skipped", False),
-                "instance_id": item.get("instance_id", ""),
-                "summary": item.get("summary"),
-                "error": item.get("error", ""),
-            }
-            for item in account_results
-        ],
-    }
+    audit_issue = None
+    if audit_report and not audit_report["ok"]:
+        audit_issue = {key: audit_report[key] for key in (
+            "error", "missing_daily_days", "missing_settlement_days", "missing_minute_days",
+            "volume_mismatches", "price_anomalies", "open_interest_anomalies",
+        ) if audit_report.get(key)}
+    issues = []
+    for item in account_results:
+        if item["ok"]:
+            continue
+        issue = {key: item[key] for key in ("account", "instance_id", "error") if key in item}
+        if report := item.get("report"):
+            for key in ("bar_diffs", "recorded_bar_diffs", "decision_diffs", "fill_diffs", "account_diffs"):
+                if report[key]:
+                    issue[key] = report[key]
+            for key in ("missing_in_live", "missing_in_backtest"):
+                if missing := report["summary"]["account"][key]:
+                    issue[key] = missing
+        issues.append(issue)
+    fingerprint = {"audit": audit_issue, "accounts": issues}
     raw = json.dumps(fingerprint, sort_keys=True, ensure_ascii=False).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()
 
@@ -161,10 +163,7 @@ def _read_state_digest(state_file: Path | None) -> str:
 def _write_state_digest(state_file: Path | None, digest: str):
     if state_file is None:
         return
-    state_file.parent.mkdir(parents=True, exist_ok=True)
-    tmp = state_file.with_name(f".{state_file.name}.tmp.{os.getpid()}")
-    tmp.write_text(json.dumps({"last_alert_digest": digest}, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, state_file)
+    write_durably(state_file, json.dumps({"last_alert_digest": digest}).encode())
 
 
 def _build_headline_and_details(audit_report: dict | None, account_results: list[dict]) -> tuple[str, dict]:
@@ -196,6 +195,8 @@ def _build_headline_and_details(audit_report: dict | None, account_results: list
     acct_details = []
     for item in account_results:
         entry = {"account": item["account"], "ok": item["ok"]}
+        if item.get("instance_id"):
+            entry["instance_id"] = item["instance_id"]
         if item.get("skipped"):
             entry["skipped"] = True
             entry["reason"] = item.get("reason", "")
@@ -204,10 +205,14 @@ def _build_headline_and_details(audit_report: dict | None, account_results: list
             issues.append(f"账户 {item['account']} 对账失败({item['error']})")
         else:
             s = item["summary"]
-            entry["instance_id"] = item["instance_id"]
             entry["bars_ok"] = s["bars"]["ok"]
             entry["decisions_ok"] = s["decisions"]["ok"]
             entry["fills_ok"] = s["fills"]["ok"]
+            coverage = s["account"]
+            entry["settlement"] = {key: coverage[key] for key in
+                                   ("matched_days", "pending_days", "missing_in_live", "missing_in_backtest")}
+            if coverage["pending_days"]:
+                issues.append(f"账户 {item['account']} 待结算 " + ", ".join(coverage["pending_days"]))
             if s["fills"].get("mean_slippage_ticks") is not None:
                 entry["mean_slippage_ticks"] = s["fills"]["mean_slippage_ticks"]
                 entry["p90_slippage_ticks"] = s["fills"]["p90_slippage_ticks"]
@@ -217,6 +222,11 @@ def _build_headline_and_details(audit_report: dict | None, account_results: list
                     diffs.append("K线差异")
                 if not s["decisions"]["ok"]:
                     diffs.append("决策差异")
+                if not coverage["ok"]:
+                    diffs.append("资金结算差异")
+                    for key, label in (("missing_in_live", "柜台缺日"), ("missing_in_backtest", "回放缺日")):
+                        if coverage[key]:
+                            diffs.append(label + " " + ", ".join(coverage[key]))
                 if not s["fills"]["ok"]:
                     diffs.append("成交/滑点差异")
                 issues.append(f"账户 {item['account']}({item['instance_id']}) 对账异常: " + ", ".join(diffs))
@@ -224,8 +234,29 @@ def _build_headline_and_details(audit_report: dict | None, account_results: list
     if acct_details:
         details["accounts"] = acct_details
 
-    headline = "；".join(issues) if issues else "Warehouse 数据与全部账户对账正常"
+    if issues:
+        headline = "；".join(issues)
+    elif account_results and all(item.get("skipped") for item in account_results):
+        headline = "账户对账已跳过：" + "，".join(item["reason"] for item in account_results)
+    else:
+        headline = "巡检通过"
     return headline, details
+
+
+def _report_entry(report):
+    return {"instance_id": report["metadata"]["instance_id"], "ok": report["ok"],
+            "metadata": report["metadata"], "summary": report["summary"], "report": report}
+
+
+def _open_on(dataset, version, day):
+    observed = []
+    for key in version.keys("calendar", begin=day, end=day):
+        rows = dataset.read(version, key)
+        observed.extend(is_open for date, is_open in rows.select("day", "open").iter_rows()
+                        if str(date) == day)
+    if not observed:
+        raise ValueError(f"Warehouse has no exchange calendar for {day}")
+    return any(observed)
 
 
 def run_inspection(
@@ -247,6 +278,8 @@ def run_inspection(
     oi_jump_ratio: Decimal = Decimal("5"),
     min_oi: Decimal = Decimal("100"),
     accounts: list[tuple[Path, str, str]] | None = None,
+    connections: list[str] | None = None,
+    previous_day: bool = False,
     strategy_source: Path | None = None,
     allow_no_instance: bool = False,
     deposit: Decimal = Decimal("1000000"),
@@ -262,15 +295,23 @@ def run_inspection(
 ) -> dict:
     """Execute post-close Warehouse audit, Trading reconciliation, and optional alert push."""
     account_list = list(accounts or ())
-    if skip_audit and not account_list:
+    if skip_audit and not (account_list or connections):
         raise ValueError("nothing to inspect: enable audit or specify at least one --trading-account")
     if not skip_audit and warehouse_dir is None and lab_dir is None:
         raise ValueError("audit requires --warehouse-dir or --lab-dir")
+    if connections and (terminal_data is None or lab_dir is None):
+        raise ValueError("remote inspection requires --terminal-data and --lab-dir")
     if account_list and lab_dir is None:
         raise ValueError("--lab-dir is required when --trading-account is specified")
     if recent_days < 0:
         raise ValueError("--recent-days must be nonnegative")
 
+    if previous_day:
+        if begin_day or end_day or recent_days:
+            raise ValueError("--previous-day supplies both date bounds")
+        beijing = datetime.timezone(datetime.timedelta(hours=8))
+        day = (today or datetime.datetime.now(beijing).date()) - datetime.timedelta(days=1)
+        begin_day = end_day = day.isoformat()
     eff_begin = begin_day
     if not eff_begin and recent_days > 0:
         ref_day = today or datetime.date.today()
@@ -326,11 +367,7 @@ def run_inspection(
             account_results.append({
                 "account": account_name,
                 "path": str(account_path),
-                "instance_id": rec["metadata"]["instance_id"],
-                "ok": rec["ok"],
-                "metadata": rec["metadata"],
-                "summary": rec["summary"],
-                "report": rec,
+                **_report_entry(rec),
             })
         except FileNotFoundError as err:
             if allow_no_instance and not instance_id and "instance.pb" in str(err):
@@ -355,6 +392,41 @@ def run_inspection(
                 "ok": False,
                 "error": str(err),
             })
+
+    pinned = version_id or (audit_report or {}).get("dataset_version", "")
+    for connection in connections or ():
+        try:
+            dataset = Dataset(lab_root, history=endpoint)
+            version = dataset.version(pinned) if pinned else dataset.current()
+            pinned = version.identity
+            if previous_day and not _open_on(dataset, version, eff_begin):
+                account_results.append({"account": connection, "ok": True, "skipped": True,
+                                        "reason": f"{eff_begin} 休市", "dataset_version": pinned})
+                continue
+            reader = post_close_trading.TradingReader(terminal_data, connection)
+            runs = [run for run in reader.read("list_strategy_runs").runs
+                    if (not eff_begin or run.last_day >= eff_begin or run.active)
+                    and (not end_day or not run.first_day or run.first_day <= end_day)]
+            if not runs:
+                raise ValueError("指定日期没有策略运行记录")
+            packages = reader.read("get_strategies").packages
+            for run in runs:
+                try:
+                    report = post_close_trading.read_instance(
+                        reader, lab_root, run.id, packages, dataset=dataset, dataset_version=pinned,
+                        begin_day=eff_begin, end_day=end_day, price_tol=price_tol,
+                        volume_tol=reconcile_volume_tol, weight_tol=weight_tol, fill_price_tol=fill_price_tol,
+                    )
+                    entry = _report_entry(report)
+                    if previous_day and not report["summary"]["account"]["days"]:
+                        entry.update(ok=False, error="没有已核对的可执行交易日")
+                    account_results.append({"account": connection, **entry})
+                except Exception as err:
+                    account_results.append({"account": connection, "instance_id": run.id,
+                                            "dataset_version": pinned, "ok": False, "error": str(err)})
+        except Exception as err:
+            account_results.append({"account": connection, "dataset_version": pinned,
+                                    "ok": False, "error": str(err)})
 
     overall_ok = (audit_report is None or bool(audit_report["ok"])) and all(
         item["ok"] for item in account_results
@@ -405,6 +477,7 @@ def run_inspection(
         "time_ms": int(time.time() * 1000),
         "begin_day": eff_begin,
         "end_day": end_day,
+        "dataset_version": pinned,
         "headline": headline,
         "alert_digest": digest,
         "audit": audit_report,
@@ -455,6 +528,9 @@ def main(argv=None):
     parser.add_argument("--begin-day", default="", help="Start day YYYY-MM-DD")
     parser.add_argument("--end-day", default="", help="End day YYYY-MM-DD")
     parser.add_argument("--recent-days", type=int, default=0, help="Inspect the last N calendar days if --begin-day omitted")
+    parser.add_argument("--previous-day", action="store_true", help="Inspect the previous Beijing calendar day")
+    parser.add_argument("--trading-connection", action="append", help="Saved Terminal Trading connection id, repeatable")
+    parser.add_argument("--report-dir", type=Path, help="Keep dated inspection reports under this directory")
     parser.add_argument("--skip-audit", action="store_true", help="Skip Warehouse data quality audit")
     parser.add_argument("--volume-tol", default="0", help="Allowed absolute minute-vs-daily volume diff")
     parser.add_argument("--volume-rel-tol", default="0", help="Allowed relative minute-vs-daily volume diff")
@@ -502,6 +578,8 @@ def main(argv=None):
         oi_jump_ratio=Decimal(args.oi_jump_ratio),
         min_oi=Decimal(args.min_oi),
         accounts=accounts,
+        connections=args.trading_connection,
+        previous_day=args.previous_day,
         strategy_source=args.strategy_source,
         allow_no_instance=args.allow_no_instance,
         deposit=Decimal(args.deposit),
@@ -514,9 +592,11 @@ def main(argv=None):
         state_file=args.state_file,
     )
     print(format_report(report))
-    if args.output is not None:
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    outputs = [args.output] if args.output else []
+    if args.report_dir:
+        outputs.append(args.report_dir / f"{report['time_ms']}.json")
+    for path in outputs:
+        write_durably(path, (json.dumps(report, indent=2, ensure_ascii=False) + "\n").encode())
     delivery_failed = report["webhook"]["status"] == "failed"
     sys.exit(0 if (report["ok"] and not delivery_failed) else 1)
 

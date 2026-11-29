@@ -1,0 +1,9 @@
+[Unit]
+Description=Inspect the preceding Asterion trading day for %i
+
+[Timer]
+OnCalendar=Tue..Sat *-*-* 07:30:00 Asia/Shanghai
+Persistent=true
+
+[Install]
+WantedBy=timers.target

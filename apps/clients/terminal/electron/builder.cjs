@@ -44,6 +44,7 @@ module.exports = {
     { from: "../dist", to: "dist" },
   ],
   extraResources: [
+    ...(!mac ? [{ from: "apps/services/lab/systemd", to: "systemd" }] : []),
     { from: "build/electron-resources/crash", to: "crash" },
     // The Python runtime is installed at the first launch from this manifest;
     // the application ships only its own Python code beside it.

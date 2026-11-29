@@ -100,6 +100,7 @@ def application_code(build: Path, target: Path):
         (prepared / "asterion_lab/version.py").write_text(
             f"VERSION = {product['version']!r}\n"
             f"COMMIT = {product['commit']!r}\n"
+            f"TRADING_PROTOCOL = {product['trading_protocol']!r}\n"
             f"WAREHOUSE_PROTOCOL = {product['warehouse_protocol']!r}\n")
         publish_tree(prepared, target)
 

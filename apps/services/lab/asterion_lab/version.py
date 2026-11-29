@@ -10,3 +10,6 @@ _proto = _root / "protocol/proto/asterion"
 WAREHOUSE_PROTOCOL = hashlib.sha256(
     (_proto / "common.proto").read_bytes() + (_proto / "warehouse.proto").read_bytes()
 ).hexdigest()[:12]
+TRADING_PROTOCOL = hashlib.sha256(
+    b"".join((_proto / f"{schema}.proto").read_bytes() for schema in ("common", "strategy", "trading"))
+).hexdigest()[:12]
