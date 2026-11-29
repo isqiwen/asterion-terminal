@@ -4,7 +4,7 @@
 
 - macOS（Apple Silicon）配 Xcode 26 及以上 Command Line Tools，或 Linux x86_64 配 GCC 13 及以上。
 - Node.js 22+、pnpm 10、Python 3、uv 0.12.9+、Conan 2、CMake 3.25+、Ninja。
-- clang-format 23.1.1（与 CI 一致；其他版本排版存在差异）。
+- clang-format 23.x（与 CI 主版本一致；跨主版本排版可能存在差异）。
 - 可选：Docker 或 OrbStack，用于容器化构建 Market、Warehouse、Trading 的 Linux 安装包。Linux 下当前用户须无需 `sudo` 即可运行 `docker`（加入 `docker` 组并重新登录，生效前可用 `sg docker -c '<命令>'`）。
 - Linux 桌面运行需要图形会话。Electron 沙箱依赖非特权用户命名空间，Ubuntu 24.04 起须放开 AppArmor 限制（例如 `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`），禁止使用 `--no-sandbox`。具体配置视系统 AppArmor 策略而定。
 

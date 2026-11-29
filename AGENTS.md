@@ -65,7 +65,7 @@ targets = size_targets(equity, weights);
 - Durable files go through `system/durable_file.hpp`.
 - `tests/trading/fixtures/record-format/` pins the trading record format. Change that format only on purpose: regenerate the fixture with its disabled generator test and state in the commit that accounts need a fresh record.
 - CMake targets live in their module's `CMakeLists.txt`; names use underscores. Dependencies are locked with Conan and pnpm.
-- Format with `pnpm run format` (clang-format 23.1.1 and Prettier).
+- Format with `pnpm run format` (clang-format 23.x and Prettier).
 - UI text goes through `src/i18n`; Chinese and English change together.
 - **UI: interface is expression**: convey state, hierarchy, and affordances through layout, alignment, visual encoding (color, bars, spacing), and live feedback—not prose.
   - No tutorial hints, "click X on the right" directions, or labels that duplicate placeholders/tooltips; empty states are a single status line (plus direct action if needed).

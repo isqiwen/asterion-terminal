@@ -318,7 +318,10 @@ export function TradingAccountsProvider({
         if (stopped || isDeselectedService(reason)) return;
         if (!failing.has(id)) {
           failing.add(id);
-          notify(reason, { namespace: "asterion.terminal.trading" });
+          notify(reason, {
+            namespace: "asterion.terminal.trading",
+            onClick: openAccountRef.current ? () => openAccountRef.current?.(id) : undefined,
+          });
         }
         let emergency: EmergencyState | undefined;
         if (isProtocolMismatch(reason)) {

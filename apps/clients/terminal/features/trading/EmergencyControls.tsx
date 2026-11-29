@@ -100,7 +100,7 @@ export function EmergencyControls({
   };
 
   return (
-    <section aria-label={t("紧急安全控制")}>
+    <section className="ctp-emergency" aria-label={t("紧急安全控制")}>
       <div className="ctp-identity" data-real={real || undefined}>
         <strong>{[account.instance, state.accountId].filter(Boolean).join(" · ")}</strong>
         {real && <Tag danger>{t("真实资金")}</Tag>}
@@ -155,49 +155,50 @@ export function EmergencyControls({
           )}
         </div>
       </div>
-      <p className="alert" role="alert">
-        {t("交易服务与 Terminal 的协议不一致，常规业务已禁用；仍可执行紧急制动。")}
-      </p>
       {state.workingOrders.length > 0 ? (
-        <table aria-label={t("CTP 委托记录")}>
-          <thead>
-            <tr>
-              <th scope="col">{t("合约")}</th>
-              <th scope="col">{t("方向 / 开平")}</th>
-              <th scope="col" className="numeric">
-                {t("委托手数")}
-              </th>
-              <th scope="col" className="numeric">
-                {t("限价")}
-              </th>
-              <th scope="col">{t("操作")}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {state.workingOrders.map(order => (
-              <tr key={order.id}>
-                <td>{`${order.exchange}.${order.symbol}`}</td>
-                <td className={order.side === "buy" ? "ctp-up" : "ctp-down"}>
-                  {`${order.side === "buy" ? t("买入") : t("卖出")} / ${t(offsetLabels[order.offset] ?? "平仓")}`}
-                </td>
-                <td className="numeric">{order.lots}</td>
-                <td className="numeric">{order.price}</td>
-                <td>
-                  <button
-                    type="button"
-                    className="danger-quiet"
-                    disabled={cancelling.includes(order.id)}
-                    onClick={() => void cancelOrder(order.id)}
-                  >
-                    {t("撤单")}
-                  </button>
-                </td>
+        <div className="ctp-emergency-body">
+          <table aria-label={t("CTP 委托记录")}>
+            <thead>
+              <tr>
+                <th scope="col">{t("合约")}</th>
+                <th scope="col">{t("方向 / 开平")}</th>
+                <th scope="col" className="numeric">
+                  {t("委托手数")}
+                </th>
+                <th scope="col" className="numeric">
+                  {t("限价")}
+                </th>
+                <th scope="col">{t("操作")}</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {state.workingOrders.map(order => (
+                <tr key={order.id}>
+                  <td>{`${order.exchange}.${order.symbol}`}</td>
+                  <td className={order.side === "buy" ? "ctp-up" : "ctp-down"}>
+                    {`${order.side === "buy" ? t("买入") : t("卖出")} / ${t(offsetLabels[order.offset] ?? "平仓")}`}
+                  </td>
+                  <td className="numeric">{order.lots}</td>
+                  <td className="numeric">{order.price}</td>
+                  <td>
+                    <button
+                      type="button"
+                      className="danger-quiet"
+                      disabled={cancelling.includes(order.id)}
+                      onClick={() => void cancelOrder(order.id)}
+                    >
+                      {t("撤单")}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       ) : (
-        <p className="subtle">{t("暂无委托")}</p>
+        <div className="workspace-empty">
+          <p>{t("暂无委托")}</p>
+        </div>
       )}
     </section>
   );

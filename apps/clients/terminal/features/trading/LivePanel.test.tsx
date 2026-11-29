@@ -943,9 +943,9 @@ test("protocol mismatch disables routine trading while keeping stop strategy, ca
   });
 
   show("emergency-mismatch");
-  expect(
-    await screen.findByText(/交易服务与 Terminal 的协议不一致，常规业务已禁用；仍可执行紧急制动。/),
-  ).toBeTruthy();
+  const emergency = await screen.findByRole("region", { name: "紧急安全控制" });
+  expect(within(emergency).getByText("紧急控制模式")).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.queryByRole("textbox", { name: "委托手数" })).toBeNull();
 
   fireEvent.click(button("停止策略并撤单"));

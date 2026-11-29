@@ -273,7 +273,6 @@
   "硬风控已触发，暂停新增开仓：{items}": "Hard risk limit triggered; new opening orders paused: {items}",
   "紧急安全控制": "Emergency safety controls",
   "紧急控制模式": "Emergency mode",
-  "交易服务与 Terminal 的协议不一致，常规业务已禁用；仍可执行紧急制动。": "Trading and Terminal protocols differ. Routine operations are disabled; emergency braking remains available.",
   "账户概览": "Account overview",
   "当日盈亏": "Today's P&L",
   "保证金占用率": "Margin usage",
