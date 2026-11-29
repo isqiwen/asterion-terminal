@@ -530,7 +530,8 @@ jobs:
         if: failure() && matrix.sanitizer == 'thread'
         run: |
           find "$RUNNER_TEMP" -maxdepth 1 -name 'asterion-tsan.*' -exec cat {} +
+          sudo apt-get update -qq && sudo apt-get install -y gdb
           for core in "$RUNNER_TEMP"/asterion-core.*; do
             test -f "$core" || continue
-            gdb --batch -ex 'thread apply all bt 12' -c "$core"
+            gdb --batch -ex 'thread apply all bt 12' build/Debug/asterion_warehouse -c "$core"
           done
