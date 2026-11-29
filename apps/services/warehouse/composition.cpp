@@ -1,8 +1,11 @@
 #include "composition.hpp"
 #include "contract_dates.hpp"
+#include <fstream>
 #include <map>
 #include <memory>
 #include <set>
+#include <sstream>
+#include <stdexcept>
 
 namespace asterion::warehouse {
 namespace {
@@ -63,12 +66,43 @@ SourceVersions source_versions(const std::filesystem::path& data)
     return versions;
 }
 
+Quarantine load_quarantine(const std::filesystem::path& data)
+{
+    const auto path = data / "acquisition/quarantine.txt";
+    Quarantine result;
+    if (!std::filesystem::exists(path))
+        return result;
+    std::ifstream input(path);
+    if (!input)
+        throw std::runtime_error("cannot read warehouse quarantine file: " + path.string());
+    std::string line;
+    std::size_t line_no = 0;
+    while (std::getline(input, line)) {
+        ++line_no;
+        if (const auto hash = line.find('#'); hash != std::string::npos)
+            line.erase(hash);
+        std::istringstream tokens(line);
+        std::string provider, key, extra;
+        if (!(tokens >> provider))
+            continue;
+        if (!(tokens >> key) || (tokens >> extra))
+            throw std::invalid_argument(
+                "invalid quarantine entry at " + path.string() + ":" + std::to_string(line_no)
+                + " (expected: <provider> <partition_key>)");
+        require_provider(provider);
+        require_key(key);
+        result.emplace(std::move(provider), std::move(key));
+    }
+    return result;
+}
+
 Version compose(
     const std::filesystem::path& data,
     Store& unified,
     const SourceVersions& versions,
     SourceCache& sources)
 {
+    const auto quarantined = load_quarantine(data);
     auto writer = unified.writer();
     writer.clear();
     for (const auto* table :
@@ -136,9 +170,12 @@ Version compose(
             const auto& version = source.version;
             for (auto at = version.partitions.lower_bound(prefix);
                 at != version.partitions.end() && at->first.starts_with(prefix);
-                ++at)
+                ++at) {
+                if (quarantined.contains({provider, at->first}))
+                    continue;
                 if (taken.insert(at->first).second)
                     writer.adopt(at->first, *source.store, version);
+            }
         }
     }
     const auto& catalogue = sources.at("tushare");

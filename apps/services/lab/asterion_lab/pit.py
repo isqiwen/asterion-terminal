@@ -1,9 +1,13 @@
 """Point-in-time (PIT) alignment for exchange fundamental and member-position tables.
 
 Exchange post-close reports (warehouse_receipts, member_positions, inventory)
-dated `report_day` are compiled after the 15:00 Beijing close. A report becomes
-visible only on bars completing strictly after 15:00 on `report_day` AND at or
-after `published_ms` when recorded, preventing same-day close lookahead.
+dated `report_day` are compiled after the exchange's daytime close (15:15 Beijing
+for CFFEX treasury futures, 15:00 Beijing for commodity exchanges). When a source
+records `published_ms`, visibility starts at `max(published_ms, close + 1ms)`.
+When `published_ms` is absent, visibility falls back to a conservative per-exchange
+post-close release cutoff (18:00 Beijing, after exchange settlement compilation and
+before the 21:00 night session open), preventing same-day intraday or CFFEX 15:15
+lookahead while keeping next-day daily and night-session bars consistent.
 """
 from bisect import bisect_right
 import datetime
@@ -13,9 +17,28 @@ import math
 import polars as pl
 
 _EPOCH_ORDINAL = 719163
+_BEIJING_OFFSET_MS = 8 * 3_600_000
 _SUMMARY_PATTERN = "合计|总计|小计"
 _DAILY_MAX_AGE_DAYS = 14
 _WEEKLY_MAX_AGE_DAYS = 21
+
+# Daytime market close (Beijing hour, minute) per exchange.
+EXCHANGE_CLOSE_BEIJING: dict[str, tuple[int, int]] = {
+    "SHFE": (15, 0),
+    "INE": (15, 0),
+    "DCE": (15, 0),
+    "CZCE": (15, 0),
+    "GFEX": (15, 0),
+    "CFFEX": (15, 15),
+}
+
+# Conservative default post-close release cutoff (Beijing hour, minute) when `published_ms` is absent.
+DEFAULT_RELEASE_BEIJING: dict[tuple[str, str], tuple[int, int]] = {
+    (exchange, table): (18, 0)
+    for exchange in EXCHANGE_CLOSE_BEIJING
+    for table in ("warehouse_receipts", "member_positions", "inventory")
+}
+_FALLBACK_RELEASE_BEIJING = (18, 0)
 
 
 @functools.lru_cache(maxsize=8192)
@@ -23,15 +46,25 @@ def _day_ordinal(day: str) -> int:
     return datetime.date.fromisoformat(day).toordinal()
 
 
-def _close_ms(day: datetime.date) -> int:
-    return (day.toordinal() - _EPOCH_ORDINAL) * 86_400_000 + 7 * 3_600_000
+def _beijing_ms(day: datetime.date, hour: int, minute: int) -> int:
+    utc_midnight_ms = (day.toordinal() - _EPOCH_ORDINAL) * 86_400_000
+    return utc_midnight_ms + (hour * 60 + minute) * 60_000 - _BEIJING_OFFSET_MS
 
 
-def _available_ms(day: datetime.date, published_ms) -> int:
-    post_close = _close_ms(day) + 1
+def _close_ms(day: datetime.date, exchange: str = "") -> int:
+    hour, minute = EXCHANGE_CLOSE_BEIJING.get(exchange, (15, 0))
+    return _beijing_ms(day, hour, minute)
+
+
+def available_ms(day: datetime.date, published_ms, exchange: str = "", table: str = "") -> int:
+    post_close = _close_ms(day, exchange) + 1
     if published_ms is None:
-        return post_close
+        hour, minute = DEFAULT_RELEASE_BEIJING.get((exchange, table), _FALLBACK_RELEASE_BEIJING)
+        return max(_beijing_ms(day, hour, minute), post_close)
     return max(int(published_ms), post_close)
+
+
+_available_ms = available_ms
 
 
 def _is_summary_expr(*columns: str) -> pl.Expr:
@@ -75,7 +108,9 @@ def _load_detail_or_summary_timeline(
     records: dict[str, list] = {}
     for product, day, n_detail, detail_sum, _n_summary, summary_sum, pub_ms in df.iter_rows():
         total = float(detail_sum) if n_detail > 0 else float(summary_sum)
-        records.setdefault(product, []).append((_available_ms(day, pub_ms), day.toordinal(), total))
+        records.setdefault(product, []).append(
+            (available_ms(day, pub_ms, exchange=exchange, table=table), day.toordinal(), total)
+        )
     return _build_timeline(records)
 
 
@@ -203,7 +238,7 @@ def load_exchange_pit(warehouse, version, exchange: str, begin: str, end: str) -
             )
             if nl == 0 and ns == 0:
                 continue
-            avail = _available_ms(day, pub)
+            avail = available_ms(day, pub, exchange=exchange, table="member_positions")
             members_raw.setdefault(product, []).append((
                 avail,
                 day.toordinal(),

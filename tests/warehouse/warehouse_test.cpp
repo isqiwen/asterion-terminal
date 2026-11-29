@@ -1478,4 +1478,62 @@ TEST_F(Warehouse, IncrementalCommitAndCachedComposeMatchFreshCompose)
     EXPECT_EQ(fresh_research.head(fresh.identity).shards, v2_head.shards);
 }
 
+TEST_F(Warehouse, QuarantineExcludesBadSourcePartitionsAndFallsBackToCleanSource)
+{
+    wh::Store tushare(wh::source_directory(root, "tushare"), "tushare");
+    wh::Store shfe(wh::source_directory(root, "shfe"), "shfe");
+    wh::Store research(wh::source_directory(root, "research"), "research");
+    auto bad = row("daily");
+    bad[0] = std::string("SHFE");
+    bad[1] = std::string("rb");
+    bad[2] = std::string("SHFE/rb/2026-05");
+    bad[3] = std::string("2026-01-05");
+    bad[7] = std::string("3100");
+    auto good = bad;
+    good[7] = std::string("3200");
+    auto sole = bad;
+    sole[3] = std::string("2026-01-06");
+    {
+        auto w = tushare.writer();
+        w.put("daily/SHFE/2026-01-05", std::vector<wh::Row>{bad}, {"2026-01-05"});
+        w.put("daily/SHFE/2026-01-06", std::vector<wh::Row>{sole}, {"2026-01-06"});
+        w.commit();
+    }
+    {
+        auto w = shfe.writer();
+        w.put("daily/SHFE/2026-01-05", std::vector<wh::Row>{good}, {"2026-01-05"});
+        w.commit();
+    }
+
+    const auto versions = wh::source_versions(root);
+    const auto before = wh::compose(root, research, versions);
+    EXPECT_EQ(before.partitions.at("daily/SHFE/2026-01-05").source, "tushare");
+    EXPECT_TRUE(before.partitions.contains("daily/SHFE/2026-01-06"));
+
+    fs::create_directories(root / "acquisition");
+    std::ofstream(root / "acquisition/quarantine.txt")
+        << "# confirmed anomalous source partitions\n"
+        << "tushare daily/SHFE/2026-01-05 # missing OHLC\n"
+        << "tushare daily/SHFE/2026-01-06\n";
+    const auto after = wh::compose(root, research, versions);
+    EXPECT_EQ(after.partitions.at("daily/SHFE/2026-01-05").source, "shfe");
+    EXPECT_EQ(
+        std::get<std::string>(research.read(after, "daily/SHFE/2026-01-05")[0][7]),
+        "3200.000000");
+    EXPECT_FALSE(after.partitions.contains("daily/SHFE/2026-01-06"));
+    // Raw source stores stay untouched for provenance and re-audit.
+    EXPECT_TRUE(tushare.current().partitions.contains("daily/SHFE/2026-01-05"));
+    EXPECT_TRUE(tushare.current().partitions.contains("daily/SHFE/2026-01-06"));
+
+    // Clearing quarantine restores the primary source on the next compose.
+    fs::remove(root / "acquisition/quarantine.txt");
+    const auto restored = wh::compose(root, research, versions);
+    EXPECT_EQ(restored.partitions.at("daily/SHFE/2026-01-05").source, "tushare");
+    EXPECT_TRUE(restored.partitions.contains("daily/SHFE/2026-01-06"));
+
+    // Malformed quarantine entries fail explicitly with file path and line number.
+    std::ofstream(root / "acquisition/quarantine.txt") << "tushare-only-token\n";
+    EXPECT_THROW(wh::load_quarantine(root), std::invalid_argument);
+}
+
 } // namespace

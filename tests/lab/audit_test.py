@@ -116,6 +116,8 @@ class AuditTest(unittest.TestCase):
         self.assertIn("price_jump", kinds)
         self.assertIn("minute_price_jump", kinds)
         self.assertEqual(report["open_interest_anomalies"][0]["kind"], "open_interest_jump")
+        # Only hard structural anomalies (not ambiguous volume diffs) produce quarantine candidates.
+        self.assertEqual(report["quarantine_candidates"], ["research daily/SHFE/2026-01"])
 
     def test_lab_dir_cli_and_source_empty_markers(self):
         # 1) --lab-dir works both on the Lab root and directly on warehouse-cache/research.

@@ -1,12 +1,18 @@
 #pragma once
 #include "store.hpp"
 #include <memory>
+#include <set>
+#include <utility>
 
 namespace asterion::warehouse {
 
 // The sources of a table, first the one whose data counts: each later one only
 // fills what those before it lack.
 const std::vector<std::string>& sources_of(std::string_view table);
+
+// Confirmed bad (provider, partition_key) entries excluded from unified research publication.
+using Quarantine = std::set<std::pair<std::string, std::string>>;
+Quarantine load_quarantine(const std::filesystem::path& data);
 
 using SourceVersions = std::map<std::string, std::string>;
 SourceVersions source_versions(const std::filesystem::path& data);

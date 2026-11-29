@@ -873,6 +873,27 @@ class Backtests(BacktestCase):
         # - DAYS[5] 15:00 bar (>= delayed_pub_ms) sees 2500!
         self.assertEqual(seen[day5_iso].receipt_volume, 2500.0)
 
+        # Exchange-aware PIT cutoffs: CFFEX closes at 15:15 Beijing, and absent published_ms uses 18:00 Beijing.
+        from asterion_lab import pit
+        d = DAYS[1]
+        t_1455 = int(datetime.datetime.combine(d, datetime.time(14, 55), lab_data.BEIJING).timestamp()) * 1000
+        t_1505 = int(datetime.datetime.combine(d, datetime.time(15, 5), lab_data.BEIJING).timestamp()) * 1000
+        t_1515 = int(datetime.datetime.combine(d, datetime.time(15, 15), lab_data.BEIJING).timestamp()) * 1000
+        t_1540 = int(datetime.datetime.combine(d, datetime.time(15, 40), lab_data.BEIJING).timestamp()) * 1000
+        t_1759 = int(datetime.datetime.combine(d, datetime.time(17, 59), lab_data.BEIJING).timestamp()) * 1000
+        t_1800 = int(datetime.datetime.combine(d, datetime.time(18, 0), lab_data.BEIJING).timestamp()) * 1000
+        # Absent published_ms: hidden during CFFEX 15:15 close and 17:59, visible at 18:00 (before 21:00 night open).
+        avail_default = pit.available_ms(d, None, exchange="CFFEX", table="member_positions")
+        self.assertGreater(avail_default, t_1515)
+        self.assertGreater(avail_default, t_1759)
+        self.assertEqual(avail_default, t_1800)
+        # Explicit pre-close published_ms is clamped strictly after the exchange's close (15:15 for CFFEX).
+        self.assertEqual(pit.available_ms(d, t_1505, exchange="CFFEX", table="member_positions"), t_1515 + 1)
+        self.assertEqual(pit.available_ms(d, t_1455, exchange="SHFE", table="warehouse_receipts"),
+                         int(datetime.datetime.combine(d, datetime.time(15, 0), lab_data.BEIJING).timestamp()) * 1000 + 1)
+        # Explicit post-close published_ms (e.g. SHFE 15:40 update_date) is preserved verbatim.
+        self.assertEqual(pit.available_ms(d, t_1540, exchange="SHFE", table="warehouse_receipts"), t_1540)
+
     def test_a_contract_and_a_series_from_start_to_record(self):
         for identity, symbols in (("contract", ("SHFE/rb/2026-05",)), ("series", ("SHFE/rb",))):
             with self.subTest(symbols=symbols):

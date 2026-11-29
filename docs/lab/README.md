@@ -27,7 +27,7 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-  Report["盘后报告（仓单 / 会员持仓 / 库存）"] --> Gate["PIT 闸门：报告日 15:00 后且 ≥ published_ms"]
+  Report["盘后报告（仓单 / 会员持仓 / 库存）"] --> Gate["PIT 闸门：收盘后（中金所 15:15 / 商品 15:00）且 ≥ published_ms（无则默认 18:00）"]
   Gate --> Visible["对后续 K 线可见（纳入预热 SHA-256 摘要）"]
   Visible -->|超有效期：日频 14 天 / 周频 21 天| Expire["回退 NaN（避免陈旧数据误导）"]
 ```
@@ -35,7 +35,7 @@ flowchart LR
 | 扩展字段组 | 字段与口径 | 实盘与换月约定 |
 | --- | --- | --- |
 | 期限结构与近远月 | 在当前主力之后的在市月份中按前日持仓选次主力，提供 `roll_yield`（年化对数展期收益，贴水为正）、`far_close` 及同合约单根收益 `near_return` / `far_return`（换月日不受跳空污染） | 因子评价、回测、预热与 Trading 实盘口径一致；固定月份、末月或次主力缺线时为 `NaN`；不随换月缩放 |
-| PIT 基本面 | `receipt_volume`（注册仓单）、`member_long` / `member_short`（前排会员多空汇总）、`inventory_total`（周度总库存）；累加明细行防与合计行重复计数 | 仅在报告日 15:00 后且不早于 `published_ms` 可见，超期回退 `NaN`；纳入预热摘要，Trading 实盘无实时基本面流时留空；不随换月缩放 |
+| PIT 基本面 | `receipt_volume`（注册仓单）、`member_long` / `member_short`（前排会员多空汇总）、`inventory_total`（周度总库存）；累加明细行防与合计行重复计数 | 按交易所收盘闸门（中金所 15:15、其余 15:00）与 `published_ms`（缺失时按当日 18:00 北京时间，位于盘后汇总后、21:00 夜盘前）对齐，超期回退 `NaN`；纳入预热摘要，Trading 实盘无实时基本面流时留空；不随换月缩放 |
 
 ## 策略
 

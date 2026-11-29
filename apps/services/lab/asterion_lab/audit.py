@@ -179,7 +179,8 @@ def audit(
                     "settlement",
                     "volume",
                     "open_interest",
-                    pl.lit(part.get("source", "")).alias("_source"),
+                    pl.lit(part.get("source") or version.manifest.get("provider", "")).alias("_source"),
+                    pl.lit(key).alias("_key"),
                 )
                 if not df.is_empty():
                     stored_daily_days.update(df["day"].unique().to_list())
@@ -353,12 +354,12 @@ def audit(
             )
             for row in flagged.select(
                 "contract", "day", "open", "high", "low", "close", "settlement",
-                "volume", "open_interest", "_source", "_prev_close", "_prev_close_idx",
+                "volume", "open_interest", "_source", "_key", "_prev_close", "_prev_close_idx",
                 "_day_idx", "_prev_oi", "_list_idx", "_delist_day", "_delist_idx",
             ).iter_rows():
                 (
                     contract, day, open_, high, low, close, settle, vol, oi,
-                    source, prev_close, prev_close_idx, day_idx, prev_oi,
+                    source, part_key, prev_close, prev_close_idx, day_idx, prev_oi,
                     list_idx, delist_day, delist_idx,
                 ) = row
                 open_, high, low, close = _dec(open_), _dec(high), _dec(low), _dec(close)
@@ -369,25 +370,25 @@ def audit(
                     if high < max(open_, close, low) or low > min(open_, close, high) or close <= 0 or open_ <= 0 or low <= 0:
                         price_anomalies.append({
                             "kind": "ohlc_invalid", "table": "daily",
-                            "contract": contract, "day": day, "source": source,
+                            "contract": contract, "day": day, "source": source, "partition": part_key,
                             "open": _fmt(open_), "high": _fmt(high), "low": _fmt(low), "close": _fmt(close),
                         })
                 elif vol is not None and vol > 0:
                     price_anomalies.append({
                         "kind": "missing_ohlc_with_volume", "table": "daily",
-                        "contract": contract, "day": day, "source": source,
+                        "contract": contract, "day": day, "source": source, "partition": part_key,
                         "volume": _fmt(vol),
                     })
                 if settle is not None and settle <= 0:
                     price_anomalies.append({
                         "kind": "non_positive_settlement", "table": "daily",
-                        "contract": contract, "day": day, "source": source,
+                        "contract": contract, "day": day, "source": source, "partition": part_key,
                         "settlement": _fmt(settle),
                     })
                 if vol is not None and vol < 0:
                     price_anomalies.append({
                         "kind": "negative_volume", "table": "daily",
-                        "contract": contract, "day": day, "source": source,
+                        "contract": contract, "day": day, "source": source, "partition": part_key,
                         "volume": _fmt(vol),
                     })
                 if close is not None and close > 0 and settle is not None and settle > 0:
@@ -523,14 +524,14 @@ def audit(
                                 price_anomalies.append({
                                     "kind": "negative_volume", "table": "minutes",
                                     "contract": contract, "day": day, "start_ms": start_ms,
-                                    "source": source, "volume": _fmt(v_d),
+                                    "source": source, "partition": key, "volume": _fmt(v_d),
                                 })
                             if None not in (o_d, h_d, l_d, c_d):
                                 if h_d < max(o_d, c_d, l_d) or l_d > min(o_d, c_d, h_d) or c_d <= 0 or l_d <= 0:
                                     price_anomalies.append({
                                         "kind": "ohlc_invalid", "table": "minutes",
                                         "contract": contract, "day": day, "start_ms": start_ms,
-                                        "source": source,
+                                        "source": source, "partition": key,
                                         "open": _fmt(o_d), "high": _fmt(h_d), "low": _fmt(l_d), "close": _fmt(c_d),
                                     })
                                 if prev_d is not None and prev_d > 0 and c_d > 0:
@@ -601,6 +602,17 @@ def audit(
                     continue
                 missing_minutes.append({"contract": contract, "day": day})
 
+        hard_kinds = {
+            "ohlc_invalid",
+            "missing_ohlc_with_volume",
+            "non_positive_settlement",
+            "negative_volume",
+        }
+        quarantine_candidates = sorted({
+            f"{item['source']} {item['partition']}"
+            for item in price_anomalies
+            if item.get("kind") in hard_kinds and item.get("source") and item.get("partition")
+        })
         ok = (
             not missing_daily
             and not missing_settlement
@@ -625,6 +637,7 @@ def audit(
                 "volume_mismatches": len(volume_mismatches),
                 "price_anomalies": len(price_anomalies),
                 "open_interest_anomalies": len(oi_anomalies),
+                "quarantine_candidates": len(quarantine_candidates),
             },
             "missing_daily_days": missing_daily,
             "missing_settlement_days": missing_settlement,
@@ -632,6 +645,7 @@ def audit(
             "volume_mismatches": volume_mismatches,
             "price_anomalies": price_anomalies,
             "open_interest_anomalies": oi_anomalies,
+            "quarantine_candidates": quarantine_candidates,
         }
 
 
