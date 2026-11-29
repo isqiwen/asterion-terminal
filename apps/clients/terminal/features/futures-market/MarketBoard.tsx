@@ -146,6 +146,13 @@ export function MarketBoard({ market, context }: { market: MarketView; context: 
     };
   }, [quotes, catalog, watchlist, dominantOnly, overview, market, filter, query, sort]);
   const firstRowId = orderedRows[0] ? rowKey(orderedRows[0]) : "";
+  const paramContract = context.workspaceParams?.contract;
+  useEffect(() => {
+    if (!paramContract) return;
+    selectQuote(paramContract);
+    context.navigate("workspace.market", {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paramContract]);
   useEffect(() => {
     if (!selected && firstRowId) selectQuote(firstRowId);
   }, [selected, firstRowId]);
@@ -187,6 +194,24 @@ export function MarketBoard({ market, context }: { market: MarketView; context: 
       })),
     [setSort],
   );
+  const stepQuote = useCallback(
+    (current: string | undefined, direction: number, focusButton: boolean) => {
+      if (!orderedRows.length) return;
+      const index = current ? orderedRows.findIndex(row => rowKey(row) === current) : -1;
+      const targetIndex =
+        index < 0 ? 0 : Math.max(0, Math.min(orderedRows.length - 1, index + direction));
+      const next = orderedRows[targetIndex];
+      if (!next) return;
+      const id = rowKey(next);
+      if (id !== selected) selectQuote(id);
+      if (focusButton) {
+        Array.from(board.current?.querySelectorAll<HTMLButtonElement>(".quote-select") ?? [])
+          .find(button => button.dataset.quoteId === id)
+          ?.focus({ preventScroll: true });
+      }
+    },
+    [orderedRows, selected],
+  );
   const table = (groupRows: QuoteRow[]) => (
     <QuoteTable
       overviewStyle={shown.length > 1 || groupRows.length < 100}
@@ -199,19 +224,19 @@ export function MarketBoard({ market, context }: { market: MarketView; context: 
       onOpen={handleOpen}
       sort={sort}
       onSort={handleSort}
-      onNavigate={(current, direction) => {
-        const index = orderedRows.findIndex(row => rowKey(row) === current);
-        const next = orderedRows[Math.max(0, Math.min(orderedRows.length - 1, index + direction))];
-        if (next) {
-          const id = rowKey(next);
-          if (id !== selected) selectQuote(id);
-          Array.from(board.current?.querySelectorAll<HTMLButtonElement>(".quote-select") ?? [])
-            .find(button => button.dataset.quoteId === id)
-            ?.focus();
-        }
-      }}
+      onNavigate={(current, direction) => stepQuote(current, direction, true)}
     />
   );
+  const activeProductCode = active
+    ? (catalog?.contracts
+        .find(
+          item =>
+            item.instrument?.exchange === active.instrument!.exchange &&
+            item.instrument.symbol === active.instrument!.symbol,
+        )
+        ?.product?.toLowerCase() ??
+      /^([A-Za-z]{1,4})\d/.exec(active.instrument!.symbol)?.[1]?.toLowerCase())
+    : undefined;
   return (
     <div
       className="futures-market-board"
@@ -222,6 +247,29 @@ export function MarketBoard({ market, context }: { market: MarketView; context: 
           ? ({ "--market-pane-width": `${paneWidth}px` } as CSSProperties)
           : undefined
       }
+      onKeyDown={event => {
+        if (
+          event.defaultPrevented ||
+          event.altKey ||
+          event.ctrlKey ||
+          event.metaKey ||
+          (event.key !== "ArrowUp" && event.key !== "ArrowDown")
+        )
+          return;
+        if (
+          event.target instanceof HTMLElement &&
+          event.target.closest(
+            "input, select, textarea, [contenteditable='true'], [role='listbox'], dialog",
+          )
+        )
+          return;
+        event.preventDefault();
+        const base = listed ?? active;
+        const inTable =
+          event.target instanceof HTMLElement &&
+          Boolean(event.target.closest(".market-quote-table"));
+        stepQuote(base ? rowKey(base) : undefined, event.key === "ArrowUp" ? -1 : 1, inTable);
+      }}
     >
       <div className="futures-market-board-list" ref={list}>
         {watchlist && <WatchlistEditor context={context} />}
@@ -292,6 +340,21 @@ export function MarketBoard({ market, context }: { market: MarketView; context: 
                 >
                   {t("下单")}
                 </button>
+                {activeProductCode && (
+                  <button
+                    type="button"
+                    className="market-expand"
+                    onClick={() =>
+                      context.navigate("workspace.lab-strategies", {
+                        params: {
+                          symbols: `${active.instrument!.exchange}/${activeProductCode}`,
+                        },
+                      })
+                    }
+                  >
+                    {t("去研究")}
+                  </button>
+                )}
                 <WatchlistToggle context={context} row={active.instrument!} />
                 <button
                   type="button"

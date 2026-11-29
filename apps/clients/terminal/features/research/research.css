@@ -550,6 +550,22 @@ button.lab-add-module:enabled:not([aria-disabled="true"]):is(:hover, :active) {
 .lab-submit-row > .primary {
   flex: 1;
 }
+.lab-submit button.primary[data-shortcut]::after {
+  content: attr(data-shortcut) / "";
+  margin-inline-start: 6px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgb(4 16 22 / 18%);
+  font-family: var(--font-terminal);
+  font-size: var(--font-size-xs);
+  font-weight: 500;
+  opacity: 0.82;
+}
+.lab-recent-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
 .lab-table {
   width: 100%;
   border-collapse: collapse;

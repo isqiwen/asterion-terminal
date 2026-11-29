@@ -7,10 +7,55 @@ const fmtPct = (v: number | undefined | null) =>
 const fmtNum = (v: number | undefined | null, digits = 3) =>
   v === undefined || v === null || !Number.isFinite(v) ? "—" : v.toFixed(digits);
 
+function fullSourcePath(
+  repository: string | undefined,
+  folder: "strategies" | "factors",
+  id: string,
+) {
+  const stem = id.split(".")[0];
+  if (!stem) return "";
+  const rel = `${folder}/${stem}.py`;
+  return repository ? `${repository.replace(/\/$/, "")}/${rel}` : rel;
+}
+
+export function formatFailedRunMarkdown(
+  detail: RunDetail,
+  record: Record<string, unknown>,
+  repository?: string,
+) {
+  const s = detail.summary!;
+  const rec = record as {
+    params?: Record<string, unknown>;
+    data?: {
+      dataset_version?: string;
+      symbols?: string[];
+      begin_day?: string;
+      end_day?: string;
+      bars?: { period?: string };
+    };
+  };
+  const src = fullSourcePath(repository, "strategies", s.strategy);
+  const lines = [
+    `## Backtest Failed: ${runName(s)} (${s.strategy})`,
+    ...(src ? [`- Source: \`${src}\``] : []),
+    `- Symbols: ${(rec.data?.symbols ?? s.symbols).join(", ")}`,
+    `- Period: ${rec.data?.begin_day ?? s.firstDay} to ${rec.data?.end_day ?? s.lastDay} (${rec.data?.bars?.period ?? "day"})`,
+    `- Params: ${JSON.stringify(rec.params ?? {})}`,
+    `- Dataset: ${(rec.data?.dataset_version ?? "").slice(0, 12)}`,
+    "",
+    "### Error / Traceback",
+    "```text",
+    s.error || "Unknown error",
+    "```",
+  ];
+  return lines.join("\n");
+}
+
 export function formatRunSummaryMarkdown(
   detail: RunDetail,
   record: Record<string, unknown>,
   note?: string,
+  repository?: string,
 ) {
   const s = detail.summary!;
   const rec = record as {
@@ -43,11 +88,24 @@ export function formatRunSummaryMarkdown(
           net_pnl?: number;
           annual_turnover?: number | null;
         };
+        capacity?: {
+          cap_hit_rate?: number | null;
+          p95_participation?: number | null;
+        };
         exposure?: {
           peak_margin_ratio?: number | null;
           peak_gross_leverage?: number | null;
           avg_net_exposure?: number | null;
           max_drawdown_days?: number;
+        };
+        significance?: {
+          psr?: number | null;
+          dsr?: number | null;
+          nw_t?: number | null;
+          nw_p?: number | null;
+          bootstrap?: {
+            sharpe_ci?: [number, number] | null;
+          } | null;
         };
         benchmark?: {
           total_return?: number | null;
@@ -55,13 +113,16 @@ export function formatRunSummaryMarkdown(
           sharpe?: number | null;
         };
         by_symbol?: Array<{ symbol: string; net_pnl: number; fills: number }>;
+        by_session?: Array<{ session: string; net_pnl: number; trades: number }>;
         trials?: { strategy_runs?: number; holdout_runs?: number };
       };
     };
   };
   const diag = rec.data?.diagnostics;
+  const src = fullSourcePath(repository, "strategies", s.strategy);
   const lines = [
     `## Backtest: ${runName(s)} (${s.strategy})`,
+    ...(src ? [`- Source: \`${src}\``] : []),
     `- Symbols: ${(rec.data?.symbols ?? s.symbols).join(", ")}`,
     `- Period: ${rec.data?.begin_day ?? s.firstDay} to ${rec.data?.end_day ?? s.lastDay} (${rec.data?.bars?.period ?? "day"})`,
     `- Params: ${JSON.stringify(rec.params ?? {})}`,
@@ -81,6 +142,14 @@ export function formatRunSummaryMarkdown(
       `- Holdout: return ${fmtPct(s.metrics.holdout_total_return)}, sharpe ${fmtNum(s.metrics.holdout_sharpe)}, drawdown ${fmtPct(s.metrics.holdout_max_drawdown)} (dev sharpe ${fmtNum(s.metrics.development_sharpe)})`,
     );
   }
+  if (
+    s.metrics.out_of_sample_sharpe !== undefined ||
+    s.metrics.out_of_sample_total_return !== undefined
+  ) {
+    lines.push(
+      `- Out-of-Sample (Walk-Forward): return ${fmtPct(s.metrics.out_of_sample_total_return)}, sharpe ${fmtNum(s.metrics.out_of_sample_sharpe)}, drawdown ${fmtPct(s.metrics.out_of_sample_max_drawdown)}`,
+    );
+  }
   if (diag?.benchmark) {
     lines.push(
       `- Equal-Weight Benchmark: return ${fmtPct(diag.benchmark.total_return)}, sharpe ${fmtNum(diag.benchmark.sharpe)}, drawdown ${fmtPct(diag.benchmark.max_drawdown)}`,
@@ -94,6 +163,20 @@ export function formatRunSummaryMarkdown(
       `- Costs: gross ${fmtNum(diag.costs?.gross_pnl, 0)}, fees ${fmtNum(diag.costs?.fees, 0)}, slippage ${fmtNum(diag.costs?.estimated_slippage, 0)}, net ${fmtNum(diag.costs?.net_pnl, 0)}, turnover ${fmtNum(diag.costs?.annual_turnover, 2)}x`,
       `- Exposure: peak margin ${fmtPct(diag.exposure?.peak_margin_ratio)}, peak leverage ${fmtNum(diag.exposure?.peak_gross_leverage, 2)}x, avg net ${fmtPct(diag.exposure?.avg_net_exposure)}, max underwater ${diag.exposure?.max_drawdown_days ?? 0}d`,
     );
+    if (diag.significance) {
+      const ci = diag.significance.bootstrap?.sharpe_ci;
+      lines.push(
+        `- Significance: PSR ${fmtPct(diag.significance.psr)}, DSR ${fmtPct(diag.significance.dsr)}, Newey-West t=${fmtNum(diag.significance.nw_t, 2)} (p=${fmtNum(diag.significance.nw_p, 3)})${ci ? `, Sharpe 95% CI [${fmtNum(ci[0], 2)}, ${fmtNum(ci[1], 2)}]` : ""}`,
+      );
+    }
+    if (
+      diag.capacity &&
+      (diag.capacity.cap_hit_rate != null || diag.capacity.p95_participation != null)
+    ) {
+      lines.push(
+        `- Capacity: vol-cap hit ${fmtPct(diag.capacity.cap_hit_rate)}, P95 bar participation ${fmtPct(diag.capacity.p95_participation)}`,
+      );
+    }
     if (diag.trials?.strategy_runs) {
       lines.push(
         `- Trials: ${diag.trials.strategy_runs} runs for strategy${diag.trials.holdout_runs ? ` (${diag.trials.holdout_runs} on same holdout)` : ""}`,
@@ -107,19 +190,33 @@ export function formatRunSummaryMarkdown(
           .join(", ")}`,
       );
     }
+    if (diag.by_session?.length) {
+      lines.push(
+        `- By Session: ${diag.by_session
+          .map(item => `${item.session}: ${item.net_pnl.toFixed(0)} (${item.trades} trades)`)
+          .join(", ")}`,
+      );
+    }
   }
   return lines.join("\n");
 }
 
-export function formatFactorSummaryMarkdown(result: FactorResult, note?: string) {
+export function formatFactorSummaryMarkdown(
+  result: FactorResult,
+  note?: string,
+  repository?: string,
+) {
   const ev = result.evaluation;
   const title =
     result.factorNames.length >= 2 ? result.factorNames.join(" + ") : (ev?.factor ?? result.id);
+  const src = ev?.factor ? fullSourcePath(repository, "factors", ev.factor) : "";
   const lines = [
     `## Factor Evaluation: ${title}`,
+    ...(src ? [`- Source: \`${src}\``] : []),
     `- Symbols (${result.symbols.length}): ${result.symbols.slice(0, 12).join(", ")}${result.symbols.length > 12 ? ", ..." : ""}`,
-    `- Range: ${ev?.firstDay ?? ""} to ${ev?.lastDay ?? ""}`,
+    `- Range: ${ev?.firstDay ?? ""} to ${ev?.lastDay ?? ""}${ev?.holdoutDay ? ` (holdout from ${ev.holdoutDay})` : ""}`,
     `- Hygiene: return=${ev?.returnMode || "close"}, winsorize=${Boolean(ev?.winsorize)}, neutralize=${ev?.neutralize || "none"}, vol_adjust=${Boolean(ev?.volAdjust)}, cost=${ev?.costBps ?? 0}bps`,
+    `- Signal Persistence: autocorr=${fmtNum(result.autocorr)}, half_life=${result.halfLife ? `${fmtNum(result.halfLife, 1)} bars` : "—"}`,
     `- Dataset: ${(result.pinned?.datasetVersion ?? "").slice(0, 12)}`,
   ];
   if (note) lines.push(`- Note: ${note}`);
@@ -127,11 +224,21 @@ export function formatFactorSummaryMarkdown(result: FactorResult, note?: string)
     lines.push(
       "",
       "### IC Decay",
-      `| Horizon | Mean IC | Std | ICIR | t-stat | Positive | Days |`,
-      `| --- | --- | --- | --- | --- | --- | --- |`,
+      `| Horizon | Mean IC | Std | ICIR | t-stat | HAC t | Positive | Days |`,
+      `| --- | --- | --- | --- | --- | --- | --- | --- |`,
       ...result.horizons.map(
         h =>
-          `| ${h.horizon} | ${fmtNum(h.mean)} | ${fmtNum(h.deviation)} | ${fmtNum(h.ir)} | ${fmtNum(h.t)} | ${fmtPct(h.positiveShare)} | ${h.days} |`,
+          `| ${h.horizon} | ${fmtNum(h.mean)} | ${fmtNum(h.deviation)} | ${fmtNum(h.ir)} | ${fmtNum(h.t)} | ${fmtNum(h.tHac)} | ${fmtPct(h.positiveShare)} | ${h.days} |`,
+      ),
+    );
+  }
+  if (result.holdoutHorizons.length) {
+    lines.push(
+      "",
+      "### Holdout IC Decay",
+      ...result.holdoutHorizons.map(
+        h =>
+          `- Horizon ${h.horizon}: Mean IC ${fmtNum(h.mean)}, ICIR ${fmtNum(h.ir)}, HAC t ${fmtNum(h.tHac)} (${h.days} days)`,
       ),
     );
   }

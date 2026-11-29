@@ -18,7 +18,7 @@ import { dataGapParams, isMinutePeriod, parseDataGap } from "./data-gap";
 import { CopySummaryButton, ExperimentNoteBar, useAnnotations } from "./LabParts";
 import { evaluateRunVerdicts, metricDeltaText, monthlyReturns } from "./research-analytics";
 import { runName, runState } from "./research-lab";
-import { formatRunSummaryMarkdown } from "./research-markdown";
+import { formatFailedRunMarkdown, formatRunSummaryMarkdown } from "./research-markdown";
 import {
   type BenchmarkData,
   day,
@@ -62,10 +62,12 @@ function Figures({
   summary,
   prefix = "",
   previous,
+  pinnedBaseline = false,
 }: {
   summary: RunSummary;
   prefix?: string;
   previous?: RunSummary;
+  pinnedBaseline?: boolean;
 }) {
   return (
     <dl className="lab-figures">
@@ -83,7 +85,9 @@ function Figures({
             {delta && (
               <dd
                 className="lab-delta"
-                title={t("相对上次运行 {name}", { name: runName(previous!) })}
+                title={t(pinnedBaseline ? "相对固定基准 {name}" : "相对上次运行 {name}", {
+                  name: runName(previous!),
+                })}
               >
                 Δ {delta}
               </dd>
@@ -464,6 +468,9 @@ export function RunResult({
   id,
   state,
   previous,
+  pinnedBaseline,
+  baselineRunId,
+  repository,
   openVersion,
   openDataset,
   openFactor,
@@ -472,12 +479,16 @@ export function RunResult({
   id: string;
   state: string;
   previous?: RunSummary;
+  pinnedBaseline?: boolean;
+  baselineRunId?: string;
+  repository?: string;
   openVersion?: (version: string) => void;
   openDataset?: (params: Record<string, string>) => void;
   openFactor?: (id: string) => void;
   openRun?: (id: string) => void;
 }) {
   const [detail, setDetail] = useState<RunDetail | null>(null);
+  const [baselineDetail, setBaselineDetail] = useState<RunDetail | null>(null);
   const [contract, setContract] = useState("");
   const [error, setError] = useState<DisplayError>("");
   const [tab, setTab] = useState<"overview" | "diagnostics" | "bars" | "fills" | "days" | "record">(
@@ -502,6 +513,19 @@ export function RunResult({
       active = false;
     };
   }, [id, state]);
+  useEffect(() => {
+    if (!baselineRunId || baselineRunId === id) {
+      setBaselineDetail(null);
+      return;
+    }
+    let active = true;
+    void lab({ case: "getRun", value: { id: baselineRunId } })
+      .then(reply => active && setBaselineDetail(reply))
+      .catch(() => active && setBaselineDetail(null));
+    return () => {
+      active = false;
+    };
+  }, [baselineRunId, id]);
   const record = useMemo(() => (detail ? JSON.parse(detail.record) : null), [detail]);
   const overview = useMemo(() => {
     if (!detail?.summary || !record || runState(detail.summary.state) !== "succeeded") return null;
@@ -618,6 +642,12 @@ export function RunResult({
               {t("去采集")}
             </button>
           )}
+          {failed && summary.error && (
+            <CopySummaryButton
+              label={t("复制排错摘要")}
+              build={() => formatFailedRunMarkdown(detail, record, repository)}
+            />
+          )}
         </p>
         <RunDetails
           record={detail.record}
@@ -660,7 +690,7 @@ export function RunResult({
   ] as const;
   return (
     <div className="lab-result">
-      <Figures summary={summary} previous={previous} />
+      <Figures summary={summary} previous={previous} pinnedBaseline={pinnedBaseline} />
       {verdicts.length > 0 && (
         <div className="lab-verdicts" role="list" aria-label={t("研究体检")}>
           {verdicts.map(item => (
@@ -760,7 +790,9 @@ export function RunResult({
         id={summary.id}
         trailing={
           <CopySummaryButton
-            build={() => formatRunSummaryMarkdown(detail, record, annotations[summary.id]?.note)}
+            build={() =>
+              formatRunSummaryMarkdown(detail, record, annotations[summary.id]?.note, repository)
+            }
           />
         }
       />
@@ -811,11 +843,45 @@ export function RunResult({
           )}
           <PriceChart
             series={equitySeries}
-            overlays={
-              benchmark && showBenchmark
-                ? [{ label: t("等权基准"), color: "var(--series-2)", values: benchmark.values }]
-                : undefined
-            }
+            overlays={(() => {
+              const items: { label: string; color: string; values: (number | null)[] }[] = [];
+              if (benchmark && showBenchmark) {
+                items.push({
+                  label: t("等权基准"),
+                  color: "var(--series-2)",
+                  values: benchmark.values,
+                });
+              }
+              if (baselineDetail?.days.length && Number.isFinite(deposit) && deposit > 0) {
+                try {
+                  const baseRecord = JSON.parse(baselineDetail.record) as {
+                    costs?: { deposit?: string };
+                  };
+                  const baseDep = Number(baseRecord.costs?.deposit);
+                  if (Number.isFinite(baseDep) && baseDep > 0) {
+                    const byDay = new Map(
+                      baselineDetail.days.map(d => [d.tradingDay, Number(d.equity?.text)]),
+                    );
+                    const vals = detail.days.map(d => {
+                      const eq = byDay.get(d.tradingDay);
+                      return eq !== undefined && Number.isFinite(eq)
+                        ? (eq / baseDep) * deposit
+                        : null;
+                    });
+                    if (vals.some(v => v !== null)) {
+                      items.push({
+                        label: t("对比基准"),
+                        color: "var(--series-3)",
+                        values: vals,
+                      });
+                    }
+                  }
+                } catch {
+                  // Ignore unreadable baseline record.
+                }
+              }
+              return items.length ? items : undefined;
+            })()}
             label={t("权益（逐日结算）")}
             titled
             volumeLabel={t("成交量")}

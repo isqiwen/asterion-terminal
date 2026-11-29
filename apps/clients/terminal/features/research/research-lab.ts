@@ -541,6 +541,40 @@ export const factorScopeOf = (form: FactorForm): FactorScope => {
 export const readFactorConditions = () =>
   readConditionSet(factorConditionsKey, () => factorScopeOf(defaultFactorForm()));
 
+export function factorFormFromResult(result: FactorResult): FactorForm {
+  const base = defaultFactorForm();
+  const ev = result.evaluation;
+  if (!ev) return base;
+  const minutes =
+    !ev.period || ev.period === Period.DAY ? "0" : Period[ev.period]!.replace("MINUTES_", "");
+  const params = Object.fromEntries(
+    Object.entries(ev.params).map(([name, val]) => [name, parameterText(val)]),
+  );
+  const symbolList = result.symbols.length ? result.symbols : ev.symbols;
+  return {
+    ...base,
+    symbols: symbolList.join(", "),
+    begin: ev.firstDay || "",
+    end: ev.lastDay || "",
+    minutes,
+    params,
+    horizons: ev.horizons.length ? ev.horizons.join(", ") : base.horizons,
+    groups: ev.groups ? String(ev.groups) : base.groups,
+    standardize: (ev.standardize as FactorForm["standardize"]) || "",
+    extraFactors: ev.extraFactors.map(item => item.factor),
+    orthogonalizeAgainst: ev.orthogonalizeAgainst.map(item => item.factor),
+    combination: ev.combination === "ic_weighted" ? "ic_weighted" : "equal",
+    holdoutDay: ev.holdoutDay || "",
+    returnMode: ev.returnMode === "close" ? "close" : "open",
+    winsorize: Boolean(ev.winsorize),
+    neutralize: ev.neutralize === "sector" ? "sector" : "",
+    minVolume: ev.minVolume ? String(ev.minVolume) : "",
+    minOpenInterest: ev.minOpenInterest ? String(ev.minOpenInterest) : "",
+    volAdjust: Boolean(ev.volAdjust),
+    costBps: ev.costBps ? String(ev.costBps) : "",
+  };
+}
+
 export function saveFactorConditions(conditions: ConditionSet<FactorScope>) {
   localStorage.setItem(factorConditionsKey, JSON.stringify(conditions));
 }

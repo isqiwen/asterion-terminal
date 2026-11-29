@@ -411,6 +411,7 @@ export function SourceEditor({
   const [dirty, setDirty] = useState(draft !== undefined);
   const [diskConflict, setDiskConflict] = useState<string | null>(null);
   const [armedDelete, setArmedDelete] = useState(false);
+  const [copiedPath, setCopiedPath] = useState(false);
   const { error, attempt } = useActionError();
   const save = () =>
     attempt(async () => {
@@ -619,6 +620,20 @@ export function SourceEditor({
           </button>
         )}
         <code>{path}</code>
+        <button
+          type="button"
+          className="lab-link"
+          onClick={() => {
+            const fullPath = repository ? `${repository.replace(/\/$/, "")}/${path}` : path;
+            if (!navigator.clipboard?.writeText) return;
+            void navigator.clipboard.writeText(fullPath).then(() => {
+              setCopiedPath(true);
+              window.setTimeout(() => setCopiedPath(false), 1600);
+            });
+          }}
+        >
+          {copiedPath ? t("已复制") : t("复制路径")}
+        </button>
         {dirty && <span className="lab-unsaved">{t("未保存")}</span>}
         {diskConflict !== null && (
           <>

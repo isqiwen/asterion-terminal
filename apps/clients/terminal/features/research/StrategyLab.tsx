@@ -65,6 +65,7 @@ export function StrategyLab(context: TerminalContext) {
     forget: forgetStrategy,
   } = useModules(repository);
   const [chosen, setChosen] = useWorkspaceDraft(`strategy:${repository}`, "");
+  const [pinnedId, setPinnedId] = useWorkspaceDraft(`pinned-run:${repository}`, "");
   const [report, setReport] = useWorkspaceDraft<ActiveReport>(
     `strategy-report:${repository}`,
     null,
@@ -90,6 +91,21 @@ export function StrategyLab(context: TerminalContext) {
 
   const loadRunId = context.workspaceParams?.loadRun;
   const openStrategyId = context.workspaceParams?.openStrategy;
+  const incomingSymbols =
+    !openStrategyId && !loadRunId ? context.workspaceParams?.symbols : undefined;
+  useEffect(() => {
+    if (!incomingSymbols) return;
+    const symbolList = symbolsOf(incomingSymbols);
+    const next: RunForm = {
+      ...form,
+      symbols: incomingSymbols,
+      multiSymbolMode: symbolList.length > 1 ? "portfolio" : undefined,
+    };
+    setForm(next);
+    shownScope.current = JSON.stringify(conditions.adopt(scopeOf(next)));
+    context.navigate("workspace.lab-strategies", {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [incomingSymbols]);
   useEffect(() => {
     if (!chosen || !strategies || strategies.strategies.some(item => item.id === chosen)) return;
     const [stem] = chosen.split(".");
@@ -372,15 +388,38 @@ export function StrategyLab(context: TerminalContext) {
       setReport({ kind: "sweep", id: sweepId });
       setTab("result");
     });
+  const applyRunToForm = (runId: string) =>
+    void reportActed.attempt(async () => {
+      const detail = await lab({ case: "getRun", value: { id: runId } });
+      const loaded = formFromRun(detail);
+      setForm(loaded.form);
+      shownScope.current = JSON.stringify(conditions.adopt(scopeOf(loaded.form)));
+      setFolded(false);
+      setReport({ kind: "run", id: runId });
+    });
 
   const annotations = useAnnotations();
   const singleRuns = runs.filter(run => !run.sweepId || run.id !== `${run.sweepId}-rolling`);
   const strategyRuns = strategy ? singleRuns.filter(run => run.strategy === strategy.id) : [];
+  const pinnedRun = pinnedId ? singleRuns.find(run => run.id === pinnedId) : undefined;
+  const isPinnedBaseline = Boolean(
+    pinnedRun && report?.kind === "run" && pinnedRun.id !== report.id,
+  );
   const previousRun = (() => {
     if (report?.kind !== "run" || !strategy) return undefined;
+    if (isPinnedBaseline) return pinnedRun;
     const idx = strategyRuns.findIndex(run => run.id === report.id);
     if (idx < 0) return undefined;
-    return strategyRuns.slice(idx + 1).find(run => runState(run.state) === "succeeded");
+    const current = strategyRuns[idx]!;
+    const symKey = current.symbols.join(",");
+    return strategyRuns
+      .slice(idx + 1)
+      .find(
+        run =>
+          runState(run.state) === "succeeded" &&
+          run.period === current.period &&
+          run.symbols.join(",") === symKey,
+      );
   })();
   // The open strategy's result follows the settings in use.
   useEffect(() => {
@@ -586,10 +625,27 @@ export function StrategyLab(context: TerminalContext) {
               {t("在回测中打开")}
             </button>
           )}
+          {shownReport?.kind === "run" && (
+            <button
+              type="button"
+              className="lab-link"
+              onClick={() => applyRunToForm(shownReport.id)}
+            >
+              {t("带入配置")}
+            </button>
+          )}
           {shownReport?.kind === "run" &&
             activeState === "succeeded" &&
             (!activeRun?.sweepId || shownReport.id !== `${activeRun.sweepId}-rolling`) && (
               <>
+                <button
+                  type="button"
+                  className="lab-link"
+                  aria-pressed={pinnedId === shownReport.id}
+                  onClick={() => setPinnedId(pinnedId === shownReport.id ? "" : shownReport.id)}
+                >
+                  {t(pinnedId === shownReport.id ? "取消基准" : "设为基准")}
+                </button>
                 <button
                   type="button"
                   className="lab-link"
@@ -726,6 +782,9 @@ export function StrategyLab(context: TerminalContext) {
                     id={report.id}
                     state={activeState}
                     previous={previousRun}
+                    pinnedBaseline={isPinnedBaseline}
+                    baselineRunId={isPinnedBaseline ? pinnedRun!.id : undefined}
+                    repository={repository}
                     openVersion={version =>
                       context.navigate("workspace.data-dataset", { params: { version } })
                     }
@@ -749,6 +808,7 @@ export function StrategyLab(context: TerminalContext) {
                     correlations={activeSweep.correlations}
                     correlationDays={activeSweep.correlationDays}
                     open={id => setReport({ kind: "run", id, fromSweep: report.id })}
+                    onApply={applyRunToForm}
                     rolling={
                       activeSweep.rolling
                         ? () =>
@@ -811,6 +871,19 @@ export function StrategyLab(context: TerminalContext) {
                           params: { ...form.params, [parameter.name]: event.target.value },
                         })
                       }
+                      onKeyDown={event => {
+                        if (
+                          event.nativeEvent.isComposing ||
+                          event.key !== "Enter" ||
+                          event.shiftKey ||
+                          event.altKey ||
+                          event.metaKey ||
+                          event.ctrlKey
+                        )
+                          return;
+                        event.preventDefault();
+                        triggerRunRef.current();
+                      }}
                     />
                   </label>
                 ))}
@@ -846,7 +919,12 @@ export function StrategyLab(context: TerminalContext) {
                     : sweepCount;
                 return (
                   <>
-                    <Section title={t("扫描与验证")}>
+                    <Section
+                      title={t("扫描与验证")}
+                      autoOpen={
+                        (!separateMulti && sweepCount > 1) || activeValidation === "rolling"
+                      }
+                    >
                       {!separateMulti && sweepCount > 1 && (
                         <>
                           <label className="wide">
@@ -928,11 +1006,25 @@ export function StrategyLab(context: TerminalContext) {
                         setTab(previous => (previous === "split" ? "split" : "result"));
                       }}
                       openAll={() => context.navigate("workspace.lab-runs", {})}
+                      reconcile={(() => {
+                        const acct = (context.snapshot?.trading_connections ?? []).find(
+                          item => !("error" in item),
+                        );
+                        return acct && "id" in acct
+                          ? () =>
+                              context.navigate("workspace.lab-runs", {
+                                params: { reconcileAccount: acct.id },
+                              })
+                          : undefined;
+                      })()}
                     />
                     <footer className="lab-submit">
                       <button
                         type="button"
                         className="primary"
+                        data-shortcut="⌘↵"
+                        aria-keyshortcuts="Meta+Enter Control+Enter"
+                        title="⌘↵ / Ctrl+Enter"
                         disabled={busy || context.busy}
                         onClick={() => void submit()}
                       >
@@ -970,21 +1062,30 @@ function RecentRuns({
   annotations,
   open,
   openAll,
+  reconcile,
 }: {
   runs: RunSummary[];
   activeId: string;
   annotations: Record<string, { starred?: boolean; note?: string }>;
   open: (id: string) => void;
   openAll: () => void;
+  reconcile?: () => void;
 }) {
   if (!runs.length) return null;
   return (
     <section className="lab-recent" aria-label={t("最近运行")}>
       <div className="lab-recent-header">
         <h3>{t("最近运行")}</h3>
-        <button type="button" className="lab-link" onClick={openAll}>
-          {t("全部回测记录")}
-        </button>
+        <span className="lab-recent-actions">
+          {reconcile && (
+            <button type="button" className="lab-link" onClick={reconcile}>
+              {t("实盘对账")}
+            </button>
+          )}
+          <button type="button" className="lab-link" onClick={openAll}>
+            {t("全部回测记录")}
+          </button>
+        </span>
       </div>
       {runs.slice(0, 6).map(run => {
         const ann = annotations[run.id];

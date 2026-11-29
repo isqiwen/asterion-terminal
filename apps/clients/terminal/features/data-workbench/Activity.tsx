@@ -154,6 +154,7 @@ export function Activity({
     () => batches.filter(batch => batch.activeIds.length > 0).length,
     [batches],
   );
+  const latestFailed = running === 0 && batches[0]?.state === TaskState.FAILED;
   const items = useMemo(() => {
     if (!open) return [];
     // A version made only by automatic work is not news; it stays readable by its id.
@@ -173,6 +174,8 @@ export function Activity({
         ref={trigger}
         type="button"
         className="data-activity-trigger"
+        data-failed={latestFailed || undefined}
+        aria-description={latestFailed ? t("最近采集有失败任务") : undefined}
         style={{ anchorName: anchor }}
         {...{ commandfor: panelId, command: "toggle-popover" }}
         aria-expanded={open}

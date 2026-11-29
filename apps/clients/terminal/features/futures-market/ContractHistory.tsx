@@ -358,7 +358,14 @@ export function ContractHistory({
             </button>
           )}
           {!loading && !error && contractId && !available && (
-            <button type="button" onClick={() => navigate("workspace.data-dataset")}>
+            <button
+              type="button"
+              onClick={() =>
+                navigate("workspace.data-dataset", {
+                  params: { exchange: venue, search: symbol },
+                })
+              }
+            >
               {t("采集历史数据")}
             </button>
           )}

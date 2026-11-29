@@ -293,7 +293,11 @@ function ContractRow({
   const pendingRule = ruleOf(contract, kind);
   const rule = acquires ? pendingRule : undefined;
   const done = !!series?.days && !pendingRule;
-  const busy = !!rule && running.some(task => covers(task, rule));
+  const busyTask = rule ? running.find(task => covers(task, rule)) : undefined;
+  const busyPct =
+    busyTask && busyTask.items > 0n
+      ? `${Math.min(100, Math.floor(Number((busyTask.itemsDone * 100n) / busyTask.items)))}%`
+      : "";
   return (
     <tr
       data-kind="contract"
@@ -316,8 +320,11 @@ function ContractRow({
         <Progress pieces={lifePieces(contract, series)} label={contractSummary(series)} />
       </td>
       <td>
-        {busy ? (
-          <span className="coverage-busy">{t("采集中")}</span>
+        {busyTask ? (
+          <span className="coverage-busy-wrap">
+            <span className="coverage-busy">{t("采集中")}</span>
+            {busyPct && <small className="coverage-progress numeric">{busyPct}</small>}
+          </span>
         ) : rule ? (
           <button
             type="button"
@@ -405,13 +412,14 @@ export function CoverageList({
     retiredTally.complete >= retiredTally.total &&
     !retiredTally.gaps &&
     !retiredTally.pending;
-  const productBusy = (row: ProductRow) =>
-    running.some(({ request }) =>
+  const productBusyTask = (row: ProductRow) =>
+    running.find(({ request }) =>
       kind === "daily"
         ? request!.table === Table.DAILY && request!.exchanges.includes(row.exchange)
         : request!.table === Table.MINUTES &&
           request!.instruments.some(item => item === row.id || item.startsWith(`${row.id}/`)),
     );
+  const productBusy = (row: ProductRow) => Boolean(productBusyTask(row));
   const retiredBusy = retiredIncomplete.some(productBusy);
   const autoExpandRetired =
     !!query || !activeRows.length || retiredRows.some(row => row.id === open);
@@ -502,7 +510,11 @@ export function CoverageList({
       (series?.complete ?? 0) >= contractsCount &&
       !series?.withGaps &&
       !series?.pending;
-    const busy = productBusy(row);
+    const busyTask = productBusyTask(row);
+    const busyPct =
+      busyTask && busyTask.items > 0n
+        ? `${Math.min(100, Math.floor(Number((busyTask.itemsDone * 100n) / busyTask.items)))}%`
+        : "";
     return (
       <tbody key={row.id} data-retired={retired || undefined}>
         <tr data-kind="product" data-open={expanded || undefined}>
@@ -526,8 +538,11 @@ export function CoverageList({
           </td>
           <td>
             {acquires && (needsListed || needsHistory) ? (
-              busy ? (
-                <span className="coverage-busy">{t("采集中")}</span>
+              busyTask ? (
+                <span className="coverage-busy-wrap">
+                  <span className="coverage-busy">{t("采集中")}</span>
+                  {busyPct && <small className="coverage-progress numeric">{busyPct}</small>}
+                </span>
               ) : (
                 <button
                   type="button"

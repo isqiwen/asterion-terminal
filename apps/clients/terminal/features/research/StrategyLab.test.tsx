@@ -721,3 +721,67 @@ test("openStrategy workspaceParams opens the generated strategy on code tab with
     expect((screen.getByLabelText("留出日") as HTMLInputElement).value).toBe("2026-01-05");
   });
 });
+
+test("entering multi-value parameters auto-opens sweep controls, and 1-click apply loads run parameters", async () => {
+  vi.mocked(lab).mockReset();
+  vi.mocked(lab).mockImplementation(async operation => {
+    switch (operation?.case) {
+      case "listStrategies":
+        return create(StrategiesSchema, {
+          strategies: [
+            {
+              id: "once.Once",
+              parameters: [{ name: "fast", default: { value: { case: "integer", value: 5n } } }],
+            },
+          ],
+        }) as never;
+      case "listRecentRuns":
+        return create(RunsSchema, {
+          runs: [{ id: "run-prev", strategy: "once.Once", state: RunState.SUCCEEDED }],
+        }) as never;
+      case "readSource":
+        return create(SourceSchema, { content: "FAST = 5\n" }) as never;
+      case "getRunSummary":
+        return create(RunSummarySchema, {
+          id: operation.value.id,
+          strategy: "once.Once",
+          state: RunState.SUCCEEDED,
+        }) as never;
+      case "getRun":
+        return mockRunDetail(operation.value.id!) as never;
+    }
+    return new Promise(() => {}) as never;
+  });
+  const context = {
+    snapshot: { research_directory: "/research" },
+    workspaceParams: { symbols: "DCE/i" },
+    navigate: vi.fn(),
+  } as unknown as TerminalContext;
+  render(
+    <WorkspaceDraftScope store={createWorkspaceDrafts()} namespace="workspace.lab-strategies">
+      <StrategyLab {...context} />
+    </WorkspaceDraftScope>,
+  );
+  // Standalone symbols handoff (e.g. from Market "去研究") adopts symbols even on library view.
+  await waitFor(() =>
+    expect(context.navigate).toHaveBeenCalledWith("workspace.lab-strategies", {}),
+  );
+
+  fireEvent.click(await screen.findByRole("button", { name: "Once" }));
+  const fastInput = await screen.findByLabelText("fast");
+  const sweepSection = screen.getByText("扫描与验证").closest("details")!;
+  expect(sweepSection.open).toBe(false);
+
+  fireEvent.change(fastInput, { target: { value: "5, 10, 20" } });
+  await waitFor(() => expect(sweepSection.open).toBe(true));
+
+  // Open recent run and click "带入配置" to populate form parameter fast=8
+  fireEvent.click(screen.getByRole("button", { name: /run-prev/i }));
+  fireEvent.click(await screen.findByRole("button", { name: "带入配置" }));
+  await waitFor(() => expect((screen.getByLabelText("fast") as HTMLInputElement).value).toBe("8"));
+
+  // Pin baseline toggle works in place
+  const pinBtn = screen.getByRole("button", { name: "设为基准" });
+  fireEvent.click(pinBtn);
+  expect(screen.getByRole("button", { name: "取消基准" })).toBeTruthy();
+});

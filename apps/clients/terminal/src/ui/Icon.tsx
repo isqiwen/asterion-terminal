@@ -61,6 +61,12 @@ const shapes = {
   minus: <path d="M5 12h14" />,
   close: <path d="m6 6 12 12M6 18 18 6" />,
   check: <path d="m5 13 4 4L19 7" />,
+  search: (
+    <>
+      <circle cx="11" cy="11" r="7" />
+      <path d="m20 20-3.5-3.5" />
+    </>
+  ),
   copy: (
     <>
       <rect x="9" y="9" width="11" height="11" rx="2" />

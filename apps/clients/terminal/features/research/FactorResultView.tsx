@@ -64,10 +64,12 @@ const correlationFill = (value: number | undefined, diagonal: boolean) => {
 export function FactorResultView({
   result,
   currentCode,
+  repository,
   openDataset,
 }: {
   result: FactorResult;
   currentCode?: string;
+  repository?: string;
   openDataset?: (params: Record<string, string>) => void;
 }) {
   const [tab, setTab] = useState<"overview" | "skipped">("overview");
@@ -280,7 +282,9 @@ export function FactorResultView({
         id={result.id}
         trailing={
           <CopySummaryButton
-            build={() => formatFactorSummaryMarkdown(result, annotations[result.id]?.note)}
+            build={() =>
+              formatFactorSummaryMarkdown(result, annotations[result.id]?.note, repository)
+            }
           />
         }
       />

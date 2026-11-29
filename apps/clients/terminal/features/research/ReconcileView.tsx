@@ -521,6 +521,45 @@ export function ReconcileView({
   const barsMetric = report ? matchRate(report.summary.bars) : null;
   const recordedMetric = report ? matchRate(report.summary.recorded_bars) : null;
   const decisionsMetric = report ? matchRate(report.summary.decisions) : null;
+  const slippageBuckets = useMemo(() => {
+    const samples = (report?.fill_diffs ?? [])
+      .map(item => item.adverse_ticks)
+      .filter((val): val is number => val != null && Number.isFinite(val));
+    if (!samples.length) return null;
+    const total = samples.length;
+    const buckets = [
+      { label: t("≤ 0 跳"), count: samples.filter(v => v <= 0).length, tone: "ok" as const },
+      {
+        label: t("0–1 跳"),
+        count: samples.filter(v => v > 0 && v <= 1).length,
+        tone: "neutral" as const,
+      },
+      {
+        label: t("1–2 跳"),
+        count: samples.filter(v => v > 1 && v <= 2).length,
+        tone: "attention" as const,
+      },
+      {
+        label: t("> 2 跳"),
+        count: samples.filter(v => v > 2).length,
+        tone: "danger" as const,
+      },
+    ];
+    return { total, buckets };
+  }, [report]);
+  const balanceDeltaBars = useMemo(() => {
+    const rows = (report?.account_diffs ?? [])
+      .map(item => ({
+        day: item.trading_day,
+        delta: Number(item.balance_delta ?? item.net_pnl_delta ?? NaN),
+        live: item.live_balance,
+        backtest: item.backtest_balance,
+      }))
+      .filter(item => Number.isFinite(item.delta));
+    if (!rows.length) return null;
+    const maxAbs = Math.max(1e-6, ...rows.map(item => Math.abs(item.delta)));
+    return { rows, maxAbs };
+  }, [report]);
 
   const pendingSettlement = !!report?.summary.account?.pending_days?.length;
   return (
@@ -749,6 +788,70 @@ export function ReconcileView({
                 <span className="subtle" role="status">
                   {t("已将回测条件滑点更新为 {ticks} 跳", { ticks: appliedTicks })}
                 </span>
+              )}
+            </div>
+          )}
+          {(slippageBuckets || balanceDeltaBars) && (
+            <div className="reconcile-visuals">
+              {slippageBuckets && (
+                <div className="lab-flow-card">
+                  <h4>{t("滑点分布")}</h4>
+                  <dl className="lab-flow-list">
+                    {slippageBuckets.buckets.map(bucket => {
+                      const pct = (bucket.count / slippageBuckets.total) * 100;
+                      return (
+                        <div key={bucket.label} className="lab-flow-row">
+                          <dt>{bucket.label}</dt>
+                          <dd className="lab-flow-track">
+                            {bucket.count > 0 && (
+                              <span
+                                className={`lab-bar reconcile-slip-${bucket.tone}`}
+                                style={{ width: `${pct.toFixed(1)}%` }}
+                              />
+                            )}
+                          </dd>
+                          <dd className="numeric">
+                            {bucket.count} ({pct.toFixed(0)}%)
+                          </dd>
+                        </div>
+                      );
+                    })}
+                  </dl>
+                </div>
+              )}
+              {balanceDeltaBars && (
+                <div className="lab-flow-card">
+                  <h4>{t("逐日权益偏差（实盘 − 重放）")}</h4>
+                  <dl className="lab-flow-list">
+                    {balanceDeltaBars.rows.slice(0, 12).map(row => {
+                      const halfPct = (Math.abs(row.delta) / balanceDeltaBars.maxAbs) * 50;
+                      return (
+                        <div key={row.day} className="lab-flow-row">
+                          <dt>{row.day}</dt>
+                          <dd className="lab-flow-track lab-bar-diverging">
+                            <span
+                              className={`lab-bar ${row.delta >= 0 ? "lab-bar-up" : "lab-bar-down"}`}
+                              style={
+                                row.delta >= 0
+                                  ? { left: "50%", width: `${halfPct.toFixed(1)}%` }
+                                  : {
+                                      left: `${(50 - halfPct).toFixed(1)}%`,
+                                      width: `${halfPct.toFixed(1)}%`,
+                                    }
+                              }
+                            />
+                          </dd>
+                          <dd
+                            className={`numeric ${row.delta > 0 ? "up" : row.delta < 0 ? "down" : ""}`}
+                          >
+                            {row.delta > 0 ? "+" : ""}
+                            {row.delta.toFixed(2)}
+                          </dd>
+                        </div>
+                      );
+                    })}
+                  </dl>
+                </div>
               )}
             </div>
           )}

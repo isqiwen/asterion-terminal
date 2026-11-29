@@ -629,5 +629,19 @@
   "成本与方向": "Cost & side",
   "分布与回撤": "Distribution",
   "归因拆解": "Attribution",
-  "尾部风险": "Tail risk"
+  "尾部风险": "Tail risk",
+  "带入配置": "Apply to form",
+  "带入最优配置": "Apply top params",
+  "设为基准": "Pin baseline",
+  "取消基准": "Unpin baseline",
+  "对比基准": "Pinned baseline",
+  "相对固定基准 {name}": "vs. pinned baseline {name}",
+  "复制路径": "Copy path",
+  "复制排错摘要": "Copy failure report",
+  "滑点分布": "Slippage distribution",
+  "≤ 0 跳": "≤ 0 ticks",
+  "0–1 跳": "0–1 ticks",
+  "1–2 跳": "1–2 ticks",
+  "> 2 跳": "> 2 ticks",
+  "逐日权益偏差（实盘 − 重放）": "Daily balance delta (Live − Replay)"
 }

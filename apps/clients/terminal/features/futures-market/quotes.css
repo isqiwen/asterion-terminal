@@ -619,6 +619,31 @@
 .market-contract > .quote-pane {
   flex: 1;
 }
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes quote-tick-up {
+    from {
+      background-color: color-mix(in oklab, var(--quote-up) 16%, transparent);
+    }
+    to {
+      background-color: transparent;
+    }
+  }
+  @keyframes quote-tick-down {
+    from {
+      background-color: color-mix(in oklab, var(--quote-down) 16%, transparent);
+    }
+    to {
+      background-color: transparent;
+    }
+  }
+  .market-quote-table td[data-flash="up"] {
+    animation: quote-tick-up 200ms ease-out;
+  }
+  .market-quote-table td[data-flash="down"] {
+    animation: quote-tick-down 200ms ease-out;
+  }
+}
+
 .watchlist-editor {
   display: flex;
   flex-wrap: wrap;
@@ -629,11 +654,13 @@
   border-bottom: 1px solid var(--line);
   font-size: var(--font-size-body);
 }
-.watchlist-editor form {
-  display: flex;
-  gap: var(--space-2);
+.watchlist-editor .contract-picker {
+  margin-top: 0;
 }
-.watchlist-editor span {
+.watchlist-editor .contract-picker-input {
+  flex: 0 1 260px;
+}
+.watchlist-editor > span {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
@@ -643,7 +670,7 @@
   border-radius: var(--control-radius);
   color: var(--text);
 }
-.watchlist-editor span button {
+.watchlist-editor > span button {
   min-height: 18px;
   padding: 0 2px;
   border: 0;

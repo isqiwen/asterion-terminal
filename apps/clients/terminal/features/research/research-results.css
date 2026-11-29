@@ -549,6 +549,29 @@ button.lab-star.is-starred,
 .lab-cost-bar {
   background: var(--muted);
 }
+.reconcile-visuals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: var(--space-3);
+}
+.reconcile-visuals h4 {
+  margin: 0;
+  color: var(--text-strong);
+  font-size: var(--font-size-body);
+  font-weight: 600;
+}
+.reconcile-slip-ok {
+  background: var(--accent);
+}
+.reconcile-slip-neutral {
+  background: var(--muted);
+}
+.reconcile-slip-attention {
+  background: var(--warning);
+}
+.reconcile-slip-danger {
+  background: var(--danger);
+}
 .lab-hist {
   position: relative;
   display: grid;

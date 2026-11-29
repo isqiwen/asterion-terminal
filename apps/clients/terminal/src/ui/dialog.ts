@@ -25,6 +25,11 @@ export function useModalDialog(
 export function backdropDismiss(close: () => void, disabled = false) {
   return (event: MouseEvent<HTMLDialogElement>) => {
     if (disabled || event.target !== event.currentTarget) return;
+    if (
+      "closedBy" in HTMLDialogElement.prototype &&
+      event.currentTarget.getAttribute("closedby") === "any"
+    )
+      return;
     const rect = event.currentTarget.getBoundingClientRect();
     if (rect.width === 0 && rect.height === 0) {
       close();

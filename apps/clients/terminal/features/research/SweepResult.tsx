@@ -26,6 +26,7 @@ export function SweepResult({
   correlations,
   correlationDays,
   open,
+  onApply,
   rolling,
 }: {
   runs: readonly RunSummary[];
@@ -36,6 +37,7 @@ export function SweepResult({
   correlations?: readonly number[];
   correlationDays?: number;
   open: (id: string) => void;
+  onApply?: (id: string) => void;
   rolling?: () => void;
 }) {
   const names = Object.keys(runs[0]?.params ?? {});
@@ -376,6 +378,18 @@ export function SweepResult({
             {t("查看滚动验证的账户")}
           </button>
         )}
+        {onApply &&
+          !runs[0]?.params[batchKey] &&
+          (() => {
+            const candidate =
+              ranked.find(row => row.id === selected && row.state === "succeeded") ??
+              ranked.find(row => row.state === "succeeded");
+            return candidate ? (
+              <button type="button" onClick={() => onApply(candidate.id)}>
+                {t("带入最优配置")}
+              </button>
+            ) : null;
+          })()}
       </div>
       {grid && (
         <div className="lab-scroll" tabIndex={0} role="region" aria-label={t("参数热力图")}>

@@ -419,76 +419,8 @@ button.account-details-trigger[aria-expanded="true"]:enabled:not([aria-disabled=
   color: var(--danger);
   font-size: var(--font-size-aux);
 }
-.contract-picker {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: var(--space-2);
-  margin-top: var(--space-2);
-}
 .account-setup .contract-picker {
   margin-top: 0;
-}
-.contract-picker-input {
-  position: relative;
-  display: block;
-  flex: 1 1 280px;
-  max-width: 460px;
-  min-width: 0;
-}
-.contract-picker-input > label {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  width: 100%;
-  min-width: 0;
-}
-.contract-picker-input input {
-  width: 100%;
-  min-width: 0;
-  box-sizing: border-box;
-}
-.contract-picker-menu {
-  position: absolute;
-  top: calc(100% + 2px);
-  left: 0;
-  right: 0;
-  z-index: 10;
-  max-height: 240px;
-  overflow-y: auto;
-  margin: 0;
-  padding: var(--space-1);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--panel-radius);
-  background: var(--panel);
-  box-shadow: 0 8px 24px rgb(0 0 0 / 35%);
-  list-style: none;
-}
-.contract-picker-menu li {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--space-2);
-  padding: 5px var(--space-2);
-  border-radius: var(--control-radius);
-  cursor: pointer;
-}
-.contract-picker-menu li[aria-selected="true"] {
-  background: var(--accent-surface);
-  color: var(--text-strong);
-}
-.contract-picker-id {
-  font-family: var(--font-terminal);
-  font-size: var(--font-size-body);
-}
-.contract-picker-menu li small {
-  color: var(--muted);
-  font-size: var(--font-size-aux);
-}
-.contract-picker-empty {
-  color: var(--muted);
-  font-size: var(--font-size-aux);
-  cursor: default;
 }
 .account-performance {
   display: grid;

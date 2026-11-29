@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import { quoteColumns, type QuoteColumn } from "./QuoteColumns";
 import "./quotes.css";
 import { groupedText } from "../../src/bridge/decimal";
@@ -71,7 +71,10 @@ export function QuoteTable({
   onOpen?: (id: string) => void;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const prevLastRef = useRef<Map<string, number>>(new Map());
+  const flashRef = useRef<Map<string, { dir: "up" | "down"; until: number }>>(new Map());
   const { density } = usePreferences();
+  const rowHeight = density === "comfortable" ? 34 : 26;
   const headings = onSelect
     ? ["合约", ...columns]
     : [
@@ -88,9 +91,26 @@ export function QuoteTable({
   const realtimeLabel = t("实时");
   const { start, end, topPad, bottomPad } = useVirtualRows(containerRef, rows.length, {
     enabled: !overviewStyle,
-    rowHeight: density === "comfortable" ? 34 : 26,
+    rowHeight,
     viewportHeight: 560,
   });
+  useEffect(() => {
+    if (!selected || !containerRef.current) return;
+    const index = rows.findIndex(row => rowKey(row) === selected);
+    if (index < 0) return;
+    const el = containerRef.current;
+    if (!overviewStyle && rows.length >= 80 && el.clientHeight > 0) {
+      const top = index * rowHeight;
+      const bottom = top + rowHeight;
+      const usable = Math.max(rowHeight, el.clientHeight - rowHeight);
+      if (top < el.scrollTop) el.scrollTop = top;
+      else if (bottom > el.scrollTop + usable) el.scrollTop = Math.max(0, bottom - usable);
+    } else {
+      el.querySelector<HTMLElement>('[data-selected="true"]')?.scrollIntoView?.({
+        block: "nearest",
+      });
+    }
+  }, [selected, rows, overviewStyle, rowHeight]);
   return (
     <div
       ref={containerRef}
@@ -165,6 +185,19 @@ export function QuoteTable({
                   ? "down"
                   : "flat"
               : "flat";
+            const lastNum = q?.last ? Number(q.last.text) : NaN;
+            if (Number.isFinite(lastNum)) {
+              const prev = prevLastRef.current.get(id);
+              if (prev !== undefined && prev !== lastNum) {
+                flashRef.current.set(id, {
+                  dir: lastNum > prev ? "up" : "down",
+                  until: now + 220,
+                });
+              }
+              prevLastRef.current.set(id, lastNum);
+            }
+            const activeFlash = flashRef.current.get(id);
+            const flashDir = activeFlash && activeFlash.until > now ? activeFlash.dir : undefined;
             return (
               <tr
                 title={status !== realtimeLabel ? status : undefined}
@@ -239,6 +272,7 @@ export function QuoteTable({
                                 : "flat"
                             : tone
                       }
+                      data-flash={column === "最新价" ? flashDir : undefined}
                     >
                       {column === "1分钟涨速"
                         ? (rowSpeed?.toFixed(2) ?? "—")

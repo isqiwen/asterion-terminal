@@ -233,5 +233,17 @@
   "下个月": "Next month",
   "今天": "Today",
   "复制": "Copy",
-  "已复制": "Copied"
+  "已复制": "Copied",
+  "命令面板": "Command Palette",
+  "工作区": "Workspace",
+  "工作台": "Workbench",
+  "因子": "Factors",
+  "采集": "Acquire",
+  "浏览": "Browse",
+  "下单": "Order",
+  "对账": "Reconcile",
+  "打开": "Open",
+  "搜索合约、策略、因子或工作区": "Search contracts, strategies, factors or workspaces",
+  "搜索合约、策略、因子、账户或工作区…": "Search contracts, strategies, factors, accounts or workspaces…",
+  "没有匹配的命令或对象": "No matching commands or items"
 }

@@ -139,6 +139,12 @@ function AccountStrategies({
     );
   }
   const instance = host.state.instance;
+  const existingRunPackage = initialRun
+    ? host.state.packages.find(pkg => pkg.research?.runId === initialRun)
+    : undefined;
+  const effectivePublished =
+    published ||
+    (existingRunPackage ? `${existingRunPackage.name}/${existingRunPackage.version}` : "");
   const live = view?.live;
   const stale = !!view?.failed || !!live?.recoveryRequired;
   const runningUnauthorized =
@@ -216,7 +222,7 @@ function AccountStrategies({
             account={view?.account}
             available={host.fresh && !!view && !view.failed}
             busy={host.busy || host.stopping}
-            published={published}
+            published={effectivePublished}
             deployFirst={deployFirst}
             start={configuration => host.mutate({ case: "startStrategy", value: configuration })}
           />

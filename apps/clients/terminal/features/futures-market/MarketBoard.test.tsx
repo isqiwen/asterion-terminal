@@ -85,4 +85,17 @@ test("ordering from a selected quote passes its exchange and contract to Trading
   );
   fireEvent.click(screen.getByRole("button", { name: "下单" }));
   expect(navigate).toHaveBeenCalledWith("workspace.trading", { params: { contract: "DCE.i2701" } });
+
+  navigate.mockClear();
+  fireEvent.click(screen.getByRole("button", { name: "去研究" }));
+  expect(navigate).toHaveBeenCalledWith("workspace.lab-strategies", {
+    params: { symbols: "DCE/i" },
+  });
+
+  // Container-level ArrowUp steps to the preceding contract even when focus is outside the table.
+  fireEvent.keyDown(screen.getByRole("complementary", { name: "合约详情" }), { key: "ArrowUp" });
+  fireEvent.click(screen.getByRole("button", { name: "去研究" }));
+  expect(navigate).toHaveBeenLastCalledWith("workspace.lab-strategies", {
+    params: { symbols: "SHFE/rb" },
+  });
 });

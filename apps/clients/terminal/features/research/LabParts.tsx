@@ -479,14 +479,24 @@ export function DeleteRecord({ name, remove }: { name: string; remove: () => voi
 export function Section({
   title,
   open,
+  autoOpen,
   children,
 }: {
   title: string;
   open?: boolean;
+  autoOpen?: boolean;
   children: ReactNode;
 }) {
+  const detailsRef = useRef<HTMLDetailsElement>(null);
+  const prevAutoRef = useRef(false);
+  useEffect(() => {
+    if (autoOpen && !prevAutoRef.current && detailsRef.current) {
+      detailsRef.current.open = true;
+    }
+    prevAutoRef.current = Boolean(autoOpen);
+  }, [autoOpen]);
   return (
-    <details className="lab-section" open={open}>
+    <details ref={detailsRef} className="lab-section" open={open}>
       <summary>
         <strong>{title}</strong>
       </summary>
@@ -713,7 +723,7 @@ export function useAnnotations(): Record<string, ExperimentAnnotation> {
   return items;
 }
 
-export function CopySummaryButton({ build }: { build: () => string }) {
+export function CopySummaryButton({ build, label }: { build: () => string; label?: string }) {
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(
@@ -733,7 +743,7 @@ export function CopySummaryButton({ build }: { build: () => string }) {
   };
   return (
     <button type="button" className="lab-link" onClick={copy}>
-      {copied ? t("已复制") : t("复制摘要")}
+      {copied ? t("已复制") : (label ?? t("复制摘要"))}
     </button>
   );
 }

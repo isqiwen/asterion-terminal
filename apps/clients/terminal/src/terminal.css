@@ -236,3 +236,196 @@
   font-variant-numeric: tabular-nums;
   color: var(--muted);
 }
+
+.contract-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+.contract-picker-input {
+  position: relative;
+  display: block;
+  flex: 1 1 280px;
+  max-width: 460px;
+  min-width: 0;
+}
+.contract-picker-input > label {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  width: 100%;
+  min-width: 0;
+}
+.contract-picker-input input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.contract-picker-menu {
+  position: absolute;
+  top: calc(100% + 2px);
+  left: 0;
+  right: 0;
+  z-index: 10;
+  max-height: 240px;
+  overflow-y: auto;
+  margin: 0;
+  padding: var(--space-1);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--panel-radius);
+  background: var(--panel);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 35%);
+  list-style: none;
+}
+.contract-picker-menu li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 5px var(--space-2);
+  border-radius: var(--control-radius);
+  cursor: pointer;
+}
+.contract-picker-menu li[aria-selected="true"] {
+  background: var(--accent-surface);
+  color: var(--text-strong);
+}
+.contract-picker-id {
+  font-family: var(--font-terminal);
+  font-size: var(--font-size-body);
+}
+.contract-picker-menu li small {
+  color: var(--muted);
+  font-size: var(--font-size-aux);
+}
+.contract-picker-empty {
+  color: var(--muted);
+  font-size: var(--font-size-aux);
+  cursor: default;
+}
+
+dialog.command-palette[open] {
+  width: min(560px, calc(100vw - 32px));
+  max-height: min(460px, calc(100vh - 80px));
+  margin-top: min(12vh, 96px);
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.command-palette-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+}
+.command-palette-head input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  padding-inline: var(--space-1);
+  font-size: var(--font-size-md);
+}
+.command-palette-head input:focus-visible {
+  outline: none;
+}
+.command-palette-close {
+  flex: none;
+  min-width: 26px;
+  min-height: 26px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+}
+.command-palette-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  margin: 0;
+  padding: var(--space-1);
+  list-style: none;
+}
+.command-palette-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 6px var(--space-2);
+  border-radius: var(--control-radius);
+  cursor: pointer;
+}
+.command-palette-item[aria-selected="true"] {
+  background: var(--accent-surface);
+  color: var(--text-strong);
+}
+.command-palette-category {
+  flex: none;
+  min-width: 44px;
+  padding: 1px 6px;
+  border-radius: var(--control-radius);
+  background: var(--hover);
+  color: var(--muted);
+  font-size: var(--font-size-xs);
+  text-align: center;
+}
+.command-palette-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  overflow: hidden;
+}
+.command-palette-main strong {
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.command-palette-main small {
+  color: var(--muted);
+  font-family: var(--font-terminal);
+  font-size: var(--font-size-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.command-palette-kbd,
+.command-palette-footer kbd {
+  flex: none;
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--canvas);
+  color: var(--muted);
+  font-family: var(--font-terminal);
+  font-size: var(--font-size-xs);
+}
+.command-palette-empty {
+  padding: var(--space-4);
+  text-align: center;
+  color: var(--muted);
+  font-size: var(--font-size-body);
+}
+.command-palette-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--line);
+  background: var(--canvas);
+}
+.command-palette-footer button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 2px var(--space-2);
+  font-size: var(--font-size-xs);
+}

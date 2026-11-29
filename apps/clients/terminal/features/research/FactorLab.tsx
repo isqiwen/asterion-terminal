@@ -23,6 +23,7 @@ import { dataGapParams, parseDataGap } from "./data-gap";
 import { factorTurnover } from "./research-analytics";
 import {
   defaultText,
+  factorFormFromResult,
   factorRequest,
   factorScopeOf,
   identity,
@@ -395,7 +396,25 @@ export function FactorLab(context: TerminalContext) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scopeText]);
 
-  // Deep-link from a generated strategy's lineage record or completion notification back to its factor evaluation.
+  // Deep-link from command palette or generated strategy lineage back to a factor or evaluation.
+  const openFactorId = context.workspaceParams?.openFactor;
+  useEffect(() => {
+    if (!openFactorId) return;
+    const [stem] = openFactorId.split(".");
+    if (stem) {
+      setChosen(openFactorId);
+      source.open(`factors/${stem}.py`);
+      setView("detail");
+      setReport("");
+      setTab("code");
+      const entry = modules?.factors.find(item => item.id === openFactorId);
+      if (entry) {
+        change({ params: Object.fromEntries(entry.parameters.map(p => [p.name, defaultText(p)])) });
+      }
+    }
+    context.navigate("workspace.lab-factors", {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openFactorId]);
   const openFactorResultId = context.workspaceParams?.factorResult;
   useEffect(() => {
     if (!openFactorResultId) return;
@@ -591,6 +610,20 @@ export function FactorLab(context: TerminalContext) {
             <StatusBadge tone="neutral">{t("条件不同")}</StatusBadge>
           )}
           <span className="lab-spacer" />
+          {showsResult && shownResult?.evaluation && (
+            <button
+              type="button"
+              className="lab-link"
+              onClick={() => {
+                const next = factorFormFromResult(shownResult);
+                setForm(next);
+                shownScope.current = JSON.stringify(conditions.adopt(factorScopeOf(next)));
+                setFolded(false);
+              }}
+            >
+              {t("带入配置")}
+            </button>
+          )}
           {showsResult && shownResult && (
             <button type="button" onClick={() => setGenerating(shownResult)}>
               {t("生成策略")}
@@ -669,7 +702,7 @@ export function FactorLab(context: TerminalContext) {
             )}
             <DeleteRecord name={report} remove={() => remove(report)} />
           </header>
-          <Report key={report} id={report} openDataset={openDataset} />
+          <Report key={report} id={report} repository={repository} openDataset={openDataset} />
         </div>
       ) : library && libraryTab === "records" ? (
         <FactorRecords
@@ -848,6 +881,19 @@ export function FactorLab(context: TerminalContext) {
                             params: { ...form.params, [parameter.name]: event.target.value },
                           })
                         }
+                        onKeyDown={event => {
+                          if (
+                            event.nativeEvent.isComposing ||
+                            event.key !== "Enter" ||
+                            event.shiftKey ||
+                            event.altKey ||
+                            event.metaKey ||
+                            event.ctrlKey
+                          )
+                            return;
+                          event.preventDefault();
+                          triggerEvaluateRef.current();
+                        }}
                       />
                     </label>
                   ))}
@@ -972,6 +1018,9 @@ export function FactorLab(context: TerminalContext) {
                   <button
                     type="button"
                     className="primary"
+                    data-shortcut="⌘↵"
+                    aria-keyshortcuts="Meta+Enter Control+Enter"
+                    title="⌘↵ / Ctrl+Enter"
                     disabled={submitting || Boolean(activeSingleTask) || context.busy}
                     onClick={() => void evaluate()}
                   >
@@ -1444,5 +1493,12 @@ function Report({
       ? `factors/${result.evaluation.factor.split(".")[0]}.py`
       : "";
   const currentCode = modulePath ? (drafts?.[modulePath] ?? loadedCode) : undefined;
-  return <FactorResultView result={result} currentCode={currentCode} openDataset={openDataset} />;
+  return (
+    <FactorResultView
+      result={result}
+      currentCode={currentCode}
+      repository={repository}
+      openDataset={openDataset}
+    />
+  );
 }

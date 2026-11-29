@@ -298,6 +298,7 @@ export function Runs(context: TerminalContext) {
           key={shown.id}
           id={shown.id}
           state={runState(run?.state ?? 0)}
+          repository={context.snapshot?.research_directory ?? ""}
           openVersion={version =>
             context.navigate("workspace.data-dataset", { params: { version } })
           }
@@ -378,6 +379,9 @@ export function Runs(context: TerminalContext) {
             correlations={currentSweep.correlations}
             correlationDays={currentSweep.correlationDays}
             open={id => setShown({ kind: "run", id })}
+            onApply={id =>
+              context.navigate("workspace.lab-strategies", { params: { loadRun: id } })
+            }
             rolling={
               currentSweep.rolling || byId.has(`${shown.id}-rolling`)
                 ? () =>

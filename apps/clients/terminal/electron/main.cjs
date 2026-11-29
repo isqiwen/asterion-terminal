@@ -388,11 +388,44 @@ app
     });
     Menu.setApplicationMenu(
       Menu.buildFromTemplate([
-        ...(process.platform === "darwin" ? [{ role: "appMenu" }] : []),
+        ...(process.platform === "darwin"
+          ? [
+              {
+                label: app.name,
+                submenu: [
+                  { role: "about" },
+                  { type: "separator" },
+                  {
+                    label: "Preferences…",
+                    accelerator: "CmdOrCtrl+,",
+                    click: () => void openSettings("preferences").catch(() => {}),
+                  },
+                  { type: "separator" },
+                  { role: "services" },
+                  { type: "separator" },
+                  { role: "hide" },
+                  { role: "hideOthers" },
+                  { role: "unhide" },
+                  { type: "separator" },
+                  { role: "quit" },
+                ],
+              },
+            ]
+          : []),
         { role: "editMenu" },
         {
           label: "Window",
           submenu: [
+            ...(process.platform !== "darwin"
+              ? [
+                  {
+                    label: "Settings",
+                    accelerator: "CmdOrCtrl+,",
+                    click: () => void openSettings("preferences").catch(() => {}),
+                  },
+                  { type: "separator" },
+                ]
+              : []),
             { role: "minimize" },
             { role: "zoom" },
             { role: "togglefullscreen" },

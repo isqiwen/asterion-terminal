@@ -2,6 +2,7 @@ import type { CommandCall } from "./bridge/commands";
 import { Icon } from "./ui/Icon";
 import { openSettings, closeSettings, settingsPage, type SettingsPage } from "./settings/window";
 import { LabHeaderActivity } from "./host/components/LabActivityPopover";
+import { CommandPalette } from "./host/components/CommandPalette";
 import { StatusIndicators } from "./host/components/StatusIndicators";
 import { LabActivityProvider } from "./host/lab-activity";
 import { NotificationCenter, notify, useErrorNotification } from "./host/notifications";
@@ -209,6 +210,7 @@ function TerminalWorkbench({ settingsWindow = false }: { settingsWindow?: boolea
     void openSettings(page).catch(reason => setError(asDisplayError(reason)));
   }, []);
   const [busy, setBusy] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [error, setError] = useState<DisplayError>("");
   // The main window polls the same snapshot and reports core connection errors.
   useErrorNotification(settingsWindow ? undefined : error);
@@ -260,12 +262,40 @@ function TerminalWorkbench({ settingsWindow = false }: { settingsWindow?: boolea
   }, [refresh]);
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.repeat)
-        return;
+      if (event.repeat || event.isComposing) return;
       if (event.target instanceof HTMLElement && event.target.isContentEditable) return;
+      if (
+        !settingsWindow &&
+        event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        event.key === "Tab"
+      ) {
+        if (document.querySelector("dialog[open]")) return;
+        setNavigation(previous => {
+          const current = currentRoute(previous);
+          if (current.module.views.length <= 1) return previous;
+          const idx = current.module.views.indexOf(current.view);
+          const step = event.shiftKey ? -1 : 1;
+          const nextView =
+            current.module.views[
+              (idx + step + current.module.views.length) % current.module.views.length
+            ]!;
+          setUserNavigated(true);
+          return selectView(previous, nextView);
+        });
+        event.preventDefault();
+        return;
+      }
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
       if (settingsWindow && event.key.toLowerCase() === "w") {
         event.preventDefault();
         void closeSettings().catch(reason => setError(asDisplayError(reason)));
+        return;
+      }
+      if (!settingsWindow && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPaletteOpen(previous => !previous);
         return;
       }
       if (event.key === ",") {
@@ -443,14 +473,25 @@ function TerminalWorkbench({ settingsWindow = false }: { settingsWindow?: boolea
                     },
                   }))}
                   rail={
-                    <button
-                      type="button"
-                      aria-label={t("设置")}
-                      title={`${t("设置")} · ⌘, / Ctrl+,`}
-                      onClick={() => showSettings()}
-                    >
-                      <Icon name="settings" />
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        aria-label={t("命令面板")}
+                        aria-keyshortcuts="Meta+K Control+K"
+                        title={`${t("命令面板")} · ⌘K / Ctrl+K`}
+                        onClick={() => setPaletteOpen(true)}
+                      >
+                        <Icon name="search" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={t("设置")}
+                        title={`${t("设置")} · ⌘, / Ctrl+,`}
+                        onClick={() => showSettings()}
+                      >
+                        <Icon name="settings" />
+                      </button>
+                    </>
                   }
                   notices={
                     !snapshot && !error ? (
@@ -533,6 +574,13 @@ function TerminalWorkbench({ settingsWindow = false }: { settingsWindow?: boolea
                       </div>
                     </>
                   }
+                />
+                <CommandPalette
+                  open={paletteOpen}
+                  onClose={() => setPaletteOpen(false)}
+                  snapshot={snapshot}
+                  navigate={context.navigate}
+                  openSettings={showSettings}
                 />
               </LabActivityProvider>
             </WarehouseProvider>

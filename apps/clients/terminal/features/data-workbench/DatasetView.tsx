@@ -31,6 +31,16 @@ import {
 import { VersionBanner, WarehousePage } from "./Page";
 import { exchanges, startAcquisition, t, tableName } from "./dataset";
 
+const rowNeedsAttention = (row: ProductRow, kind: Kind) => {
+  const series = row.coverage?.[kind];
+  const listedCount = row.coverage?.listed ?? 0;
+  return (
+    (series?.withGaps ?? 0) > 0 ||
+    (series?.pending ?? 0) > 0 ||
+    (listedCount > 0 && (series?.listedComplete ?? 0) < listedCount)
+  );
+};
+
 // What the research dataset holds for daily and minute bars, where any gaps sit
 // across products and months, and the acquisitions and versions behind it.
 export function Dataset(context: TerminalContext) {
@@ -51,6 +61,7 @@ function DatasetBody({ context, address }: { context: TerminalContext; address: 
   const [kind, setKind] = useWorkspaceDraft<Kind>("coverage-kind", "daily");
   const [exchange, setExchange] = useWorkspaceDraft("coverage-exchange", "");
   const [search, setSearch] = useWorkspaceDraft("coverage-search", "");
+  const [gapsOnly, setGapsOnly] = useWorkspaceDraft("coverage-gaps-only", false);
   const [openProduct, setOpenProduct] = useWorkspaceDraft("coverage-open", "");
   useEffect(() => {
     const hasTarget =
@@ -223,16 +234,21 @@ function DatasetBody({ context, address }: { context: TerminalContext; address: 
   const query = search.trim().toUpperCase();
   // A contract code such as RB2705 finds its product.
   const searchedProduct = /^([A-Z]{1,3})\d{3,4}$/.exec(query)?.[1];
+  const gapProductCount = useMemo(
+    () => rows.filter(row => rowNeedsAttention(row, kind)).length,
+    [rows, kind],
+  );
   const shownRows = useMemo(
     () =>
       rows.filter(
         row =>
           (!exchange || row.exchange === exchange) &&
+          (!gapsOnly || rowNeedsAttention(row, kind)) &&
           (!query ||
             `${row.id} ${row.name}`.toUpperCase().includes(query) ||
             row.id.split("/")[1]!.toUpperCase() === searchedProduct),
       ),
-    [rows, exchange, query, searchedProduct],
+    [rows, exchange, gapsOnly, kind, query, searchedProduct],
   );
   const expanded =
     (searchedProduct &&
@@ -285,6 +301,7 @@ function DatasetBody({ context, address }: { context: TerminalContext; address: 
     );
 
   const { summary } = state.value;
+  const activeEntry = summary.tables.find(row => row.table === table);
   const sharedPage =
     !viewed &&
     warehouse?.tasks !== undefined &&
@@ -333,6 +350,23 @@ function DatasetBody({ context, address }: { context: TerminalContext; address: 
               );
             })}
           </div>
+          {(version || activeEntry?.rows || gapProductCount > 0) && (
+            <span className="data-summary-meta">
+              {version && (
+                <code className="data-version-pill" title={version}>
+                  {version.slice(0, 8)}
+                </code>
+              )}
+              {activeEntry?.rows ? (
+                <span>{t("数据到 {day}", { day: activeEntry.lastDay })}</span>
+              ) : null}
+              {gapProductCount > 0 && (
+                <span className="data-summary-attention">
+                  {t("缺口/待更新 {count}", { count: gapProductCount })}
+                </span>
+              )}
+            </span>
+          )}
           <span className="data-legend" aria-hidden="true">
             {(
               [
@@ -374,6 +408,13 @@ function DatasetBody({ context, address }: { context: TerminalContext; address: 
                   <option key={item}>{item}</option>
                 ))}
               </select>
+              <button
+                type="button"
+                aria-pressed={gapsOnly}
+                onClick={() => setGapsOnly(previous => !previous)}
+              >
+                {t("仅看缺口/待更新")}
+              </button>
             </search>
             {!viewed && (
               <div className="data-toolbar-actions">
