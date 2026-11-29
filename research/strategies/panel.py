@@ -34,11 +34,13 @@ class PanelRidgeRank(_Ranked):
     def transform(self, train, query):
         return train, query
 
-    def history(self, ctx, symbol, indices):
+    def history(self, ctx, symbol, indices=None):
         data = super().history(ctx, symbol, indices)
-        # Execution uses each symbol's first bar after a signal, even before the next shared observation.
-        data["next_open"] = np.full(len(indices), np.nan)
-        data["next_open"][:-1] = ctx.history(symbol, "open", 1 << 30)[np.asarray(indices[:-1]) + 1]
+        if indices is not None:
+            data["next_open"] = np.full(len(indices), np.nan)
+            data["next_open"][:-1] = ctx.history(symbol, "open")[np.asarray(indices[:-1]) + 1]
+        else:
+            data["next_open"] = self._next_open[symbol].last(self.need)
         return data
 
     def scores(self, data):

@@ -17,7 +17,8 @@ def main():
     parser.add_argument("--memory-limit-mb", type=int, default=2048)
     args = parser.parse_args()
     limit_bytes = args.memory_limit_mb * 1024 ** 2
-    resource.setrlimit(resource.RLIMIT_AS, (limit_bytes, limit_bytes))
+    if sys.platform == "linux":
+        resource.setrlimit(resource.RLIMIT_AS, (limit_bytes, limit_bytes))
     for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS",
                  "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS"):
         os.environ[name] = "1"
@@ -63,7 +64,8 @@ def main():
         report[f"{report['phase']}_seconds"] = time.perf_counter() - started
     report["history_mib"] = sum(column.nbytes for fields in context.columns.values()
                                 for column in fields.values()) / 1024 ** 2
-    report["peak_rss_mib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+    rss_scale = 1024 ** 2 if sys.platform == "darwin" else 1024
+    report["peak_rss_mib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / rss_scale
     print(json.dumps(report, ensure_ascii=False))
     return 0 if report["status"] == "complete" else 1
 

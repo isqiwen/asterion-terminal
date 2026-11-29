@@ -5,9 +5,12 @@ import numbers
 import numpy as np
 
 try:
-    import asterion_engine as _engine
+    import asterion_operators as _engine
 except ImportError:
-    _engine = None
+    try:
+        import asterion_engine as _engine
+    except ImportError:
+        _engine = None
 
 
 def safe_ratio(numerator, denominator, neutral: float = np.nan) -> np.ndarray:

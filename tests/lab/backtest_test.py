@@ -1244,8 +1244,14 @@ class Backtests(BacktestCase):
                 contracts, series, first = lab_data.prepare(lab_data.open_data(self.directory, config), config)
                 engine = asterion_engine.Replay(lab_data.raw(config.deposit), contracts, series,
                                                (10 * lab_data.R, 10 * lab_data.R, 10, 10 * lab_data.R))
-                context = backtest.warmup(engine, repository.load(
-                    self.repository, config.strategy, config.params),
+                class UnboundedObserver(Strategy):
+                    def ready(self, ctx):
+                        return False
+
+                    def on_bar(self, ctx, bar):
+                        pass
+
+                context = backtest.warmup(engine, UnboundedObserver(),
                     {engine.unit(index): symbol for symbol, index in first.items()}, contracts)
                 self.assertEqual(len(context.history("SHFE/rb/2026-05", "close", 1000)), 10 * marks)
                 self.assertEqual(engine.orders(), [])
@@ -1300,9 +1306,9 @@ class Backtests(BacktestCase):
                     for field in FIELDS:
                         self.assertEqual(
                             [None if math.isnan(x) else x
-                             for x in warmed.history(symbol, field, 1000).tolist()],
+                             for x in warmed.history(symbol, field).tolist()],
                             [None if math.isnan(x) else x
-                             for x in traded.history(symbol, field, 1000).tolist()],
+                             for x in traded.history(symbol, field).tolist()],
                         )
                 # Continue both strategies with the same next bar, preserving
                 # internal counters as well as ctx.history and its target mode.

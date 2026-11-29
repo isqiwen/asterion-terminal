@@ -21,7 +21,9 @@ fi
 python3 scripts/prepare_ctp.py "${prepare_args[@]}"
 # Build against this glibc so cpptrace enables signal-safe _dl_find_object.
 conan install . -s build_type=Release -s compiler.cppstd=20 -o with_tests=False -c tools.cmake.cmaketoolchain:generator=Ninja --build=missing '--build=cpptrace/*'
-cmake --preset conan-release
+uv python install 3.12.12
+python_home=$(dirname "$(dirname "$(uv python find --managed-python --no-project 3.12.12)")")
+cmake --preset conan-release -DASTERION_PYTHON_HOME="$python_home"
 # The service hosts' own releases, one self-extracting script each.
 CMAKE_BUILD_PARALLEL_LEVEL=4 cmake --build build/Release --target asterion_market_setup asterion_warehouse_setup asterion_trading_setup
 mkdir -p /output

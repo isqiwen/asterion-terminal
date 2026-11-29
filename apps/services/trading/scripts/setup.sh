@@ -563,7 +563,7 @@ place() {
     chmod 0755 "$next/bin/asterion_trading" "$next/bin/setup.sh" "$next/bin/cold_backup.py"
     "$next/bin/asterion_trading" --version >/dev/null 2>&1 || fail "当前发布包中的 Trading 无法在此主机运行"
     "$next/runtime/python/bin/python3" -I -B -c \
-        'import sys, numpy, scipy, google.protobuf; assert sys.version_info[:3] == (3, 12, 12); assert numpy.__version__ == "2.3.5"; assert scipy.__version__ == "1.17.1"; assert google.protobuf.__version__ == "5.29.3"; sys.path.insert(0, sys.argv[1]); import asterion_strategy, asterion.strategy_pb2' \
+        'import sys, numpy, scipy, google.protobuf; assert sys.version_info[:3] == (3, 12, 12); assert numpy.__version__ == "2.3.5"; assert scipy.__version__ == "1.17.1"; assert google.protobuf.__version__ == "5.29.3"; sys.path.insert(0, sys.argv[1]); import asterion_strategy, asterion_operators, asterion.strategy_pb2' \
         "$next/lib/strategy" || fail "当前发布包中的策略运行时无法在此主机运行"
     touch "$ROOT/.program-incomplete"
     for name in bin lib runtime; do

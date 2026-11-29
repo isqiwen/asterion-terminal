@@ -68,10 +68,10 @@ class MaCross(Strategy):
 
 | 类别 | 代表能力 | 执行说明 |
 | --- | --- | --- |
-| 时序与微结构算子 | 均值/极值/标准差/EMA/秩/Z-Score/相关/期望短缺、滚动 OLS、Kalman 动态对冲、自相关/偏度/峰度/方差比/Hurst/OU 半衰期、范围波动率（Parkinson/GK/YZ）与价差/VWAP 偏离 | Lab 中核心循环自动路由至 C++ `asterion_engine` 并释放 GIL；Trading 透明回退等价 NumPy 实现 |
+| 时序与微结构算子 | 均值/极值/标准差/EMA/秩/Z-Score/相关/期望短缺、滚动 OLS、Kalman 动态对冲、自相关/偏度/峰度/方差比/Hurst/OU 半衰期、范围波动率（Parkinson/GK/YZ）与价差/VWAP 偏离 | Lab 与 Trading 共用独立编译的 C++ 滑动单子算子库 `asterion_operators`（`O(1)` 摊还并释放 GIL），未加载时透明回退等价 NumPy 实现 |
 | 截面与板块工具 | 中国期货板块映射、MAD 去极值、截面 Z-Score/排名、板块中性化、OLS 正交剥离、量仓流动性过滤 | 严格按当前截面因果计算 |
-| 组合与风险配置 | 共同观察基类 `AlignedPortfolio`、尾部选品、波动目标配权、板块敞口裁剪、换手平滑、回撤降权、Ledoit–Wolf 收缩协方差、HRP / ERC / 凸 MVO 配权 | 全部仅使用当前及历史窗口 |
-| 多子策略合成 | `CombinedStrategy`（支持 `fixed`、`vol_balance`、`hrp`、`erc` 动态分权及板块/死区约束） | 单账户单实例内合成多条低相关策略 |
+| 组合与风险配置 | 有界共同观察基类 `AlignedPortfolio`（自动按 `need` 设定 `history_limit` 并同步换月复权，无需保留完整前缀）、尾部选品、波动目标配权、板块敞口裁剪、换手平滑、回撤降权、Ledoit–Wolf 收缩协方差、HRP / ERC / 凸 MVO 配权 | 全部仅使用当前及有界历史窗口 |
+| 多子策略合成 | `CombinedStrategy`（支持 `fixed`、`vol_balance`、`hrp`、`erc` 动态分权、按子策略调仓节拍或 `alloc_rebalance` 触发及板块/死区约束） | 单账户单实例内合成多条低相关策略 |
 | 滚动学习与手数 | 滚动岭回归、随机 Fourier 特征及手数换算工具 | 固定随机种子确保完全复现 |
 
 ## 因子

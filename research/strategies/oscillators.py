@@ -18,6 +18,7 @@ class RsiReversion(Strategy):
         if p["window"] < 1 or not 0 < p["lower"] < 50 < p["upper"] < 100 \
                 or p["lots"] < 1 or p["sides"] not in SIDES:
             raise ValueError("invalid RSI reversion parameters")
+        self.history_limit = max(2, p["window"] + 1)
         self.side = {}
 
     def ready(self, ctx):
@@ -51,6 +52,7 @@ class AtrBreakout(Strategy):
         p = self.params
         if p["window"] < 1 or p["width"] <= 0 or p["lots"] < 1 or p["sides"] not in SIDES:
             raise ValueError("invalid ATR breakout parameters")
+        self.history_limit = max(2, p["window"] + 2)
         self.side = {}
 
     def ready(self, ctx):

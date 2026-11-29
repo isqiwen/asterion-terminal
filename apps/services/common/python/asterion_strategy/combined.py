@@ -67,6 +67,7 @@ class CombinedStrategy(Strategy):
     allocation: str = "fixed"
     vol_balance: bool = False
     vol_window: int = 20
+    alloc_rebalance: int = 0
     max_sector_gross: float = 0.0
     max_sector_net: float = 0.0
     smooth_alpha: float = 1.0
@@ -103,6 +104,8 @@ class CombinedStrategy(Strategy):
         self._standing = [{} for _ in self._subs]
         self._was_ready = [False for _ in self._subs]
         self._all_ready = False
+        self._ready_steps = 0
+        self._last_shares = [share for _, share in self._subs]
         self._comp_returns: list[list[float]] = [[] for _ in self._subs]
         self._prev_combined: dict[str, float] = {}
         self.last_components: list[dict] = []
@@ -222,7 +225,18 @@ class CombinedStrategy(Strategy):
                 self._standing[idx] = view.wanted
                 changed = True
         self._all_ready = all(ready_flags)
-        shares = self._effective_shares()
+        if not self._all_ready:
+            self._ready_steps = 0
+            self._last_shares = [share for _, share in self._subs]
+        else:
+            self._ready_steps += 1
+        cadence = int(self.alloc_rebalance)
+        should_rebalance = self._all_ready and (
+            changed or (cadence > 0 and (self._ready_steps - 1) % cadence == 0)
+        )
+        if should_rebalance:
+            self._last_shares = self._effective_shares()
+        shares = self._last_shares
         self.last_components = [
             {
                 "name": type(sub).__name__,
@@ -232,7 +246,7 @@ class CombinedStrategy(Strategy):
             }
             for idx, (sub, _) in enumerate(self._subs)
         ]
-        if self._all_ready and (changed or self._alloc_mode != "fixed"):
+        if should_rebalance:
             combined = combine_weights(
                 [(self._standing[i], shares[i]) for i in range(len(self._subs))],
                 ctx.symbols,

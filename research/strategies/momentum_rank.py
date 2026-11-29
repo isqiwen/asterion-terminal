@@ -1,8 +1,8 @@
 """A cross-sectional momentum ranking over several contracts or series."""
-from collections import deque
 from decimal import Decimal, ROUND_DOWN
 
 from asterion_strategy import SIDES, WEIGHT_STEP, Strategy
+from asterion_strategy.core import Column
 
 from factors.price import momentum, volatility
 
@@ -23,7 +23,10 @@ class MomentumRank(Strategy):
         super().__init__(**values)
         p = self.params
         self.need = max(p["lookback"] + 1, p["volatility"] + 1 if p["volatility"] else 0)
-        self.indices = None
+        if self.need >= 1:
+            self.history_limit = max(2, self.need)
+        self._closes = None
+        self._contracts = {}
         self.shared = 0
 
     def ready(self, ctx):
@@ -35,20 +38,23 @@ class MomentumRank(Strategy):
                 or p["count"] < 1 or len(ctx.symbols) < 2 * p["count"] \
                 or p["weight"] <= 0 or p["volatility"] < 0 or p["volatility"] == 1:
             raise ValueError("invalid ranking parameters")
-        if self.indices is None:
-            self.indices = {symbol: deque(maxlen=self.need) for symbol in ctx.symbols}
+        if self._closes is None:
+            self._closes = {symbol: Column(self.need) for symbol in ctx.symbols}
+        for symbol, bar in bars.items():
+            if self._contracts.get(symbol, bar.contract) != bar.contract:
+                self._closes[symbol].scale(ctx.rolls[bar.contract])
+            self._contracts[symbol] = bar.contract
         # Only the times every symbol has a bar count.
         if len(bars) != len(ctx.symbols):
             return
         for symbol, bar in bars.items():
             if bar.close <= 0:
                 raise ValueError("a ranking needs positive closes")
-            self.indices[symbol].append(len(ctx.history(symbol, "close", 1 << 30)) - 1)
+            self._closes[symbol].append(bar.close)
         self.shared += 1
         if self.shared < self.need or (self.shared - self.need) % p["rebalance"]:
             return
-        closes = {symbol: ctx.history(symbol, "close", 1 << 30)[list(indices)]
-                  for symbol, indices in self.indices.items()}
+        closes = {symbol: col.last(self.need) for symbol, col in self._closes.items()}
         # The factors the factor view evaluates, at this bar.
         score = {symbol: momentum(values, p["lookback"])[-1] for symbol, values in closes.items()}
         # Equal scores keep the order the symbols were given in.

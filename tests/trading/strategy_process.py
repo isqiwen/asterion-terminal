@@ -138,6 +138,8 @@ def main():
         (host.root / 'lib/ctp-md.so').symlink_to(build / f'libasterion_test_ctp{suffix}')
         (code / 'asterion').mkdir(parents=True)
         shutil.copy2(source / 'apps/services/trading/python/strategy_runner.py', code)
+        for mod in (build / 'strategy-python').glob('asterion_operators*'):
+            shutil.copy2(mod, code)
         shutil.copytree(source / 'apps/services/common/python/asterion_strategy',
                         code / 'asterion_strategy', ignore=shutil.ignore_patterns('__pycache__'))
         for name in ('strategy_pb2.py', 'common_pb2.py'):
@@ -158,9 +160,11 @@ def main():
             subprocess.run(['git', '-C', str(repo), 'init', '-q'], check=True)
             # Package preparation needs no Git commit and never executes code.
             source_code = '''from asterion_strategy import Strategy
+import asterion_strategy.operators as _ops
 from helper import DEFAULT
 import sys
-assert not any(name.startswith('asterion_lab') for name in sys.modules)
+assert not any(name.startswith('asterion_lab') or name == 'asterion_engine' for name in sys.modules)
+assert _ops._engine is not None and _ops._engine.__name__ == 'asterion_operators'
 class TestStrategy(Strategy):
     params = {"lots": DEFAULT}
     def ready(self, ctx):

@@ -49,6 +49,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     ${PROJECT_SOURCE_DIR}/apps/services/common/python/asterion_strategy/learning.py
     ${PROJECT_SOURCE_DIR}/apps/services/common/python/asterion_strategy/operators.py
     ${PROJECT_SOURCE_DIR}/apps/services/common/python/asterion_strategy/portfolio.py)
+  set(asterion_operators_copy)
+  set(asterion_operators_dep)
+  if(TARGET asterion_operators)
+    set(asterion_operators_copy COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:asterion_operators> ${layout}/lib/strategy/)
+    set(asterion_operators_dep asterion_operators)
+  endif()
   add_custom_command(OUTPUT ${release}
     COMMAND ${CMAKE_COMMAND} -E rm -rf ${stage}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${layout}/bin ${layout}/lib ${layout}/config
@@ -58,6 +64,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_BINARY_DIR}/ctp-trader.so ${CMAKE_BINARY_DIR}/ctp-md.so ${layout}/lib/
     COMMAND ${CMAKE_COMMAND} -E make_directory ${layout}/lib/strategy/asterion ${layout}/lib/strategy/asterion_strategy
     COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/python/strategy_runner.py ${layout}/lib/strategy/
+    ${asterion_operators_copy}
     COMMAND ${CMAKE_COMMAND} -E copy ${asterion_strategy_sources} ${layout}/lib/strategy/asterion_strategy/
     COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_BINARY_DIR}/generated-python/asterion/strategy_pb2.py ${CMAKE_BINARY_DIR}/generated-python/asterion/common_pb2.py ${layout}/lib/strategy/asterion/
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${runtime} ${layout}/runtime/python
@@ -68,6 +75,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
       ${PROJECT_SOURCE_DIR}/scripts/services/cold_backup.py
       ${runtime_ready} ${runtime}/bin/python3
       ${CMAKE_CURRENT_SOURCE_DIR}/python/strategy_runner.py ${asterion_strategy_sources}
+      ${asterion_operators_dep}
       ${CMAKE_BINARY_DIR}/generated-python/asterion/strategy_pb2.py
       ${CMAKE_BINARY_DIR}/ctp-trader.so
       ${CMAKE_BINARY_DIR}/ctp-md.so

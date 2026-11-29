@@ -1,49 +1,86 @@
 """Portfolio base classes, sizing, risk budgeting, covariance shrinkage and convex optimizers."""
-from collections import deque
 from decimal import Decimal, ROUND_DOWN
 import math
 import numbers
 
 import numpy as np
 
-from .core import FIELDS, WEIGHT_STEP, Context, Strategy
+from .core import FIELDS, PRICES, WEIGHT_STEP, Column, Context, Strategy
 from .cross_section import product_sector
 
 
 class AlignedPortfolio(Strategy):
     """Base class for multi-symbol strategies that step only on synchronized shared bars.
 
-    Tracks shared observation indices in a bounded deque of length `self.need`
-    and re-reads roll-adjusted history from `Context` on each rebalance bar.
-    Subclasses set `self.need` in `__init__` and implement `allocate(data)`.
+    Maintains bounded roll-adjusted columns of length `self.need` at shared
+    observation times without retaining full-run prefix arrays. Subclasses set
+    `self.need` in `__init__` and implement `allocate(data)`.
     """
 
     def __init__(self, **values):
         super().__init__(**values)
         if self.params["rebalance"] < 1:
             raise ValueError("rebalance must be at least one bar")
-        self.indices = None
+        self._shared_cols = None
+        self._next_open = None
+        self._awaiting_next_open = {}
+        self._contracts = {}
         self.shared = 0
+
+    def __setattr__(self, name: str, value):
+        super().__setattr__(name, value)
+        if (
+            name == "need"
+            and isinstance(value, numbers.Integral)
+            and not isinstance(value, bool)
+            and value >= 1
+            and type(self).history_limit is None
+            and "history_limit" not in self.__dict__
+        ):
+            super().__setattr__("history_limit", max(2, int(value)))
 
     def ready(self, ctx: Context) -> bool:
         return self.shared >= self.need
 
     def on_bars(self, ctx: Context, bars: dict):
+        if self._shared_cols is None:
+            self._shared_cols = {
+                s: {field: Column(self.need) for field in FIELDS} for s in ctx.symbols
+            }
+            self._next_open = {s: Column(self.need) for s in ctx.symbols}
+        for symbol, bar in bars.items():
+            if self._contracts.get(symbol, bar.contract) != bar.contract:
+                ratio = ctx.rolls[bar.contract]
+                cols = self._shared_cols[symbol]
+                for field in PRICES:
+                    cols[field].scale(ratio)
+                self._next_open[symbol].scale(ratio)
+            self._contracts[symbol] = bar.contract
+            if self._awaiting_next_open.get(symbol):
+                col = self._next_open[symbol]
+                if col.values is None:
+                    col._allocate(col.size)
+                col.values[col.size - 1] = bar.open
+                self._awaiting_next_open[symbol] = False
         if len(bars) != len(ctx.symbols):
             return
-        if self.indices is None:
-            self.indices = {s: deque(maxlen=self.need) for s in ctx.symbols}
         for symbol in ctx.symbols:
-            self.indices[symbol].append(len(ctx.history(symbol, "close", 1 << 30)) - 1)
+            bar = bars[symbol]
+            cols = self._shared_cols[symbol]
+            for field in FIELDS:
+                cols[field].append(getattr(bar, field))
+            self._next_open[symbol].append(math.nan)
+            self._awaiting_next_open[symbol] = True
         self.shared += 1
         if self.shared < self.need or (self.shared - self.need) % self.params["rebalance"]:
             return
-        # Re-read prices from Context so a dominant-contract roll adjusts older observations.
-        data = {s: self.history(ctx, s, list(indices)) for s, indices in self.indices.items()}
+        data = {s: self.history(ctx, s) for s in ctx.symbols}
         ctx.weights(self.allocate(data))
 
-    def history(self, ctx: Context, symbol: str, indices: list[int]) -> dict:
-        return {field: ctx.history(symbol, field, 1 << 30)[indices] for field in FIELDS}
+    def history(self, ctx: Context, symbol: str, indices: list[int] | None = None) -> dict:
+        if indices is not None:
+            return {field: ctx.history(symbol, field)[indices] for field in FIELDS}
+        return {field: self._shared_cols[symbol][field].last(self.need) for field in FIELDS}
 
     def allocate(self, data: dict) -> dict:
         raise NotImplementedError

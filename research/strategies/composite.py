@@ -34,6 +34,7 @@ class MultiFactorRank(Strategy):
                 or p["standardize"] not in ("zscore", "rank"):
             raise ValueError("invalid multi-factor parameters")
         self.need = p["slow"] + 1
+        self.history_limit = max(2, self.need)
         self.steps = 0
 
     def ready(self, ctx):

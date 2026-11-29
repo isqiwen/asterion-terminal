@@ -28,6 +28,7 @@ class RidgeForecast(Strategy):
                 or p["rebalance"] < 1 or p["threshold"] < 0 or p["lots"] < 1 or p["sides"] not in SIDES:
             raise ValueError("invalid forecast parameters")
         self.need = p["slow"] + p["train"] + p["rebalance"] + 1
+        self.history_limit = max(2, self.need)
         self.steps = {}
 
     def ready(self, ctx):

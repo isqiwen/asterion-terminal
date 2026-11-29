@@ -14,6 +14,8 @@ class Reversion(Strategy):
 
     def __init__(self, **values):
         super().__init__(**values)
+        if self.params["window"] >= 1:
+            self.history_limit = max(2, self.params["window"])
         self.side = {}
 
     def ready(self, ctx):

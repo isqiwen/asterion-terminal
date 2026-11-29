@@ -7,6 +7,11 @@ class MaCross(Strategy):
     `slow`, short while it is below, flat when they are equal."""
     params = {"fast": 5, "slow": 20, "lots": 1, "sides": "both"}
 
+    def __init__(self, **values):
+        super().__init__(**values)
+        if self.params["slow"] >= 1:
+            self.history_limit = max(2, self.params["slow"])
+
     def ready(self, ctx):
         need = self.params["slow"]
         return all(len(ctx.history(symbol, "close", need)) == need for symbol in ctx.symbols)

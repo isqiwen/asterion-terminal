@@ -12,6 +12,8 @@ class Breakout(Strategy):
 
     def __init__(self, **values):
         super().__init__(**values)
+        if self.params["entry"] >= 1:
+            self.history_limit = max(2, self.params["entry"] + 1)
         self.side = {}
 
     def ready(self, ctx):

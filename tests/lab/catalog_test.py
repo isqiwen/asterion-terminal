@@ -534,6 +534,29 @@ class Portfolios(unittest.TestCase):
                 self.assertLessEqual(sum(abs(v) for v in output.values()), 0.6 + 1e-9)
                 self.assertLessEqual(abs(output["SHFE/rb"]) + abs(output["SHFE/hc"]), 0.35 + 1e-9)
 
+        # Dynamic-allocation RiskParityPortfolio with rebalance=3 emits weights only on rebalance bars, not every bar.
+        cadence_strategy = RiskParityPortfolio(
+            allocation="hrp", vol_window=8, trend_lookback=6, carry_window=3,
+            basis_window=4, skew_window=6, rebalance=3, count=1,
+            gross_weight=0.6, max_sector_gross=0.35, deadband=0.0,
+        )
+        cadence_ctx = Context(symbols, max_history=cadence_strategy.history_limit)
+        emitted_bars = []
+        for i in range(n):
+            bars = [
+                replace(
+                    row(s, i, closes[s][i], carry=0.05 * (idx - 1.5)),
+                    near_return=0.01 * (idx - 1.5),
+                    far_return=-0.005 * (idx - 1.5),
+                )
+                for idx, s in enumerate(symbols)
+            ]
+            if step(cadence_strategy, cadence_ctx, bars) and cadence_ctx.ready:
+                emitted_bars.append(i)
+        self.assertGreaterEqual(len(emitted_bars), 3)
+        for a, b in zip(emitted_bars, emitted_bars[1:]):
+            self.assertEqual(b - a, 3)
+
     def test_fundamental_strategies_rank_scarcity_carry_and_member_flow(self):
         # InventoryCarryRank: long scarce receipts + high carry, falling back to inventory_total when receipts are NaN.
         inv_strategy = InventoryCarryRank(window=3, carry_window=2, volatility=3, count=1, rebalance=1)
@@ -734,6 +757,71 @@ class PanelLearning(unittest.TestCase):
                     decisions.append(dict(step(strategy, ctx, bars)))
                 return decisions
             self.assertEqual(replay(False), replay(True))
+
+    def test_all_builtin_strategies_declare_bounded_history_limit_and_match_unbounded_across_async_rolls(self):
+        import importlib
+        import inspect
+        from pathlib import Path
+        from asterion_strategy import Strategy
+
+        strat_dir = Path(__file__).resolve().parents[2] / "research/strategies"
+        found = []
+        for py_file in sorted(strat_dir.glob("*.py")):
+            mod = importlib.import_module(f"strategies.{py_file.stem}")
+            for _, obj in inspect.getmembers(mod, inspect.isclass):
+                if (
+                    issubclass(obj, Strategy)
+                    and obj is not Strategy
+                    and obj.__module__ == mod.__name__
+                    and not obj.__name__.startswith("_")
+                ):
+                    inst = obj()
+                    self.assertIsInstance(inst.history_limit, int, obj.__qualname__)
+                    self.assertGreaterEqual(inst.history_limit, 2, obj.__qualname__)
+                    found.append(obj)
+        self.assertGreaterEqual(len(found), 31)
+
+        # Verify AlignedPortfolio / PanelRidgeRank bounded history_limit matches unbounded Context
+        # bit-for-bit across asynchronous non-shared bars and mid-stream dominant-contract rolls.
+        data = self.sample(36)
+        for cls in (PanelRidgeRank, CarryRank):
+            def run_mode(bounded: bool):
+                strategy = cls(window=6, volatility=3, rebalance=2, count=1, **(
+                    {"fast": 2, "train": 10} if cls is PanelRidgeRank else {}
+                ))
+                ctx = Context(
+                    list(data),
+                    {"a2": 1.5},
+                    max_history=strategy.history_limit if bounded else None,
+                )
+                outputs = []
+                stamp = 0
+                for i in range(36):
+                    # Inject asynchronous non-shared bars (and roll on a non-shared bar!) for symbol "a".
+                    rolled_async = i >= 18
+                    extra_fields = {
+                        field: data["a"][field][i] * (1.5 if rolled_async and field in ("open", "high", "low", "close") else 1.0)
+                        for field in data["a"] if field != "next_open"
+                    }
+                    step(strategy, ctx, [Bar("a", "a2" if rolled_async else "a", row("a", stamp, 100).time, **extra_fields)])
+                    stamp += 1
+                    bars = []
+                    for s, source in data.items():
+                        rolled = s == "a" and i >= 18
+                        fields = {
+                            field: values[i] * (1.5 if rolled and field in ("open", "high", "low", "close") else 1.0)
+                            for field, values in source.items() if field != "next_open"
+                        }
+                        bars.append(Bar(s, "a2" if rolled else s, row(s, stamp, 100).time, **fields))
+                    outputs.append(dict(step(strategy, ctx, bars)))
+                    stamp += 1
+                if bounded:
+                    for cols in ctx.columns.values():
+                        for col in cols.values():
+                            if col.values is not None:
+                                self.assertLessEqual(len(col.values), 2 * strategy.history_limit)
+                return outputs
+            self.assertEqual(run_mode(True), run_mode(False))
 
 
 if __name__ == "__main__":

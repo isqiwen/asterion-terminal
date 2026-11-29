@@ -9,6 +9,11 @@ class Momentum(Strategy):
     while it is below."""
     params = {"lookback": 20, "lots": 1, "sides": "both"}
 
+    def __init__(self, **values):
+        super().__init__(**values)
+        if self.params["lookback"] >= 1:
+            self.history_limit = max(2, self.params["lookback"] + 1)
+
     def ready(self, ctx):
         need = self.params["lookback"] + 1
         return all(len(ctx.history(symbol, "close", need)) == need for symbol in ctx.symbols)
