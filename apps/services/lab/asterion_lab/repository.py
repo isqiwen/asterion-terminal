@@ -18,6 +18,7 @@ from dataclasses import dataclass
 import hashlib
 import importlib
 import inspect
+import json
 import os
 from pathlib import Path
 import re
@@ -28,7 +29,7 @@ import traceback
 
 from asterion.lab_pb2 import Source, Strategies
 
-from asterion_strategy import FIELDS, KINDS, Strategy
+from asterion_strategy import FIELDS, KINDS, Strategy, normalize_required_fields
 from asterion_lab import worker
 
 LISTING_SECONDS = 30
@@ -223,6 +224,15 @@ def factor(root: Path, identity: str):
     raise ValueError(f"no factor {identity} in {root}")
 
 
+def _required_fields_for(cls, values: dict | None = None) -> tuple[str, ...]:
+    if values is not None:
+        return normalize_required_fields(cls(**values).required_inputs())
+    try:
+        return normalize_required_fields(cls().required_inputs())
+    except Exception:
+        return cls.required_fields
+
+
 def describe(root: Path) -> Strategies:
     reply = Strategies(repository=str(root))
     root = checked(root)
@@ -243,7 +253,8 @@ def describe(root: Path) -> Strategies:
             entry = reply.strategies.add(id=f"{name}.{cls.__name__}",
                                          description=inspect.getdoc(cls) or "",
                                          factor_modules=used,
-                                         portfolio=cls.on_bars is not Strategy.on_bars)
+                                         portfolio=cls.on_bars is not Strategy.on_bars,
+                                         required_fields=list(_required_fields_for(cls)))
             for parameter, value in cls.params.items():
                 item = entry.parameters.add(name=parameter)
                 setattr(item.default, VALUE_FIELDS[type(value)], value)
@@ -321,13 +332,39 @@ def list_strategies(root: str) -> Strategies:
     return reply
 
 
+def inspect_required_fields(root: str | Path, identity: str, params: dict | None = None) -> list[str]:
+    """Read one strategy's required bar fields in an isolated child process."""
+    root = checked(root).resolve()
+    payload = json.dumps(params) if params is not None else ""
+    try:
+        result = subprocess.run(
+            [*worker.command("asterion_lab.repository"), "--inspect", str(root), identity, payload],
+            capture_output=True, timeout=LISTING_SECONDS, cwd=str(root),
+        )
+    except subprocess.TimeoutExpired:
+        raise ValueError(f"strategy {identity} took longer than {LISTING_SECONDS} s to inspect")
+    if result.returncode != 0:
+        lines = result.stderr.decode(errors="replace").strip().splitlines()
+        raise ValueError(lines[-1] if lines else f"strategy inspection exited with {result.returncode}")
+    return list(normalize_required_fields(json.loads(result.stdout.decode())))
+
+
 def main():
     # What strategy code prints goes to standard error; standard output carries the reply.
     output = os.fdopen(os.dup(1), "wb")
     os.dup2(2, 1)
     try:
+        if len(sys.argv) >= 4 and sys.argv[1] == "--inspect":
+            root = checked(sys.argv[2]).resolve()
+            identity = sys.argv[3]
+            params = json.loads(sys.argv[4]) if len(sys.argv) >= 5 and sys.argv[4] else {}
+            strategy = load(root, identity, params)
+            fields = list(normalize_required_fields(strategy.required_inputs()))
+            output.write(json.dumps(fields).encode())
+            output.flush()
+            return
         reply = describe(Path(sys.argv[1]))
-    except ValueError as error:
+    except (TypeError, ValueError) as error:
         print(error, file=sys.stderr)
         sys.exit(1)
     output.write(reply.SerializeToString())

@@ -95,6 +95,59 @@ void validate_strategy_package(const wire::Package& package)
     std::replace(module.begin(), module.end(), '.', '/');
     if (!names.contains(module + ".py"))
         throw std::invalid_argument("strategy entry is not included in package files");
+    static const std::set<std::string_view> known_fields{
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "open_interest",
+        "roll_yield",
+        "far_close",
+        "near_return",
+        "far_return",
+        "receipt_volume",
+        "member_long",
+        "member_short",
+        "inventory_total"
+    };
+    std::set<std::string> seen_fields;
+    for (const auto& field : m.required_fields()) {
+        if (!known_fields.contains(field) || !seen_fields.insert(field).second)
+            throw std::invalid_argument("invalid or duplicate required strategy field: " + field);
+    }
+}
+
+void validate_strategy_inputs(const wire::Manifest& manifest, const wire::Instance& instance)
+{
+    static const std::set<std::string_view>
+        term_fields{"roll_yield", "far_close", "near_return", "far_return"};
+    static const std::set<std::string_view>
+        fundamental_fields{"receipt_volume", "member_long", "member_short", "inventory_total"};
+    std::vector<std::string> missing_fundamentals, missing_term;
+    for (const auto& field : manifest.required_fields()) {
+        if (fundamental_fields.contains(field))
+            missing_fundamentals.push_back(field);
+        else if (term_fields.contains(field) && instance.instruments_size() > 0)
+            missing_term.push_back(field);
+    }
+    auto join = [](const std::vector<std::string>& items) {
+        std::string out;
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            if (i > 0)
+                out += ", ";
+            out += items[i];
+        }
+        return out;
+    };
+    if (!missing_fundamentals.empty())
+        throw std::invalid_argument(
+            "strategy requires live fundamental fields not provided by Trading: "
+            + join(missing_fundamentals));
+    if (!missing_term.empty())
+        throw std::invalid_argument(
+            "strategy requires dominant-series fields not available on fixed contracts: "
+            + join(missing_term));
 }
 
 std::optional<Decimal> annualized_roll_yield(

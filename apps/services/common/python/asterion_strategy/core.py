@@ -9,27 +9,44 @@ import numbers
 
 import numpy as np
 
-FIELDS = (
+BASE_FIELDS = (
     "open",
     "high",
     "low",
     "close",
     "volume",
     "open_interest",
+)
+TERM_STRUCTURE_FIELDS = (
     "roll_yield",
     "far_close",
     "near_return",
     "far_return",
+)
+FUNDAMENTAL_FIELDS = (
     "receipt_volume",
     "member_long",
     "member_short",
     "inventory_total",
 )
+FIELDS = (*BASE_FIELDS, *TERM_STRUCTURE_FIELDS, *FUNDAMENTAL_FIELDS)
 FIELDS_SET = frozenset(FIELDS)
 PRICES = ("open", "high", "low", "close")
 SIDES = ("both", "long", "short")
 KINDS = {bool: "bool", int: "int", float: "float", str: "str"}
 WEIGHT_STEP = Decimal("0.00000001")
+
+
+def normalize_required_fields(fields) -> tuple[str, ...]:
+    """Validate and order declared bar field requirements canonically."""
+    if isinstance(fields, (str, bytes)) or not isinstance(fields, (tuple, list, set, frozenset)):
+        raise TypeError("required_fields must be a tuple, list or set of bar field names")
+    seen = set()
+    for name in fields:
+        if not isinstance(name, str) or name not in FIELDS_SET:
+            raise TypeError(f"unknown required field: {name!r}")
+        seen.add(name)
+    return tuple(name for name in FIELDS if name in seen)
 
 
 def price_units(values) -> list[int]:
@@ -220,6 +237,7 @@ class Strategy:
 
     params: dict = {}
     history_limit: int | None = None
+    required_fields: tuple[str, ...] = ()
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -238,8 +256,16 @@ class Strategy:
                 or cls.history_limit < 1
             ):
                 raise TypeError(f"{cls.__qualname__}: history_limit must be None or a positive int")
+        try:
+            cls.required_fields = normalize_required_fields(cls.required_fields)
+        except TypeError as error:
+            raise TypeError(f"{cls.__qualname__}: {error}") from None
         if cls.on_bar is Strategy.on_bar and cls.on_bars is Strategy.on_bars:
             raise TypeError(f"{cls.__qualname__} defines neither on_bar nor on_bars")
+
+    def required_inputs(self) -> tuple[str, ...]:
+        """Bar fields this configured strategy instance requires at runtime."""
+        return type(self).required_fields
 
     def __init__(self, **values):
         defaults = type(self).params

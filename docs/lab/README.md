@@ -61,7 +61,7 @@ class MaCross(Strategy):
 ```
 
 - **发现、调用与依赖边界**：`strategies/` 下公开 `Strategy` 子类即为一个策略（`<模块>.<类>`），可通过 `ctx.factor(fn, symbol, count, ...)` 直接复用因子函数。运行依赖严格限定于同一锁定版本的标准库、NumPy、SciPy 与 `asterion_strategy`（理由：通过评价的因子与策略必须能零改写进入实盘）。
-- **回调、历史与下单目标**：`params` 仅支持 `bool` / `int` / `float` / `str`。单品种实现 `on_bar`，多品种组合改写 `on_bars`（休市品种缺席）。`ready(ctx)` 为假时丢弃当期及未执行目标、保留持仓（实盘强制显式实现）；`ctx.history` 返回只读 NumPy 数组，声明 `history_limit` 时启用按 `2 × history_limit` 压缩的有界存储（组合继承子策略最大上限）；目标二选一：`ctx.target`（手数）或 `ctx.weights`（权益占比，最多 64 项）。
+- **回调、历史与下单目标**：`params` 仅支持 `bool` / `int` / `float` / `str`。单品种实现 `on_bar`，多品种组合改写 `on_bars`（休市品种缺席）。`ready(ctx)` 为假时丢弃当期及未执行目标、保留持仓（实盘强制显式实现）；`ctx.history` 返回只读 NumPy 数组，声明 `history_limit` 时启用按 `2 × history_limit` 压缩的有界存储（组合继承子策略最大上限）；目标二选一：`ctx.target`（手数）或 `ctx.weights`（权益占比，最多 64 项）。依赖期限结构或 PIT 基本面字段的策略须通过类属性 `required_fields`（或按参数动态覆盖 `required_inputs()`）声明必需输入，`CombinedStrategy` 自动合并活跃子策略声明并在打包时写入 `Manifest`。
 - **源码冻结与打包**：运行前先保存编辑器草稿，接纳时将策略模块及传递导入的本地模块（上限 16 MiB，范围与[策略包](../trading/README.md#策略包)一致）复制至 `sources/`，同时记录 Git 提交号与未提交改动摘要；打包直接沿用冻结副本。
 
 `asterion_strategy` 内置的因果原语（完整签名见模块源码与[内置因子与策略](catalog.md)）：

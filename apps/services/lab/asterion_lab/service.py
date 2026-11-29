@@ -278,7 +278,9 @@ class Service:
 
     def build_package(self, request):
         if not request.run_id:
-            return package.build(Path(request.repository), request.strategy)
+            root = Path(request.repository)
+            fields = repository.inspect_required_fields(root, request.strategy)
+            return package.build(root, request.strategy, required_fields=fields)
         if request.repository or request.strategy:
             raise ValueError("choose a backtest or the current strategy directory")
         row = self.runs.get(request.run_id)
@@ -295,7 +297,8 @@ class Service:
         ]
         if len(copies) != 1:
             raise ValueError(f"the frozen source of run {request.run_id} is missing or ambiguous")
-        result = package.build(copies[0], row["strategy"])
+        fields = repository.inspect_required_fields(copies[0], row["strategy"], row["params"])
+        result = package.build(copies[0], row["strategy"], required_fields=fields)
         research = result.manifest.research
         research.run_id = request.run_id
         research.dataset_version = row["dataset_version"]

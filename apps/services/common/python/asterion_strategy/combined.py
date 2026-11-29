@@ -4,7 +4,7 @@ import numbers
 
 import numpy as np
 
-from .core import Context, Strategy
+from .core import Context, Strategy, normalize_required_fields
 from .portfolio import cap_sector_weights, combine_weights, erc_weights, hrp_weights, smooth_weights
 
 
@@ -113,6 +113,13 @@ class CombinedStrategy(Strategy):
 
     def ready(self, ctx: Context) -> bool:
         return self._all_ready
+
+    def required_inputs(self) -> tuple[str, ...]:
+        fields = list(type(self).required_fields)
+        for sub, share in self._subs:
+            if share > 0:
+                fields.extend(sub.required_inputs())
+        return normalize_required_fields(fields)
 
     def _effective_shares(self) -> list[float]:
         base = [share for _, share in self._subs]

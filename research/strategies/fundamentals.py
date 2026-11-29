@@ -14,6 +14,7 @@ from strategies.risk_premia import _Ranked
 class InventoryCarryRank(_Ranked):
     """Long scarce-inventory high-carry futures, short abundant-inventory low-carry futures."""
     params = {**_Ranked.params, "window": 60, "carry_window": 5, "scarcity_share": 0.5}
+    required_fields = ("roll_yield", "receipt_volume", "inventory_total")
     minimum_window = 2
     factor_extra_bar = 0
 
@@ -23,6 +24,14 @@ class InventoryCarryRank(_Ranked):
         if p["carry_window"] < 1 or not 0 <= p["scarcity_share"] <= 1:
             raise ValueError("invalid inventory-carry parameters")
         self.need = max(p["window"], p["carry_window"], p["volatility"] + 1)
+
+    def required_inputs(self):
+        share = self.params["scarcity_share"]
+        if share == 0.0:
+            return ("roll_yield",)
+        if share == 1.0:
+            return ("receipt_volume", "inventory_total")
+        return type(self).required_fields
 
     def scores(self, data):
         p = self.params
@@ -51,6 +60,7 @@ class InventoryCarryRank(_Ranked):
 class MemberFlowRank(_Ranked):
     """Long futures with net-long rising top-member positioning, short net-short falling positioning."""
     params = {**_Ranked.params, "window": 5, "change_lookback": 10, "level_share": 0.5}
+    required_fields = ("member_long", "member_short")
     factor_extra_bar = 0
 
     def __init__(self, **values):

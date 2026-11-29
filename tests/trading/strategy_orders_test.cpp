@@ -1,4 +1,5 @@
 #include "strategy_orders.hpp"
+#include "strategy_validation.hpp"
 #include <gtest/gtest.h>
 
 using namespace asterion;
@@ -275,4 +276,54 @@ TEST_F(StrategyOrders, RefusesDuplicateUnknownAndOffGridTargets)
     allowed[0].instrument.quantity_increment = lots(2);
     EXPECT_THROW(plan(-3), std::invalid_argument);
     EXPECT_EQ(plan(-4).orders[0].quantity, lots(4));
+}
+
+TEST(StrategyValidation, PackageAndStartupEnforceDeclaredRequiredFields)
+{
+    ::strategy::Package pkg;
+    auto* m = pkg.mutable_manifest();
+    m->set_name("risk_premia.CarryRank");
+    m->set_version("20261129-120000");
+    m->set_entry("strategies.risk_premia:CarryRank");
+    m->set_runtime("python3.12-numpy2.3.5-scipy1.17.1");
+    m->add_files("strategies/risk_premia.py");
+    m->add_required_fields("roll_yield");
+    auto* f = pkg.add_files();
+    f->set_path("strategies/risk_premia.py");
+    f->set_content("# carry\n");
+    EXPECT_NO_THROW(validate_strategy_package(pkg));
+
+    // Reject duplicate and unknown fields in package manifest.
+    auto dup = pkg;
+    dup.mutable_manifest()->add_required_fields("roll_yield");
+    EXPECT_THROW(validate_strategy_package(dup), std::invalid_argument);
+    auto unknown = pkg;
+    unknown.mutable_manifest()->add_required_fields("not_a_field");
+    EXPECT_THROW(validate_strategy_package(unknown), std::invalid_argument);
+
+    // Term-structure fields pass on dominant-series-only instances, fail on fixed contracts.
+    ::strategy::Instance series_only;
+    auto* s = series_only.add_series();
+    s->set_exchange("SHFE");
+    s->set_product("rb");
+    auto* c1 = s->add_contracts();
+    c1->mutable_instrument()->set_exchange("SHFE");
+    c1->mutable_instrument()->set_symbol("rb2610");
+    c1->set_delivery_month("2026-10");
+    auto* c2 = s->add_contracts();
+    c2->mutable_instrument()->set_exchange("SHFE");
+    c2->mutable_instrument()->set_symbol("rb2701");
+    c2->set_delivery_month("2027-01");
+    EXPECT_NO_THROW(validate_strategy_inputs(pkg.manifest(), series_only));
+
+    ::strategy::Instance with_fixed = series_only;
+    auto* fixed = with_fixed.add_instruments();
+    fixed->set_exchange("SHFE");
+    fixed->set_symbol("rb2610");
+    EXPECT_THROW(validate_strategy_inputs(pkg.manifest(), with_fixed), std::invalid_argument);
+
+    // Live fundamental fields are rejected regardless of contract mode.
+    auto pit_manifest = pkg.manifest();
+    pit_manifest.add_required_fields("receipt_volume");
+    EXPECT_THROW(validate_strategy_inputs(pit_manifest, series_only), std::invalid_argument);
 }

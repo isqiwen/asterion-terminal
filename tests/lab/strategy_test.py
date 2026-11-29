@@ -1489,6 +1489,72 @@ class Records(unittest.TestCase):
         self.assertGreater(dist(w_mid, prev), dist(w_high, prev))
         self.assertLess(dist(w_high, prev), 1e-5)
 
+    def test_required_fields_declarations_combine_and_package(self):
+        from asterion_strategy import CombinedStrategy, Strategy
+        from asterion_lab import backtest, package, repository
+
+        with self.assertRaises(TypeError):
+            class BadStr(Strategy):
+                required_fields = "roll_yield"
+                def on_bar(self, ctx, bar): pass
+
+        with self.assertRaises(TypeError):
+            class BadUnknown(Strategy):
+                required_fields = ("nonexistent_field",)
+                def on_bar(self, ctx, bar): pass
+
+        class TermSub(Strategy):
+            required_fields = ("far_return", "roll_yield", "roll_yield")
+            def ready(self, ctx): return True
+            def on_bars(self, ctx, bars): pass
+
+        class PitSub(Strategy):
+            required_fields = ("inventory_total",)
+            def ready(self, ctx): return True
+            def on_bars(self, ctx, bars): pass
+
+        self.assertEqual(TermSub.required_fields, ("roll_yield", "far_return"))
+
+        class Mix(CombinedStrategy):
+            params = {"pit_share": 0.0}
+            def components(self):
+                return [(TermSub(), 1.0), (PitSub(), self.params["pit_share"])]
+
+        self.assertEqual(Mix(pit_share=0.0).required_inputs(), ("roll_yield", "far_return"))
+        self.assertEqual(
+            Mix(pit_share=0.5).required_inputs(),
+            ("roll_yield", "far_return", "inventory_total"),
+        )
+        self.assertFalse(backtest.strategy_uses_pit_fundamentals(Mix(pit_share=0.0), ""))
+        self.assertTrue(backtest.strategy_uses_pit_fundamentals(Mix(pit_share=0.5), ""))
+
+        root = Path(__file__).resolve().parents[2] / "research"
+        listed = repository.list_strategies(str(root))
+        by_id = {item.id: list(item.required_fields) for item in listed.strategies}
+        self.assertEqual(by_id["ma_cross.MaCross"], [])
+        self.assertEqual(by_id["risk_premia.CarryRank"], ["roll_yield"])
+        self.assertEqual(by_id["risk_premia.BasisMomentumRank"], ["near_return", "far_return"])
+        self.assertEqual(by_id["fundamentals.MemberFlowRank"], ["member_long", "member_short"])
+        self.assertEqual(
+            by_id["fundamentals.InventoryCarryRank"],
+            ["roll_yield", "receipt_volume", "inventory_total"],
+        )
+        self.assertEqual(by_id["composite.CompositePortfolio"], ["roll_yield"])
+        self.assertEqual(
+            by_id["composite.RiskParityPortfolio"],
+            ["roll_yield", "near_return", "far_return"],
+        )
+        self.assertEqual(
+            repository.inspect_required_fields(root, "fundamentals.InventoryCarryRank", {"scarcity_share": 0.0}),
+            ["roll_yield"],
+        )
+        self.assertEqual(
+            repository.inspect_required_fields(root, "panel.PanelRidgeRank", {"use_carry": True}),
+            ["roll_yield"],
+        )
+        built = package.build(root, "fundamentals.MemberFlowRank", required_fields=["member_short", "member_long"])
+        self.assertEqual(list(built.manifest.required_fields), ["member_long", "member_short"])
+
 
 if __name__ == "__main__":
     unittest.main()

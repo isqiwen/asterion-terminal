@@ -374,6 +374,17 @@ test("factorStrategyTemplate generates deployable Python strategy code preservin
   expect(stem).toBe("momentum_interest_change_strategy");
   const built = factorStrategyTemplate(result, stem);
   expect(built.id).toBe("momentum_interest_change_strategy.MomentumInterestChangeStrategy");
+  expect(built.content).not.toContain("required_fields");
+  const withReq = factorStrategyTemplate(
+    result,
+    stem,
+    new Map([
+      ["price.momentum", ["close"]],
+      ["positions.interest_change", ["open_interest", "roll_yield"]],
+      ["controls.momentum", ["receipt_volume"]],
+    ]),
+  );
+  expect(withReq.content).toContain('required_fields = ("roll_yield", "receipt_volume")');
   expect(built.content).toContain("from factors.price import momentum");
   expect(built.content).toContain("from factors.positions import interest_change");
   expect(built.content).toContain(

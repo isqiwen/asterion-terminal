@@ -154,6 +154,11 @@ export function StrategyPackages({
                     <td title={`${item.name}\n${item.entry}`}>
                       <span>{item.name}</span>
                       <small>{item.entry}</small>
+                      {item.requiredFields.length > 0 && (
+                        <small>
+                          {t("必需输入：{fields}", { fields: item.requiredFields.join(", ") })}
+                        </small>
+                      )}
                     </td>
                     <td>{item.version}</td>
                     <td title={item.research?.runId}>

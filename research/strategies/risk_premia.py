@@ -67,6 +67,7 @@ class CarryRank(_Ranked):
     Futures adaptation of Koijen et al. (JFE 2018), using dominant/next-dominant carry.
     """
     params = {**_Ranked.params, "window": 5}
+    required_fields = ("roll_yield",)
     factor_extra_bar = 0
 
     def scores(self, data):
@@ -79,6 +80,7 @@ class CarryRank(_Ranked):
 class BasisMomentumRank(_Ranked):
     """Long high basis-momentum futures, short low basis-momentum futures (Boons & Prado, JF 2019)."""
     params = {**_Ranked.params, "window": 20}
+    required_fields = ("near_return", "far_return")
     factor_extra_bar = 0
 
     def scores(self, data):
@@ -171,11 +173,15 @@ class MaximumReturnRank(_Ranked):
 class TrendCarryRank(_Ranked):
     """Blend cross-sectional ranks of momentum and actual roll yield, then hold the two tails."""
     params = {**_Ranked.params, "trend_share": 0.5}
+    required_fields = ("roll_yield",)
 
     def __init__(self, **values):
         super().__init__(**values)
         if not 0 <= self.params["trend_share"] <= 1:
             raise ValueError("trend_share must be in [0, 1]")
+
+    def required_inputs(self):
+        return () if self.params["trend_share"] == 1.0 else ("roll_yield",)
 
     def scores(self, data):
         p = self.params
@@ -194,12 +200,16 @@ class TrendCarryRank(_Ranked):
 class SectorNeutralRank(_Ranked):
     """Multi-factor cross-sectional alpha neutralized within China futures sectors with per-sector exposure caps."""
     params = {**_Ranked.params, "window": 60, "use_carry": True, "max_sector_gross": 0.35}
+    required_fields = ("roll_yield",)
     minimum_window = 3
 
     def __init__(self, **values):
         super().__init__(**values)
         if self.params["max_sector_gross"] < 0:
             raise ValueError("max_sector_gross must be nonnegative")
+
+    def required_inputs(self):
+        return ("roll_yield",) if self.params["use_carry"] else ()
 
     def scores(self, data):
         p = self.params

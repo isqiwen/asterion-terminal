@@ -16,6 +16,9 @@ std::string proto_to_json(const google::protobuf::Message& message);
 void validate_package_identity(const std::string& name, const std::string& version);
 void validate_strategy_package(const ::strategy::Package& package);
 void validate_strategy_instance(const ::strategy::Instance& instance);
+void validate_strategy_inputs(
+    const ::strategy::Manifest& manifest,
+    const ::strategy::Instance& instance);
 
 std::string warmup_digest(const ::strategy::Warmup& warmup);
 std::string series_symbol(const ::strategy::DominantSeries& series);

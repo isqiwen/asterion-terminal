@@ -56,7 +56,16 @@ import numpy
 import scipy
 from asterion.common_pb2 import ErrorCode
 from asterion.strategy_pb2 import Decision, Request, Response
-from asterion_strategy import Strategy, Context, Bar, quantize_weight, step
+from asterion_strategy import (
+    FUNDAMENTAL_FIELDS,
+    TERM_STRUCTURE_FIELDS,
+    Bar,
+    Context,
+    Strategy,
+    normalize_required_fields,
+    quantize_weight,
+    step,
+)
 
 
 def receive(channel):
@@ -109,6 +118,20 @@ def main():
                         raise ValueError(f'missing parameter value: {key}')
                     params[key] = getattr(value, field)
                 strategy = cls(**params)
+                required = normalize_required_fields(strategy.required_inputs())
+                missing_fundamentals = [f for f in required if f in FUNDAMENTAL_FIELDS]
+                if missing_fundamentals:
+                    raise ValueError(
+                        'strategy requires live fundamental fields not provided by Trading: '
+                        + ', '.join(missing_fundamentals)
+                    )
+                if load.instance.instruments:
+                    missing_term = [f for f in required if f in TERM_STRUCTURE_FIELDS]
+                    if missing_term:
+                        raise ValueError(
+                            'strategy requires dominant-series fields not available on fixed contracts: '
+                            + ', '.join(missing_term)
+                        )
                 # The strategy names contracts as a backtest does; the counter's instruments stay here.
                 fixed_count = len(load.instance.instruments)
                 active_instruments = dict(zip(load.symbols[:fixed_count], load.instance.instruments))

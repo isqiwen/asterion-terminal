@@ -34,17 +34,21 @@ ctx.history is not scaled; a change of bar.contract marks the roll.
 """
 from .combined import CombinedStrategy
 from .core import (
+    BASE_FIELDS,
     FIELDS,
     FIELDS_SET,
+    FUNDAMENTAL_FIELDS,
     KINDS,
     PRICES,
     SIDES,
+    TERM_STRUCTURE_FIELDS,
     WEIGHT_STEP,
     Bar,
     Column,
     Context,
     Strategy,
     check_factor,
+    normalize_required_fields,
     observe,
     price_units,
     quantize_weight,
@@ -114,10 +118,14 @@ from .portfolio import (
 )
 
 __all__ = [
+    "BASE_FIELDS",
     "FIELDS",
     "FIELDS_SET",
+    "FUNDAMENTAL_FIELDS",
     "PRICES",
     "SIDES",
+    "TERM_STRUCTURE_FIELDS",
+    "normalize_required_fields",
     "KINDS",
     "WEIGHT_STEP",
     "PRODUCT_SECTORS",

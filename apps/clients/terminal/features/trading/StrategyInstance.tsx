@@ -30,6 +30,13 @@ const parameterKind = (value?: ParameterValue) =>
   (value?.value.case ?? "text") as ParameterInput["kind"];
 const shownValue = (value?: ParameterValue) =>
   value?.value.case === undefined ? "" : String(value.value.value);
+const termStructureFields = new Set(["roll_yield", "far_close", "near_return", "far_return"]);
+const liveFundamentalFields = new Set([
+  "receipt_volume",
+  "member_long",
+  "member_short",
+  "inventory_total",
+]);
 
 function suggestInstanceId(packageName: string, avoid?: string) {
   const short = (packageName.split(".").at(-1) || packageName)
@@ -235,8 +242,15 @@ export function StrategyInstance({
     : [];
 
   const validId = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(id.trim());
+  const requiredFields = installed?.requiredFields ?? [];
+  const unsupportedLiveFields = requiredFields.filter(field => liveFundamentalFields.has(field));
+  const requiredSeriesFields = requiredFields.filter(field => termStructureFields.has(field));
+  const selectedFixedIncompatible =
+    requiredSeriesFields.length > 0 && selected.some(item => fixedKeys.includes(item));
   const resumeBlockedByPackage = Boolean(
-    packageKey && ended && !packageKey.startsWith(`${ended.packageName}/`),
+    (packageKey && ended && !packageKey.startsWith(`${ended.packageName}/`)) ||
+    unsupportedLiveFields.length > 0 ||
+    (requiredSeriesFields.length > 0 && (ended?.instruments.length ?? 0) > 0),
   );
 
   const buildExecution = () => {
@@ -409,6 +423,18 @@ export function StrategyInstance({
               const chosenSeries = selected
                 .filter(item => seriesEntries.some(entry => entry.key === item))
                 .map(item => seriesEntries.find(entry => entry.key === item)!);
+              if (unsupportedLiveFields.length > 0)
+                throw new Error(
+                  t("当前交易服务不提供实时基本面字段（{fields}），无法启动。", {
+                    fields: unsupportedLiveFields.join(", "),
+                  }),
+                );
+              if (requiredSeriesFields.length > 0 && chosenFixed.length > 0)
+                throw new Error(
+                  t("该策略依赖主力连续字段（{fields}），请选择品种主力连续。", {
+                    fields: requiredSeriesFields.join(", "),
+                  }),
+                );
               if (chosenSeries.some(item => item.contracts.length < 2))
                 throw new Error(t("合约目录同步中"));
               if (
@@ -595,6 +621,20 @@ export function StrategyInstance({
                 {t("从本地录制的 K 线恢复")}
               </label>
             </div>
+            {unsupportedLiveFields.length > 0 && (
+              <p role="alert" className="action-error">
+                {t("当前交易服务不提供实时基本面字段（{fields}），无法启动。", {
+                  fields: unsupportedLiveFields.join(", "),
+                })}
+              </p>
+            )}
+            {selectedFixedIncompatible && (
+              <p role="alert" className="action-error">
+                {t("该策略依赖主力连续字段（{fields}），请选择品种主力连续。", {
+                  fields: requiredSeriesFields.join(", "),
+                })}
+              </p>
+            )}
             <fieldset className="strategy-contracts">
               <legend>{t("实际合约")}</legend>
               {research && (
@@ -820,7 +860,13 @@ export function StrategyInstance({
             <button
               type="submit"
               className={deployFirst ? undefined : "primary"}
-              disabled={!usable || busy || preparing}
+              disabled={
+                !usable ||
+                busy ||
+                preparing ||
+                unsupportedLiveFields.length > 0 ||
+                selectedFixedIncompatible
+              }
             >
               {t(preparing ? "正在准备预热数据…" : "核对启动配置")}
             </button>

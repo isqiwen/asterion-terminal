@@ -54,6 +54,8 @@ message Manifest {
   string runtime = 4;
   repeated string files = 5;
   ResearchRun research = 6;
+  // Bar fields required at runtime (validated against Trading's live feed and contract mode).
+  repeated string required_fields = 7;
 }
 
 message ResearchRun {

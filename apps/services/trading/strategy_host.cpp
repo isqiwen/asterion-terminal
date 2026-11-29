@@ -559,7 +559,13 @@ struct StrategyHost::State
                 "initialize and synchronize the account before starting a strategy");
         const auto package =
             root / "packages" / configuration.package_name() / configuration.package_version();
-        (void)read_strategy_file(package / "strategy.json", 16384);
+        wire::Manifest manifest;
+        if (!google::protobuf::util::JsonStringToMessage(
+                read_strategy_file(package / "strategy.json", 16384),
+                &manifest)
+                .ok())
+            throw std::invalid_argument("invalid installed strategy manifest: " + package.string());
+        validate_strategy_inputs(manifest, configuration);
         const auto run = root / "runs" / (configuration.id() + ".sqlite");
         if (fs::exists(run))
             throw Error(ErrorCode::conflict, "strategy instance id already has a recorded run");

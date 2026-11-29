@@ -523,6 +523,17 @@ def held_without_prices(engine, contracts: list):
 PIT_TOKENS = ("receipt_volume", "member_long", "member_short", "inventory_total", "factors.fundamentals")
 
 
+def strategy_uses_pit_fundamentals(strategy, source_root: str) -> bool:
+    from asterion_strategy import FUNDAMENTAL_FIELDS, Strategy, normalize_required_fields
+    cls = type(strategy)
+    required = normalize_required_fields(strategy.required_inputs())
+    if any(field in FUNDAMENTAL_FIELDS for field in required):
+        return True
+    if cls.required_fields or cls.required_inputs is not Strategy.required_inputs:
+        return False
+    return uses_pit_fundamentals(source_root)
+
+
 def uses_pit_fundamentals(source_root: str) -> bool:
     if not source_root:
         return False
@@ -684,13 +695,7 @@ def run(directory: Path, identity: str, config: Config, started=lambda: None, *,
         )
         held_without_prices(engine, contracts)
         run_tables = tables(engine, contracts)
-        if cache is not None:
-            pit_flags = cache.setdefault("uses_pit", {})
-            if config.source not in pit_flags:
-                pit_flags[config.source] = uses_pit_fundamentals(config.source)
-            has_pit = pit_flags[config.source]
-        else:
-            has_pit = uses_pit_fundamentals(config.source)
+        has_pit = strategy_uses_pit_fundamentals(strategy, config.source)
         run_diag = diagnostics.compute(
             config,
             contracts,

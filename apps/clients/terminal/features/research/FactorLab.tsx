@@ -598,7 +598,12 @@ export function FactorLab(context: TerminalContext) {
           generated={{
             title: "从因子生成策略",
             name: factorStrategyStem(generating),
-            build: name => factorStrategyTemplate(generating, name),
+            build: name =>
+              factorStrategyTemplate(
+                generating,
+                name,
+                new Map((modules?.factors ?? []).map(item => [item.id, item.inputs])),
+              ),
           }}
           cancelGenerated={() => setGenerating(null)}
           created={(_path, id) => {

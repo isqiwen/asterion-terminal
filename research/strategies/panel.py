@@ -28,6 +28,9 @@ class PanelRidgeRank(_Ranked):
             raise ValueError("invalid panel forecast parameters")
         self.need = max(p["window"] + p["train"] + p["rebalance"] + 1, p["volatility"] + 1)
 
+    def required_inputs(self):
+        return ("roll_yield",) if self.params["use_carry"] else ()
+
     def transform(self, train, query):
         return train, query
 

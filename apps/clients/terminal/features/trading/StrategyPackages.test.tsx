@@ -588,3 +588,54 @@ test("background polling does not disable the refresh button, while manual refre
   await act(async () => resolveManual(runtime(InstanceState.READY)));
   expect(refreshButton.disabled).toBe(false);
 });
+
+test("start form blocks live launch when required fundamental or dominant-series fields are unsupported", async () => {
+  const pitPkg = create(PackageSchema, {
+    manifest: {
+      name: "fundamentals.MemberFlowRank",
+      version: "v1",
+      entry: "strategies.fundamentals:MemberFlowRank",
+      files: ["strategies/fundamentals.py"],
+      requiredFields: ["member_long", "member_short"],
+    },
+    files: [{ path: "strategies/fundamentals.py", content: new Uint8Array([35, 10]) }],
+  });
+  const carryPkg = create(PackageSchema, {
+    manifest: {
+      name: "risk_premia.CarryRank",
+      version: "v2",
+      entry: "strategies.risk_premia:CarryRank",
+      files: ["strategies/risk_premia.py"],
+      requiredFields: ["roll_yield"],
+    },
+    files: [{ path: "strategies/risk_premia.py", content: new Uint8Array([35, 10]) }],
+  });
+  vi.mocked(strategyRequest).mockResolvedValue(
+    create(HostStrategiesSchema, { packages: [pitPkg.manifest!, carryPkg.manifest!] }),
+  );
+  render(<Packages account="account-a" repository="" record={record} connected />);
+  await waitFor(() =>
+    expect(screen.getByText("必需输入：member_long, member_short")).toBeDefined(),
+  );
+
+  fireEvent.change(screen.getByLabelText("已部署版本"), {
+    target: { value: "fundamentals.MemberFlowRank/v1" },
+  });
+  expect(
+    screen.getByText("当前交易服务不提供实时基本面字段（member_long, member_short），无法启动。"),
+  ).toBeDefined();
+  expect((screen.getByRole("button", { name: "核对启动配置" }) as HTMLButtonElement).disabled).toBe(
+    true,
+  );
+
+  fireEvent.change(screen.getByLabelText("已部署版本"), {
+    target: { value: "risk_premia.CarryRank/v2" },
+  });
+  fireEvent.click(screen.getByLabelText("SHFE.rb2610"));
+  expect(
+    screen.getByText("该策略依赖主力连续字段（roll_yield），请选择品种主力连续。"),
+  ).toBeDefined();
+  expect((screen.getByRole("button", { name: "核对启动配置" }) as HTMLButtonElement).disabled).toBe(
+    true,
+  );
+});

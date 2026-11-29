@@ -35,8 +35,23 @@ export function factorStrategyStem(result: FactorResult) {
   return (raw || "factor_strategy").slice(0, 40).replace(/_+$/, "") || "factor_strategy";
 }
 
+const nonBaseFields = [
+  "roll_yield",
+  "far_close",
+  "near_return",
+  "far_return",
+  "receipt_volume",
+  "member_long",
+  "member_short",
+  "inventory_total",
+];
+
 // Generate a runnable, deployable cross-sectional Strategy from an evaluated factor (or composite).
-export function factorStrategyTemplate(result: FactorResult, moduleName: string) {
+export function factorStrategyTemplate(
+  result: FactorResult,
+  moduleName: string,
+  factorInputs?: ReadonlyMap<string, readonly string[]>,
+) {
   const evaluation = result.evaluation;
   const primaryId = evaluation?.factor || result.factorNames[0] || "price.momentum";
   const specs: Array<{
@@ -170,6 +185,14 @@ export function factorStrategyTemplate(result: FactorResult, moduleName: string)
     scoreLines.push("        ]", "        scores = orthogonalize(scores, controls)");
   }
 
+  const declaredRequired = factorInputs
+    ? nonBaseFields.filter(field =>
+        allSpecs.some(spec => factorInputs.get(spec.id)?.includes(field)),
+      )
+    : [];
+  const requiredLine = declaredRequired.length
+    ? `\n    required_fields = (${declaredRequired.map(f => JSON.stringify(f)).join(", ")}${declaredRequired.length === 1 ? "," : ""})`
+    : "";
   const sourceLine = result.id ? `\n    source_evaluation = ${JSON.stringify(result.id)}` : "";
   const content = `from decimal import Decimal
 
@@ -180,7 +203,7 @@ ${importLines.join("\n")}
 
 
 class ${cls}(Strategy):
-    """Cross-sectional inverse-volatility portfolio generated from ${summary}."""${sourceLine}
+    """Cross-sectional inverse-volatility portfolio generated from ${summary}."""${sourceLine}${requiredLine}
 
     params = {
         "rebalance": ${rebalance},

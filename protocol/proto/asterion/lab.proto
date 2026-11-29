@@ -210,6 +210,8 @@ message StrategyEntry {
   repeated string factor_modules = 4;
   // Overrides on_bars to trade multiple symbols in one account.
   bool portfolio = 5;
+  // Bar fields declared as required by the strategy's default configuration.
+  repeated string required_fields = 6;
 }
 
 // module.function; inputs are the bar fields it takes, in order.
