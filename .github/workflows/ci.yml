@@ -514,24 +514,11 @@ jobs:
       - run: cmake --preset conan-debug -DASTERION_SANITIZERS=${{ matrix.sanitizer }}
       - run: cmake --build --preset conan-debug
       # Python loads an uninstrumented interpreter; Lab is covered by the desktop jobs.
-      - name: Capture service crashes for sanitizer diagnostics
-        run: sudo sysctl -w "kernel.core_pattern=$RUNNER_TEMP/asterion-core.%p"
-      - run: |
-          ulimit -c unlimited
-          ctest --preset conan-debug --output-on-failure -E '^lab_(strategy|catalog|dominant|service)$'
+      - run: ctest --preset conan-debug --output-on-failure -E '^lab_(strategy|catalog|dominant|service)$'
         env:
           ASTERION_TIMING_SCALE: "20"
           # Uninstrumented protobuf poisons its own arena memory and annotates
           # its repeated fields through inlined header code; ignore manual
           # poisoning and container annotations, keep heap checks.
           ASAN_OPTIONS: ${{ contains(matrix.sanitizer, 'address') && 'allow_user_poisoning=0:detect_container_overflow=0' || '' }}
-          TSAN_OPTIONS: ${{ matrix.sanitizer == 'thread' && format('suppressions={0}/tests/support/tsan.supp:disable_coredump=0:log_path={1}/asterion-tsan', github.workspace, runner.temp) || '' }}
-      - name: Read sanitizer reports from service subprocesses
-        if: failure() && matrix.sanitizer == 'thread'
-        run: |
-          find "$RUNNER_TEMP" -maxdepth 1 -name 'asterion-tsan.*' -exec cat {} +
-          sudo apt-get update -qq && sudo apt-get install -y gdb
-          for core in "$RUNNER_TEMP"/asterion-core.*; do
-            test -f "$core" || continue
-            gdb --batch -ex 'thread apply all bt 12' build/Debug/asterion_warehouse -c "$core"
-          done
+          TSAN_OPTIONS: ${{ matrix.sanitizer == 'thread' && format('suppressions={0}/tests/support/tsan.supp', github.workspace) || '' }}

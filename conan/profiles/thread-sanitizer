@@ -1,3 +1,7 @@
+# glibc getaddrinfo_a starts a resolver thread outside GCC TSan interception.
+[options]
+cpp-httplib/*:use_non_blocking_getaddrinfo=False
+
 [conf]
 abseil/*:tools.build:cxxflags=["-fsanitize=thread", "-fno-omit-frame-pointer", "-g1"]
 abseil/*:tools.build:exelinkflags=["-fsanitize=thread"]
