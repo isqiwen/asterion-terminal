@@ -11,6 +11,7 @@ const destinations = {
   research: ["研究", "策略"],
   runs: ["研究", "回测"],
   factors: ["研究", "因子"],
+  autoResearch: ["研究", "自动研究"],
   trading: ["交易", "工作台"],
   tradingStrategies: ["交易", "策略"],
   dataset: ["数据", "采集"],

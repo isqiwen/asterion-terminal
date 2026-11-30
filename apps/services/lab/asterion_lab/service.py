@@ -37,6 +37,7 @@ from asterion_lab import (
     wire,
     worker,
 )
+from asterion_lab.ledger import ResearchLedger
 from asterion_lab.pool import PooledWorker as _PooledWorker
 from asterion_lab.runs import IDENTITY, Runs
 from asterion_lab.warehouse import write_durably
@@ -64,6 +65,7 @@ class Service:
         self.warehouse = warehouse
         self.reads = ThreadPoolExecutor(max_workers=2, thread_name_prefix="warehouse-read")
         self.runs = Runs(directory)
+        self._ledger: ResearchLedger | None = None
         # Runs a stopped service left running ended with it.
         self.runs.interrupt()
         self.prune_sources()
@@ -1552,3 +1554,91 @@ class Service:
             if row["sweep"] and row["sweep_running"]:
                 row["state"] = "running"
             summary(result.runs.add(), row)
+
+    def _open_ledger(self) -> ResearchLedger | None:
+        if self._ledger is None:
+            if not (self.directory / "research_ledger.sqlite").exists():
+                return None
+            self._ledger = ResearchLedger(self.directory)
+        return self._ledger
+
+    @staticmethod
+    def _fill_research_session(target, item: dict):
+        target.id = item["id"]
+        target.title = item["title"]
+        target.goal = item["goal"]
+        target.dataset_version = item["dataset_version"]
+        target.holdout_begin = item["holdout_begin"] or ""
+        target.trial_budget = item["trial_budget"]
+        target.trials_used = item["trials_used"]
+        target.status = item["status"]
+        target.created_ms = item["created_ms"]
+        target.updated_ms = item["updated_ms"]
+        for stage, count in item["stage_counts"].items():
+            target.stage_counts[stage] = count
+        target.seats_total = item["seats_total"]
+        target.seats_active = item["seats_active"]
+        target.checker_accepted = item["checker_accepted"]
+        target.checker_rejected = item["checker_rejected"]
+
+    async def on_list_research_sessions(self, request, result):
+        ledger = self._open_ledger()
+        if ledger is None:
+            return
+        limit = request.limit or 50
+        for item in await self.read(lambda: ledger.list_sessions(limit=limit)):
+            self._fill_research_session(result.sessions.add(), item)
+
+    async def on_get_research_session(self, request, result):
+        ledger = self._open_ledger()
+        if ledger is None:
+            raise ValueError(f"session not found: {request.session_id}")
+        limit = request.event_limit or 100
+        try:
+            detail = await self.read(
+                lambda: ledger.get_session(request.session_id, event_limit=limit)
+            )
+        except KeyError as err:
+            raise ValueError(str(err)) from None
+        self._fill_research_session(result.session, detail["session"])
+        for seat in detail["seats"]:
+            entry = result.seats.add()
+            entry.seat = seat["seat"]
+            entry.role = seat["role"]
+            entry.state = seat["state"]
+            entry.hypothesis_id = seat["hypothesis_id"] or ""
+            entry.task = seat["task"]
+            entry.updated_ms = seat["updated_ms"]
+        for hyp in detail["hypotheses"]:
+            entry = result.hypotheses.add()
+            entry.id = hyp["id"]
+            entry.parent_id = hyp["parent_id"] or ""
+            entry.title = hyp["title"]
+            entry.thesis = hyp["thesis"]
+            entry.family = hyp["family"]
+            entry.stage = hyp["stage"]
+            entry.verdict_reason = hyp["verdict_reason"]
+            entry.failure_tags.extend(hyp["failure_tags"])
+            entry.module_ref = hyp["module_ref"] or ""
+            entry.factor_id = hyp["factor_id"] or ""
+            entry.run_id = hyp["run_id"] or ""
+            entry.sweep_id = hyp["sweep_id"] or ""
+            for k, v in hyp["metrics"].items():
+                if isinstance(v, (int, float)) and math.isfinite(float(v)):
+                    entry.metrics[k] = float(v)
+            entry.created_ms = hyp["created_ms"]
+            entry.updated_ms = hyp["updated_ms"]
+        for ev in detail["events"]:
+            entry = result.events.add()
+            entry.id = ev["id"]
+            entry.hypothesis_id = ev["hypothesis_id"] or ""
+            entry.seat = ev["seat"]
+            entry.kind = ev["kind"]
+            entry.summary = ev["summary"]
+            entry.detail_json = json.dumps(ev["detail"], ensure_ascii=False)
+            entry.run_id = ev["run_id"] or ""
+            entry.factor_id = ev["factor_id"] or ""
+            entry.sweep_id = ev["sweep_id"] or ""
+            if ev["accepted"] is not None:
+                entry.accepted = ev["accepted"]
+            entry.time_ms = ev["time_ms"]

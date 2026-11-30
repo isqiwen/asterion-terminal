@@ -416,6 +416,28 @@ class LedgerAndRedTeamTest(unittest.TestCase):
         self.assertGreaterEqual(detail["session"]["checker_accepted"], 3)
         self.assertEqual(detail["seats"][0]["seat"], "builder-1")
 
+        # Verify read-only Lab Protobuf RPCs used by Terminal AutoResearch view
+        from asterion.lab_pb2 import Request
+
+        listed_pb = asyncio.run(
+            self.service.reply(Request(id=10, list_research_sessions={"limit": 10}))
+        ).list_research_sessions
+        self.assertEqual(len(listed_pb.sessions), 1)
+        self.assertEqual(listed_pb.sessions[0].id, "rs-full")
+        self.assertEqual(listed_pb.sessions[0].stage_counts["candidate"], 1)
+
+        detail_pb = asyncio.run(
+            self.service.reply(
+                Request(id=11, get_research_session={"session_id": "rs-full", "event_limit": 20})
+            )
+        ).get_research_session
+        self.assertEqual(detail_pb.session.id, "rs-full")
+        self.assertEqual(len(detail_pb.seats), 1)
+        self.assertEqual(len(detail_pb.hypotheses), 1)
+        self.assertEqual(detail_pb.hypotheses[0].stage, "candidate")
+        self.assertGreater(detail_pb.hypotheses[0].metrics["dsr"], 0.0)
+        self.assertGreaterEqual(len(detail_pb.events), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

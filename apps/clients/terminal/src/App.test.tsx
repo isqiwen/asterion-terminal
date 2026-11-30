@@ -149,7 +149,7 @@ test("research subtabs stay visible without remote services", () => {
     within(nav)
       .getAllByRole("button")
       .map(item => item.textContent),
-  ).toEqual(["因子", "策略", "回测"]);
+  ).toEqual(["因子", "策略", "回测", "自动研究"]);
 });
 
 test("useMarket unsubscribes from 500ms store ticks while workspace is hidden and flushes on reactivation", () => {

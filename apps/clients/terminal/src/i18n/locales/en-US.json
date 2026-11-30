@@ -294,5 +294,6 @@
   "自动（{count}）": "Auto ({count})",
   "运行研究任务时阻止系统休眠": "Keep awake during research tasks",
   "开源许可": "Open-source licenses",
-  "第三方开源组件许可": "Third-party open-source licenses"
+  "第三方开源组件许可": "Third-party open-source licenses",
+  "自动研究": "Auto Research"
 }

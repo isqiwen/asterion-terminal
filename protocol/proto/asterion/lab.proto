@@ -43,6 +43,8 @@ message Request {
     common.Empty get_activity = 57;
     RunId cancel_factor = 58;
     FactorBatch start_factor_batch = 59;
+    ListResearchSessions list_research_sessions = 60;
+    GetResearchSession get_research_session = 61;
   }
 }
 
@@ -83,6 +85,8 @@ message Response {
     LabActivity get_activity = 57;
     common.Empty cancel_factor = 58;
     common.Empty start_factor_batch = 59;
+    ResearchSessions list_research_sessions = 60;
+    ResearchSessionDetail get_research_session = 61;
   }
 }
 
@@ -701,4 +705,85 @@ message LabActivity {
   uint32 queued_runs = 3;
   repeated LabTask active = 4;
   repeated LabTask recent = 5;
+}
+
+// ---- AI Research Ledger (read-only view of external MCP research sessions)
+
+message ListResearchSessions {
+  uint32 limit = 1;
+}
+
+message GetResearchSession {
+  string session_id = 1;
+  uint32 event_limit = 2;
+}
+
+message ResearchSessionSummary {
+  string id = 1;
+  string title = 2;
+  string goal = 3;
+  string dataset_version = 4;
+  string holdout_begin = 5;
+  uint32 trial_budget = 6;
+  uint32 trials_used = 7;
+  string status = 8;
+  int64 created_ms = 9;
+  int64 updated_ms = 10;
+  map<string, uint32> stage_counts = 11;
+  uint32 seats_total = 12;
+  uint32 seats_active = 13;
+  uint32 checker_accepted = 14;
+  uint32 checker_rejected = 15;
+}
+
+message ResearchSessions {
+  repeated ResearchSessionSummary sessions = 1;
+}
+
+message ResearchSeat {
+  string seat = 1;
+  string role = 2;
+  string state = 3;
+  string hypothesis_id = 4;
+  string task = 5;
+  int64 updated_ms = 6;
+}
+
+message ResearchHypothesis {
+  string id = 1;
+  string parent_id = 2;
+  string title = 3;
+  string thesis = 4;
+  string family = 5;
+  string stage = 6;
+  string verdict_reason = 7;
+  repeated string failure_tags = 8;
+  string module_ref = 9;
+  string factor_id = 10;
+  string run_id = 11;
+  string sweep_id = 12;
+  map<string, double> metrics = 13;
+  int64 created_ms = 14;
+  int64 updated_ms = 15;
+}
+
+message ResearchEvent {
+  uint64 id = 1;
+  string hypothesis_id = 2;
+  string seat = 3;
+  string kind = 4;
+  string summary = 5;
+  string detail_json = 6;
+  string run_id = 7;
+  string factor_id = 8;
+  string sweep_id = 9;
+  optional bool accepted = 10;
+  int64 time_ms = 11;
+}
+
+message ResearchSessionDetail {
+  ResearchSessionSummary session = 1;
+  repeated ResearchSeat seats = 2;
+  repeated ResearchHypothesis hypotheses = 3;
+  repeated ResearchEvent events = 4;
 }

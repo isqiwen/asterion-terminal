@@ -1,3 +1,4 @@
+import AxeBuilder from "@axe-core/playwright";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { openView } from "./navigation-helper";
@@ -130,5 +131,133 @@ test(
     await page.screenshot({
       path: join(__dirname, "../test-results/research-lab-factor-record.png"),
     });
+  },
+);
+
+test(
+  "external AI MCP session streams live seats, red-team audit, and graveyard into Auto Research",
+  { tag: "@journey" },
+  async ({ page }) => {
+    test.setTimeout(90000);
+    prepare();
+    await page.goto("/");
+    await openView(page, "autoResearch");
+    await expect(page.getByText("尚无 AI 自动研究会话")).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText("python3 -I -B -m asterion_lab.mcp")).toBeVisible();
+
+    // Drive the real MCP stdio server against Terminal's live Lab Unix socket (endpoint.json).
+    const mcpDriver = `
+import json, subprocess, sys, os
+env = dict(os.environ)
+env["PYTHONPATH"] = os.pathsep.join([
+    ${JSON.stringify(join(source, "apps/services/lab"))},
+    ${JSON.stringify(join(source, "apps/services/common/python"))},
+    ${JSON.stringify(join(source, "build/Debug/generated-python"))},
+    ${JSON.stringify(join(source, "build/Debug/engine-python"))},
+])
+proc = subprocess.Popen(
+    [sys.executable, "-B", "-m", "asterion_lab.mcp", "--root", env["ASTERION_ROOT"]],
+    stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env
+)
+seq = 0
+def call(name, arguments=None):
+    global seq
+    seq += 1
+    proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": seq, "method": "tools/call", "params": {"name": name, "arguments": arguments or {}}}) + "\\n")
+    proc.stdin.flush()
+    reply = json.loads(proc.stdout.readline())
+    res = reply["result"]
+    assert not res["isError"], res
+    return json.loads(res["content"][0]["text"])
+
+info = call("lab_dataset_info")
+call("ledger_create_session", {
+    "session_id": "rs-e2e-1",
+    "title": "螺纹趋势自动研究",
+    "goal": "Screen trend hypotheses on SHFE/rb",
+    "dataset_version": info["dataset_version"],
+    "holdout_begin": "2026-02-05",
+    "trial_budget": 10,
+})
+call("ledger_update_seat", {
+    "session_id": "rs-e2e-1", "seat": "builder-1", "role": "builder",
+    "state": "working", "hypothesis_id": "H-e2e-1", "task": "Evaluating MaCross(2,4)"
+})
+call("ledger_update_seat", {
+    "session_id": "rs-e2e-1", "seat": "redteam-1", "role": "red_team",
+    "state": "working", "hypothesis_id": "H-e2e-1", "task": "Auditing DSR & slippage"
+})
+call("ledger_upsert_hypothesis", {
+    "session_id": "rs-e2e-1", "hypothesis_id": "H-e2e-1",
+    "title": "双均线短周期趋势", "family": "trend",
+    "thesis": "Fast/slow MA cross captures rb directional momentum.",
+    "module_ref": "strategies/ma_cross.py",
+})
+call("ledger_upsert_hypothesis", {
+    "session_id": "rs-e2e-1", "hypothesis_id": "H-e2e-2", "parent_id": "H-e2e-1",
+    "title": "超高频反转试探", "family": "reversion",
+    "thesis": "1-bar reversal after pullbacks.",
+})
+call("ledger_transition_hypothesis", {
+    "hypothesis_id": "H-e2e-2", "stage": "rejected",
+    "verdict_reason": "Wiped out by 2-tick slippage",
+    "failure_tags": ["cost_killed"], "seat": "barrier-1",
+})
+bt = call("lab_run_backtest", {
+    "id": "bt-e2e-auto-1", "strategy": "ma_cross.MaCross",
+    "params": {"fast": 2, "slow": 4, "lots": 1}, "symbols": ["SHFE/rb"],
+    "first_day": "2026-01-05", "last_day": "2026-02-13", "slippage_ticks": 1,
+    "session_id": "rs-e2e-1", "hypothesis_id": "H-e2e-1",
+    "seat": "builder-1", "allow_holdout": True,
+})
+assert bt["state"] == "succeeded", bt
+audit = call("lab_red_team_audit", {
+    "session_id": "rs-e2e-1", "hypothesis_id": "H-e2e-1", "run_id": "bt-e2e-auto-1",
+    "min_dsr": 0.5, "max_cap_hit_rate": 1.0, "min_holdout_sharpe": -10.0,
+})
+assert audit["passed"], audit
+call("ledger_transition_hypothesis", {
+    "hypothesis_id": "H-e2e-1", "stage": "candidate",
+    "verdict_reason": "Passed Red-Team audit", "seat": "redteam-1",
+})
+proc.stdin.close()
+proc.wait(timeout=15)
+`;
+    execFileSync(join(source, "build/electron-resources/python/bin/python3"), [
+      "-I",
+      "-B",
+      "-c",
+      mcpDriver,
+    ]);
+
+    // Terminal's polling picks up the live session written by the external MCP process.
+    await expect(page.getByText("双均线短周期趋势")).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText(/Red-Team ACCEPTED H-e2e-1/)).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText("cost_killed")).toBeVisible();
+    await expect(page.getByText("1 / 10")).toBeVisible();
+
+    for (const width of [1440, 800]) {
+      await page.setViewportSize({ width, height: 900 });
+      const fits = await page
+        .locator(".terminal-business")
+        .evaluate(el => el.scrollWidth <= el.clientWidth + 1);
+      expect(fits, `AutoResearch overflow at ${width}px`).toBe(true);
+      if (width === 1440) {
+        const { violations } = await new AxeBuilder({ page })
+          .withTags(["wcag2a", "wcag2aa"])
+          .analyze();
+        expect(violations).toEqual([]);
+        await page.screenshot({
+          path: join(__dirname, "../test-results/research-lab-auto.png"),
+        });
+      }
+    }
+
+    // Click through from Auto Research straight into the real backtest report in Runs.
+    await page
+      .locator(".auto-table tbody tr", { hasText: "双均线短周期趋势" })
+      .getByRole("button", { name: "回测", exact: true })
+      .click();
+    await expect(page.getByRole("heading", { name: "月度收益" })).toBeVisible({ timeout: 15000 });
   },
 );

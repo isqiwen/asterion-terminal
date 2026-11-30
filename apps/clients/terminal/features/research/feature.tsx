@@ -14,7 +14,10 @@ const StrategyLab = lazy(() =>
 );
 const FactorLab = lazy(() => import("./FactorLab").then(module => ({ default: module.FactorLab })));
 const Runs = lazy(() => import("./Runs").then(module => ({ default: module.Runs })));
-// The research views: strategies, their runs and reports, and factors with their evaluations, on the lab service.
+const AutoResearch = lazy(() =>
+  import("./AutoResearch").then(module => ({ default: module.AutoResearch })),
+);
+// The research views: strategies, their runs and reports, factors, and read-only AI research sessions, on the lab service.
 export const feature: TerminalFeature = {
   id: "asterion.terminal.research",
   languageResources: { "zh-CN": zh, "en-US": en },
@@ -39,6 +42,13 @@ export const feature: TerminalFeature = {
         return t("回测");
       },
       component: context => <Runs {...context} />,
+    },
+    {
+      id: "workspace.lab-auto",
+      get title() {
+        return t("自动研究");
+      },
+      component: context => <AutoResearch {...context} />,
     },
   ],
 };
