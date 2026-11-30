@@ -9,6 +9,7 @@ local channel is. The service exits when the Terminal that owns it is gone.
 """
 import argparse
 import asyncio
+import json
 import os
 import signal
 import struct
@@ -19,6 +20,7 @@ from asterion.lab_pb2 import Request
 
 from asterion_lab.log import ProcessLog
 from asterion_lab.service import MODULE, Service
+from asterion_lab.warehouse import write_durably
 from asterion_lab.warehouse_client import Endpoint
 from asterion_lab.version import VERSION, COMMIT
 
@@ -46,6 +48,21 @@ async def connection(service: Service, reader, writer):
         writer.close()
 
 
+def _publish_endpoint(pointer: Path, endpoint: str):
+    payload = json.dumps({"endpoint": endpoint, "pid": os.getpid()}).encode("utf-8")
+    write_durably(pointer, payload)
+    os.chmod(pointer, 0o600)
+
+
+def _clear_endpoint(pointer: Path):
+    try:
+        data = json.loads(pointer.read_text(encoding="utf-8"))
+        if data.get("pid") == os.getpid():
+            pointer.unlink(missing_ok=True)
+    except (OSError, ValueError):
+        pass
+
+
 async def run(service: Service, owner: int, endpoints):
     stopping = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -56,6 +73,9 @@ async def run(service: Service, owner: int, endpoints):
         Path(endpoint).unlink(missing_ok=True)
         servers.append(await asyncio.start_unix_server(
             lambda reader, writer: connection(service, reader, writer), path=endpoint))
+    pointer = service.directory.parent / "endpoint.json"
+    if endpoints:
+        _publish_endpoint(pointer, str(endpoints[0]))
     service.initialized = True
     service.log.write("info", MODULE, "service.started", version=VERSION, commit=COMMIT)
 
@@ -69,11 +89,15 @@ async def run(service: Service, owner: int, endpoints):
         service.log.write("warning", MODULE, "owner.lost", owner_pid=owner)
 
     watcher = asyncio.create_task(watch_owner())
-    await stopping.wait()
-    watcher.cancel()
-    for server in servers:
-        server.close()
-    service.log.write("info", MODULE, "service.stopped")
+    try:
+        await stopping.wait()
+    finally:
+        watcher.cancel()
+        if endpoints:
+            _clear_endpoint(pointer)
+        for server in servers:
+            server.close()
+        service.log.write("info", MODULE, "service.stopped")
 
 
 def main():

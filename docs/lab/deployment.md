@@ -24,6 +24,7 @@ Lab 以 `python3 -I -B -m asterion_lab` 启动，由 `LabSupervisor` 统一传�
 │       └── tls/                    # 本机客户端证书与私钥
 └── lab/
     ├── config/logging.json
+    ├── endpoint.json               # Lab 运行期间发布的本机套接字指针（权限 0600，退出清理）
     ├── logs/
     └── data/
         ├── warehouse-cache/research/  # 固定版本清单与 Parquet 分区缓存
@@ -37,7 +38,7 @@ Lab 以 `python3 -I -B -m asterion_lab` 启动，由 `LabSupervisor` 统一传�
 
 数据缓存按需从 Warehouse 拉取，可随时删除重建；策略源码、运行记录与源码副本用于复现，备份时须完整保留。研究页删除运行或因子评价时会连带清理结果与对应源码副本；Lab 每次启动也会回收无记录引用的孤立源码副本。策略目录中的内置模块随版本同步更新、用户模块保留，详见[Lab 策略](README.md#策略)。
 
-业务套接字 `lab.sock` 与健康套接字 `lab.health` 位于每次运行私有的 `/tmp/ast-<实例>/`，不属于持久数据。
+业务套接字 `lab.sock` 与健康套接字 `lab.health` 位于每次运行私有的 `/tmp/ast-<实例>/`，不属于持久数据。外部 AI 助手可通过内置运行时的 `python3 -I -B -m asterion_lab.mcp` 以 MCP stdio 协议接入 Lab：当 Terminal 运行时优先经 `endpoint.json` 复用同一活跃 Lab 进程，Terminal 关闭时回退为无头本地实例，且仅暴露研究能力，不触碰实盘交易。
 
 ## 配置与连接
 
