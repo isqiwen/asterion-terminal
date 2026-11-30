@@ -102,7 +102,7 @@ flowchart LR
 | 偏好设置 | 界面语言（简体中文 / 英文，启动自动校验双语键名与占位符一致）、显示密度、涨跌配色、桌面通知与提示音开关（不屏蔽应用内通知中心的交易告警），以及一键恢复默认布局 |
 | 行情 / 数据服务 | 单个 Market / Warehouse 连接（主机、端口、服务端证书指纹，在线展示版本号与磁盘空间） |
 | 交易服务 | 按 `asterion-trading@<账户>` 实例登记多个 Trading 连接，便于同机多账户管理 |
-| 研究服务 | 本机 Lab 运行状态、PID、Python 运行时版本、策略目录与 Warehouse 只读缓存目录，支持清理缓存与重启 Lab |
+| 研究服务 | 本机 Lab 运行状态、PID、Python 运行时版本、策略目录（支持一键打开）与 Warehouse 只读缓存目录，支持清理缓存、重启 Lab 及配置默认并行进程数 |
 | 关于 | 产品版本、运行环境、一键复制诊断信息、本机客户端证书指纹（单击全选，各远程服务共用同一身份）、本机日志目录与一键打开及第三方开源许可；柜台与数据源凭据始终留在服务主机 |
 
 - 功能注册位于 `src/host/feature-registry.ts` 与 `src/features.ts`，各功能仅能调用声明的原生命令（`runtime.snapshot`、`market.watch` / `market.call`、`warehouse.call`、`trading.call`），页面统一读写生成的 Protobuf 类型；协议哈希不匹配时标记中断并将诊断写入通知中心。

@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld(
     lab: payload => ipcRenderer.invoke("asterion:lab", payload),
     openSettings: category => ipcRenderer.invoke("asterion:settings", category),
     openLogs: () => ipcRenderer.invoke("asterion:logs"),
+    openResearch: () => ipcRenderer.invoke("asterion:research"),
     setTitle: title => ipcRenderer.invoke("asterion:title", title),
     close: () => ipcRenderer.invoke("asterion:close"),
   }),

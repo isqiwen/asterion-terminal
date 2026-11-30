@@ -447,6 +447,7 @@ test("desktopNotifications preference gates OS notifications without suppressing
     colors: "china",
     desktopNotifications: false,
     alertSound: false,
+    labProcesses: 0,
   });
   render(
     <TradingAccountsProvider connections={[{ id: "sim", revision: "1", instance: "simnow" }]}>
@@ -463,6 +464,7 @@ test("desktopNotifications preference gates OS notifications without suppressing
     colors: "china",
     desktopNotifications: true,
     alertSound: false,
+    labProcesses: 0,
   });
   Object.defineProperty(document, "hidden", { configurable: true, value: true });
   strategies = create(ResponseSchema, { result: { case: "getStrategies", value: {} } });

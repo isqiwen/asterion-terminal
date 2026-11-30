@@ -380,6 +380,21 @@ app
       const failure = await shell.openPath(reply.result.diagnostics.log_directory);
       if (failure) throw new Error(failure);
     });
+    ipcMain.handle("asterion:research", async event => {
+      authorized(event);
+      const reply = JSON.parse(
+        await native.request(
+          JSON.stringify({ version: 1, method: "runtime.snapshot", params: {} }),
+        ),
+      );
+      if (reply.error) throw new Error(reply.error.message);
+      const directory = reply.result.research_directory;
+      if (typeof directory !== "string" || !directory)
+        throw new Error("Research directory is unavailable");
+      fs.mkdirSync(directory, { recursive: true });
+      const failure = await shell.openPath(directory);
+      if (failure) throw new Error(failure);
+    });
     ipcMain.handle("asterion:close", event => authorized(event).close());
     ipcMain.handle("asterion:title", (event, title) => {
       const win = authorized(event);

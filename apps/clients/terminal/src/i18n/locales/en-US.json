@@ -289,7 +289,13 @@
   "打开快捷键速查": "Open keyboard shortcuts",
   "研究服务": "Research",
   "策略目录": "Strategy directory",
+  "打开策略目录": "Open strategy folder",
   "缓存目录": "Cache directory",
+  "计算资源": "Compute",
+  "默认并行进程数": "Default parallel workers",
+  "自动（{count} 核）": "Auto ({count} cores)",
+  "{count} 核": "{count} cores",
+  "应用于参数扫描、批量回测、批量因子评价与滑点压测": "Used by sweeps, batch backtests, batch factor evaluation, and slippage stress",
   "开源许可": "Open-source licenses",
   "第三方开源组件许可": "Third-party open-source licenses"
 }

@@ -4,19 +4,36 @@ export type Preferences = {
   colors: "china" | "international";
   desktopNotifications: boolean;
   alertSound: boolean;
+  // 0 means automatic (CPU cores - 1).
+  labProcesses: number;
 };
 const key = "asterion.preferences";
 const layoutResetEvent = "asterion-layout-reset";
 const layoutResetChannel = "asterion.layout-reset";
 
+export function maxLabCores(): number {
+  return Math.max(1, Math.floor(navigator.hardwareConcurrency || 2));
+}
+
+export function effectiveLabProcesses(configured = readPreferences().labProcesses): number {
+  const limit = maxLabCores();
+  if (configured > 0) return Math.min(limit, configured);
+  return Math.max(1, limit - 1);
+}
+
 export function readPreferences(): Preferences {
   try {
     const p = JSON.parse(localStorage.getItem(key) ?? "{}");
+    const processes =
+      typeof p.labProcesses === "number" && Number.isInteger(p.labProcesses) && p.labProcesses > 0
+        ? Math.min(maxLabCores(), p.labProcesses)
+        : 0;
     return {
       density: p.density === "comfortable" ? "comfortable" : "compact",
       colors: p.colors === "international" ? "international" : "china",
       desktopNotifications: p.desktopNotifications !== false,
       alertSound: p.alertSound === true,
+      labProcesses: processes,
     };
   } catch {
     return {
@@ -24,6 +41,7 @@ export function readPreferences(): Preferences {
       colors: "china",
       desktopNotifications: true,
       alertSound: false,
+      labProcesses: 0,
     };
   }
 }

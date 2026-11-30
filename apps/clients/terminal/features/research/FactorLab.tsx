@@ -19,6 +19,7 @@ import type { TerminalContext } from "../../src/host/feature-registry";
 import { useWorkspaceDraft } from "../../src/host/workspace/drafts";
 import { type MessageValues, translate, listSeparator } from "../../src/i18n";
 import { StatusBadge } from "../../src/ui/StatusBadge";
+import { readPreferences } from "../../src/ui/preferences";
 import { dataGapParams, parseDataGap } from "./data-gap";
 import { factorTurnover } from "./research-analytics";
 import {
@@ -335,7 +336,7 @@ export function FactorLab(context: TerminalContext) {
       trackedBatchRef.current = batchId;
       await lab({
         case: "startFactorBatch",
-        value: { id: batchId, evaluations: requests, processes: 0 },
+        value: { id: batchId, evaluations: requests, processes: readPreferences().labProcesses },
       });
       await labActivity?.refresh();
     });

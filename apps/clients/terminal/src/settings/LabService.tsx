@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
 import { call, type LabInfo, type Snapshot } from "../bridge/client";
 import type { CommandHandler } from "../bridge/commands";
+import { desktop } from "../bridge/desktop";
 import { ActionError, useActionError } from "../host/action-error";
 import { getLocale, translate, type MessageValues } from "../i18n";
+import { maxLabCores, savePreferences, usePreferences } from "../ui/preferences";
 import { StatusBadge, type Tone } from "../ui/StatusBadge";
 import { SettingsSection } from "./Section";
 
@@ -48,6 +50,11 @@ export function LabService({
   const [notice, setNotice] = useState("");
   const [working, setWorking] = useState(false);
   const { error, attempt } = useActionError();
+  const { error: openError, attempt: attemptOpen } = useActionError();
+  const preferences = usePreferences();
+  const totalCores = maxLabCores();
+  const autoCores = Math.max(1, totalCores - 1);
+  const canOpenResearch = typeof window.asterionDesktop?.openResearch === "function";
 
   useEffect(() => {
     let active = true;
@@ -101,74 +108,113 @@ export function LabService({
   const actionsDisabled = busy || working;
 
   return (
-    <SettingsSection
-      title={t("本机研究服务")}
-      badge={<StatusBadge tone={status.tone}>{status.label}</StatusBadge>}
-      actions={
-        <>
-          <button
-            type="button"
-            disabled={actionsDisabled || (labInfo !== null && labInfo.cache_bytes === 0)}
-            onClick={() => void clearCache()}
-          >
-            {t("清理缓存")}
-          </button>
-          <button type="button" disabled={actionsDisabled} onClick={() => void restartLab()}>
-            {t("重启 Lab")}
-          </button>
-        </>
-      }
-    >
-      <dl className="settings-facts">
-        <dt>{t("Python 运行时")}</dt>
-        <dd>
-          <code>
-            {labInfo
-              ? `${labInfo.python_version ? `Python ${labInfo.python_version} · ` : ""}${pythonStateLabel(labInfo.python_state)}`
-              : "—"}
-          </code>
-        </dd>
-        {snapshot?.lab?.pid ? (
+    <>
+      <SettingsSection
+        title={t("本机研究服务")}
+        badge={<StatusBadge tone={status.tone}>{status.label}</StatusBadge>}
+        actions={
           <>
-            <dt>{t("进程 PID")}</dt>
-            <dd>
-              <code>{snapshot.lab.pid}</code>
-            </dd>
+            <button
+              type="button"
+              disabled={actionsDisabled || (labInfo !== null && labInfo.cache_bytes === 0)}
+              onClick={() => void clearCache()}
+            >
+              {t("清理缓存")}
+            </button>
+            <button type="button" disabled={actionsDisabled} onClick={() => void restartLab()}>
+              {t("重启 Lab")}
+            </button>
           </>
-        ) : null}
-        {snapshot?.research_directory && (
-          <>
-            <dt>{t("策略目录")}</dt>
-            <dd>
-              <code>{snapshot.research_directory}</code>
-            </dd>
-          </>
+        }
+      >
+        <dl className="settings-facts">
+          <dt>{t("Python 运行时")}</dt>
+          <dd>
+            <code>
+              {labInfo
+                ? `${labInfo.python_version ? `Python ${labInfo.python_version} · ` : ""}${pythonStateLabel(labInfo.python_state)}`
+                : "—"}
+            </code>
+          </dd>
+          {snapshot?.lab?.pid ? (
+            <>
+              <dt>{t("进程 PID")}</dt>
+              <dd>
+                <code>{snapshot.lab.pid}</code>
+              </dd>
+            </>
+          ) : null}
+          {snapshot?.research_directory && (
+            <>
+              <dt>{t("策略目录")}</dt>
+              <dd className="settings-fact-action">
+                <code>{snapshot.research_directory}</code>
+                {canOpenResearch && (
+                  <span>
+                    <button
+                      type="button"
+                      onClick={() => void attemptOpen(() => desktop().openResearch!())}
+                    >
+                      {t("打开策略目录")}
+                    </button>
+                    <ActionError error={openError} />
+                  </span>
+                )}
+              </dd>
+            </>
+          )}
+          <dt>{t("数据缓存")}</dt>
+          <dd>
+            <code>{labInfo ? formatBytes(labInfo.cache_bytes) : "—"}</code>
+          </dd>
+          {labInfo?.cache_directory && (
+            <>
+              <dt>{t("缓存目录")}</dt>
+              <dd>
+                <code>{labInfo.cache_directory}</code>
+              </dd>
+            </>
+          )}
+          {snapshot?.lab?.error && (
+            <>
+              <dt>{t("状态")}</dt>
+              <dd className="settings-error-inline">{snapshot.lab.error}</dd>
+            </>
+          )}
+        </dl>
+        {notice && (
+          <p className="settings-feedback" role="status">
+            {notice}
+          </p>
         )}
-        <dt>{t("数据缓存")}</dt>
-        <dd>
-          <code>{labInfo ? formatBytes(labInfo.cache_bytes) : "—"}</code>
-        </dd>
-        {labInfo?.cache_directory && (
-          <>
-            <dt>{t("缓存目录")}</dt>
-            <dd>
-              <code>{labInfo.cache_directory}</code>
-            </dd>
-          </>
-        )}
-        {snapshot?.lab?.error && (
-          <>
-            <dt>{t("状态")}</dt>
-            <dd className="settings-error-inline">{snapshot.lab.error}</dd>
-          </>
-        )}
-      </dl>
-      {notice && (
-        <p className="settings-feedback" role="status">
-          {notice}
-        </p>
-      )}
-      <ActionError error={error} />
-    </SettingsSection>
+        <ActionError error={error} />
+      </SettingsSection>
+
+      <SettingsSection title={t("计算资源")}>
+        <div className="settings-fields">
+          <label className="settings-field">
+            {t("默认并行进程数")}
+            <select
+              aria-label={t("默认并行进程数")}
+              value={String(preferences.labProcesses)}
+              onChange={event =>
+                savePreferences({
+                  ...preferences,
+                  labProcesses: Number(event.target.value) || 0,
+                })
+              }
+            >
+              <option value="0">{t("自动（{count} 核）", { count: autoCores })}</option>
+              {Array.from({ length: totalCores }, (_, index) => index + 1).map(count => (
+                <option key={count} value={String(count)}>
+                  {t("{count} 核", { count })}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <p className="settings-summary">{t("应用于参数扫描、批量回测、批量因子评价与滑点压测")}</p>
+      </SettingsSection>
+    </>
   );
 }

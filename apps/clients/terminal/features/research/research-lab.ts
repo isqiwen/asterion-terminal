@@ -1,6 +1,7 @@
 // Research form state, scope matching, Protobuf request builders and record names.
 import type { MessageInitShape } from "@bufbuild/protobuf";
 import { Period } from "../../src/generated/asterion/common_pb";
+import { effectiveLabProcesses } from "../../src/ui/preferences";
 import { type MessageValues, translate } from "../../src/i18n";
 import { protocolPeriod } from "../../src/ui/periods";
 import { RunState } from "../../src/generated/asterion/lab_pb";
@@ -69,7 +70,7 @@ export type RunForm = {
   processes: string;
 };
 
-export const defaultProcesses = () => String(Math.max(1, (navigator.hardwareConcurrency || 2) - 1));
+export const defaultProcesses = () => String(effectiveLabProcesses());
 
 export function defaultForm(): RunForm {
   return {

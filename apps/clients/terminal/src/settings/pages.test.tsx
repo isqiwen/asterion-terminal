@@ -137,10 +137,21 @@ test("about exposes build diagnostics, selectable fingerprint, logs folder and l
   expect(screen.getByText("CodeMirror 6")).toBeTruthy();
 });
 
-test("lab settings page shows runtime, strategy/cache paths and maintenance actions", async () => {
+test("lab settings page shows runtime, strategy/cache paths, concurrency setting and maintenance actions", async () => {
   const snapshot = readySnapshot();
   snapshot.research_directory = "/tmp/asterion-test/research";
   snapshot.lab = { state: "ready", pid: 4321, restarts: 0, error: "" };
+  const openResearch = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("asterionDesktop", {
+    platform: "linux",
+    request: vi.fn(),
+    lab: vi.fn(),
+    openSettings: vi.fn(),
+    openLogs: vi.fn(),
+    openResearch,
+    setTitle: vi.fn(),
+    close: vi.fn(),
+  });
   serveCore(() => ({
     ...snapshot,
     lab_info: {
@@ -160,6 +171,12 @@ test("lab settings page shows runtime, strategy/cache paths and maintenance acti
   expect(screen.getByText("2 MiB")).toBeTruthy();
   expect(screen.getByText("/tmp/asterion-test/lab/data/warehouse-cache")).toBeTruthy();
 
+  fireEvent.click(screen.getByRole("button", { name: "打开策略目录" }));
+  await waitFor(() => expect(openResearch).toHaveBeenCalledOnce());
+
+  fireEvent.change(screen.getByLabelText("默认并行进程数"), { target: { value: "2" } });
+  expect(readPreferences().labProcesses).toBe(2);
+
   fireEvent.click(screen.getByRole("button", { name: "清理缓存" }));
   await waitFor(() => expect(trade).toHaveBeenCalledWith("lab.cache.clear"));
 
@@ -174,6 +191,7 @@ test("preferences toggle alerts and reset persisted layout live", () => {
     colors: "china",
     desktopNotifications: true,
     alertSound: false,
+    labProcesses: 0,
   });
   localStorage.setItem("asterion.split.market-pane", "612");
   localStorage.setItem("asterion.rail.collapsed", "1");

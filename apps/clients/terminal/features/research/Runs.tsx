@@ -9,6 +9,7 @@ import { useLabRunningPoll } from "../../src/host/lab";
 import { useWorkspaceDraft } from "../../src/host/workspace/drafts";
 import { type MessageValues, translate, listSeparator } from "../../src/i18n";
 import { StatusBadge } from "../../src/ui/StatusBadge";
+import { readPreferences } from "../../src/ui/preferences";
 import { DeleteRecord, useAnnotations } from "./LabParts";
 import { ReconcileView } from "./ReconcileView";
 import { SLIPPAGE_STRESS_TICKS } from "./research-analytics";
@@ -256,7 +257,12 @@ export function Runs(context: TerminalContext) {
       const base = slippageStressBase(detail, context.snapshot?.research_directory ?? "");
       await lab({
         case: "startSweep",
-        value: { id: sweepId, base, slippageTicks: [...SLIPPAGE_STRESS_TICKS], processes: 0 },
+        value: {
+          id: sweepId,
+          base,
+          slippageTicks: [...SLIPPAGE_STRESS_TICKS],
+          processes: readPreferences().labProcesses,
+        },
       });
       setShown({ kind: "sweep", id: sweepId });
     });

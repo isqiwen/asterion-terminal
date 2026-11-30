@@ -1,5 +1,6 @@
 import { StatusBadge } from "../../src/ui/StatusBadge";
 import { SplitSash, useContainerWidth, useSplitSize } from "../../src/ui/SplitSash";
+import { effectiveLabProcesses, readPreferences, usePreferences } from "../../src/ui/preferences";
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import { useWorkspaceActive } from "../../src/host/polling";
 import { useWorkspaceDraft } from "../../src/host/workspace/drafts";
@@ -106,6 +107,18 @@ export function StrategyLab(context: TerminalContext) {
     context.navigate("workspace.lab-strategies", {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [incomingSymbols]);
+  const preferences = usePreferences();
+  const lastDefaultProcesses = useRef(defaultProcesses());
+  useEffect(() => {
+    const next = String(effectiveLabProcesses(preferences.labProcesses));
+    if (next === lastDefaultProcesses.current) return;
+    const prior = lastDefaultProcesses.current;
+    lastDefaultProcesses.current = next;
+    setForm(current =>
+      !current.processes || current.processes === prior ? { ...current, processes: next } : current,
+    );
+  }, [preferences.labProcesses, setForm]);
+
   useEffect(() => {
     if (!chosen || !strategies || strategies.strategies.some(item => item.id === chosen)) return;
     const [stem] = chosen.split(".");
@@ -261,7 +274,7 @@ export function StrategyLab(context: TerminalContext) {
             base: run,
             symbols: separateMulti ? run.symbols : [],
             values: swept,
-            processes: Number(form.processes) || 0,
+            processes: Number(form.processes) || readPreferences().labProcesses,
             searchMode: searchMode === "grid" ? "" : searchMode,
             maxTrials: searchMode === "grid" ? 0 : Math.max(2, Number(form.maxTrials) || 24),
             walkForward:
@@ -377,7 +390,7 @@ export function StrategyLab(context: TerminalContext) {
           id,
           base: members[0],
           strategies: members.map(run => ({ strategy: run.strategy, params: run.params })),
-          processes: Number(form.processes) || 0,
+          processes: Number(form.processes) || readPreferences().labProcesses,
         },
       });
       setBatchId(id);
@@ -396,7 +409,7 @@ export function StrategyLab(context: TerminalContext) {
           id: sweepId,
           base,
           slippageTicks: [...SLIPPAGE_STRESS_TICKS],
-          processes: Number(form.processes) || 0,
+          processes: Number(form.processes) || readPreferences().labProcesses,
         },
       });
       setReport({ kind: "sweep", id: sweepId });

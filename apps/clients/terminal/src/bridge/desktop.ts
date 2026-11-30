@@ -12,6 +12,7 @@ export interface DesktopBridge {
   lab(payload: Uint8Array): Promise<Uint8Array>;
   openSettings(category: string): Promise<void>;
   openLogs(): Promise<void>;
+  openResearch?(): Promise<void>;
   setTitle(title: string): Promise<void>;
   close(): Promise<void>;
 }
