@@ -15,12 +15,12 @@ import { SettingsSection } from "./Section";
 const t = (key: string, values?: MessageValues) => translate("host", key, values);
 
 const licenses: readonly [string, string][] = [
-  ["TradingView Lightweight Charts™", "Apache-2.0"],
   ["Electron", "MIT"],
   ["React / React DOM", "MIT"],
   ["CodeMirror 6", "MIT"],
   ["TanStack Virtual", "MIT"],
-  ["Protocol Buffers / Bufbuild", "BSD-3-Clause / Apache-2.0"],
+  ["Protobuf", "BSD-3-Clause"],
+  ["@bufbuild/protobuf", "Apache-2.0"],
   ["DuckDB", "MIT"],
   ["Polars", "MIT"],
   ["NumPy / SciPy", "BSD-3-Clause"],
