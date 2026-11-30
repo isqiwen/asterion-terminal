@@ -45,7 +45,7 @@ export type ChartPriceLine = {
   axisLabelVisible?: boolean;
 };
 
-export type VerticalMarker = { index: number; label: string };
+export type VerticalMarker = { index: number; label: string; subtle?: boolean };
 
 export const chartTime = (index: number) => (index + 1) as UTCTimestamp;
 

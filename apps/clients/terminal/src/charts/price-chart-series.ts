@@ -565,9 +565,10 @@ export function syncVerticalMarkers(
   if (!valid.length) return;
   const css = getComputedStyle(element ?? document.documentElement);
   const stroke = withAlpha(cssColor(css, "--accent", "#38d6f2"), "aa");
+  const subtleStroke = withAlpha(cssColor(css, "--muted", "#999faa"), "40");
   const fill = withAlpha(cssColor(css, "--raised", "#111720"), "ee");
   const text = cssColor(css, "--text-strong", "#eef2f8");
-  const primitive = verticalLinePrimitive(api, valid, stroke, fill, text);
+  const primitive = verticalLinePrimitive(api, valid, stroke, subtleStroke, fill, text);
   pane.attachPrimitive(primitive);
   refs.verticalPrimitive = primitive;
 }

@@ -13,16 +13,49 @@ export function verticalLinePrimitive(
   api: IChartApi,
   items: readonly VerticalMarker[],
   stroke: string,
+  subtleStroke: string,
   fill: string,
   text: string,
 ): IPanePrimitive<Time> {
+  const subtleItems = items.filter(item => item.subtle);
+  const prominentItems = items.filter(item => !item.subtle);
+  const subtleRenderer: IPrimitivePaneRenderer = {
+    draw(target) {
+      target.useMediaCoordinateSpace(({ context, mediaSize }) => {
+        const xs: number[] = [];
+        for (const item of subtleItems) {
+          const currX = api.timeScale().timeToCoordinate(chartTime(item.index));
+          if (currX === null) continue;
+          const prevX =
+            item.index > 0 ? api.timeScale().timeToCoordinate(chartTime(item.index - 1)) : null;
+          const rawX = prevX !== null ? (prevX + currX) / 2 : currX;
+          if (rawX < 0 || rawX > mediaSize.width) continue;
+          xs.push(Math.round(rawX) + 0.5);
+        }
+        if (!xs.length) return;
+        // Skip session breaks when zoomed far out so day dividers do not turn into stripes.
+        if (xs.length > 1 && (xs[xs.length - 1]! - xs[0]!) / (xs.length - 1) < 28) return;
+        context.save();
+        context.strokeStyle = subtleStroke;
+        context.lineWidth = 1;
+        context.setLineDash([3, 4]);
+        context.beginPath();
+        for (const x of xs) {
+          context.moveTo(x, 0);
+          context.lineTo(x, mediaSize.height);
+        }
+        context.stroke();
+        context.restore();
+      });
+    },
+  };
   const renderer: IPrimitivePaneRenderer = {
     draw(target) {
       target.useMediaCoordinateSpace(({ context, mediaSize }) => {
         context.save();
         context.font = "500 11px ui-sans-serif, system-ui, sans-serif";
         context.textBaseline = "middle";
-        for (const item of items) {
+        for (const item of prominentItems) {
           const rawX = api.timeScale().timeToCoordinate(chartTime(item.index));
           if (rawX === null) continue;
           const x = Math.round(rawX) + 0.5;
@@ -52,9 +85,9 @@ export function verticalLinePrimitive(
       });
     },
   };
-  const views: readonly IPanePrimitivePaneView[] = [
-    { zOrder: () => "top", renderer: () => renderer },
-  ];
+  const views: IPanePrimitivePaneView[] = [];
+  if (subtleItems.length) views.push({ zOrder: () => "bottom", renderer: () => subtleRenderer });
+  if (prominentItems.length) views.push({ zOrder: () => "top", renderer: () => renderer });
   return { paneViews: () => views };
 }
 

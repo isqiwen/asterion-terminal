@@ -8,6 +8,7 @@ import { ContractHistory } from "./ContractHistory";
 
 type MockChartProps = {
   series: { kind: string; points: readonly unknown[] };
+  verticalMarkers?: readonly { index: number; label: string; subtle?: boolean }[];
   viewRange?: { key: number; start: number; end: number };
   onVisibleRangeChange?: (start: number, end: number, dragging: boolean) => void;
 };
@@ -113,6 +114,11 @@ test("minute history opens a full trading day, adjusts time range, pans across 4
   await waitFor(() => expect(screen.getByText("5701–6000 / 6000")).toBeTruthy());
   expect(screen.getByTestId("price-chart").getAttribute("data-loaded")).toBe("4000");
   expect(chartState.mounts).toBe(1);
+  // Subtle trading-day boundary markers sit at each new day inside the loaded 4000-bar window.
+  const markers = chartState.lastProps?.verticalMarkers ?? [];
+  expect(markers.length).toBe(13);
+  expect(markers[0]).toEqual({ index: 100, label: "", subtle: true });
+  expect(markers[markers.length - 1]).toEqual({ index: 3700, label: "", subtle: true });
 
   // Quick range preset expands to 3 trading days (900 bars) and 5 trading days (1500 bars).
   fireEvent.click(screen.getByRole("button", { name: "3日" }));

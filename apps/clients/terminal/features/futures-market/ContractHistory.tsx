@@ -5,7 +5,11 @@ import { chartTime } from "./chart-time";
 import { priceTickOf } from "./price-tick";
 import { averagePeriods, historyLookback, movingAverage } from "./indicators";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { PriceChart, type ChartPriceLine } from "@asterion/terminal/charts/PriceChart";
+import {
+  PriceChart,
+  type ChartPriceLine,
+  type VerticalMarker,
+} from "@asterion/terminal/charts/PriceChart";
 import { timestamp } from "../../src/bridge/client";
 import { lab } from "../../src/bridge/lab";
 import type { ChartBars, StoredContract } from "../../src/generated/asterion/lab_pb";
@@ -32,6 +36,7 @@ const maxLoaded = 4000;
 const edgeMargin = 250;
 const minVisible = 5;
 const emptyBars: ChartBars["bars"] = [];
+const emptyMarkers: readonly VerticalMarker[] = [];
 const averageColors = [
   "var(--text-strong)",
   "var(--series-1)",
@@ -413,6 +418,16 @@ export function ContractHistory({
     [shown],
   );
   const series = useMemo(() => ({ kind: "candles" as const, points: candles }), [candles]);
+  // Mark trading-day boundaries on minute charts so overnight and holiday breaks stay visible.
+  const sessionBreaks = useMemo(() => {
+    if (daily || shown.length < 2) return emptyMarkers;
+    const marks: VerticalMarker[] = [];
+    for (let i = 1; i < shown.length; i++) {
+      if (shown[i]!.tradingDay !== shown[i - 1]!.tradingDay)
+        marks.push({ index: i, label: "", subtle: true });
+    }
+    return marks;
+  }, [daily, shown]);
   // Days are labelled 15:00 Beijing time, the same date in UTC.
   const formatTime = (ns: string) => (daily ? dailyChartDate(ns) : timestamp(ns));
   const overlays = useMemo(() => {
@@ -557,6 +572,7 @@ export function ContractHistory({
             showPriceExtremes
             priceTick={priceTickOf(market, venue, historyContractId ?? symbol)}
             priceLines={priceLines}
+            verticalMarkers={sessionBreaks}
             formatIndicatorValue={value => value.toFixed(2)}
             showVolume={!showMacd}
             overlays={overlays}
