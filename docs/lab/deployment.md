@@ -25,7 +25,7 @@ Lab 以 `python3 -I -B -m asterion_lab` 启动，由 `LabSupervisor` 统一传�
 └── lab/
     ├── config/logging.json
     ├── logs/
-    └── data/lab/
+    └── data/
         ├── warehouse-cache/research/  # 固定版本清单与 Parquet 分区缓存
         ├── sources/                   # 研究接纳时冻结的源码副本
         ├── factors/<评价ID>.binpb     # 因子评价结果

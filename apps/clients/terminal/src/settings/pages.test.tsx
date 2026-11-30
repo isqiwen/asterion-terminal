@@ -93,7 +93,7 @@ test("about exposes build diagnostics, selectable fingerprint, logs folder and l
   serveCore(() => ({
     ...snapshot,
     lab_info: {
-      cache_directory: "/tmp/asterion-test/lab/data/lab/warehouse-cache",
+      cache_directory: "/tmp/asterion-test/lab/data/warehouse-cache",
       cache_bytes: 2 * 1024 * 1024,
       python_state: "ready",
       python_version: "3.12.12",
@@ -144,7 +144,7 @@ test("lab settings page shows runtime, strategy/cache paths and maintenance acti
   serveCore(() => ({
     ...snapshot,
     lab_info: {
-      cache_directory: "/tmp/asterion-test/lab/data/lab/warehouse-cache",
+      cache_directory: "/tmp/asterion-test/lab/data/warehouse-cache",
       cache_bytes: 2 * 1024 * 1024,
       python_state: "ready",
       python_version: "3.12.12",
@@ -158,7 +158,7 @@ test("lab settings page shows runtime, strategy/cache paths and maintenance acti
   expect(screen.getByText("4321")).toBeTruthy();
   expect(screen.getByText("/tmp/asterion-test/research")).toBeTruthy();
   expect(screen.getByText("2 MiB")).toBeTruthy();
-  expect(screen.getByText("/tmp/asterion-test/lab/data/lab/warehouse-cache")).toBeTruthy();
+  expect(screen.getByText("/tmp/asterion-test/lab/data/warehouse-cache")).toBeTruthy();
 
   fireEvent.click(screen.getByRole("button", { name: "清理缓存" }));
   await waitFor(() => expect(trade).toHaveBeenCalledWith("lab.cache.clear"));

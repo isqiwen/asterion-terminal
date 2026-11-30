@@ -10,4 +10,4 @@ WorkingDirectory=~
 UMask=0077
 EnvironmentFile=/etc/asterion/post-close-%i.conf
 LoadCredentialEncrypted=alert_webhook_url:/etc/credstore.encrypted/asterion-post-close-%i
-ExecStart=/bin/sh -ec 'root=.local/share/asterion; exec "$$root/terminal/runtime/python/bin/python3" -I -B -m asterion_lab.post_close --terminal-data "$$root/terminal/data" --lab-dir "$$root/lab/data/lab" --trading-connection "$$ASTERION_TRADING_CONNECTION" --previous-day --state-file "$$root/lab/post-close/last-alert.json" --report-dir "$$root/lab/post-close/reports"'
+ExecStart=/bin/sh -ec 'root=.local/share/asterion; exec "$$root/terminal/runtime/python/bin/python3" -I -B -m asterion_lab.post_close --terminal-data "$$root/terminal/data" --lab-dir "$$root/lab/data" --trading-connection "$$ASTERION_TRADING_CONNECTION" --previous-day --state-file "$$root/lab/post-close/last-alert.json" --report-dir "$$root/lab/post-close/reports"'

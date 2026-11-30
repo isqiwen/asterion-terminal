@@ -58,7 +58,7 @@ Terminal 发布包同时包含桌面应用与 Lab：macOS 将 `.dmg` 拖入“�
 
 | 目标 | 备份前停止 | 需备份路径 | 注意事项 |
 | --- | --- | --- | --- |
-| 本机 | 等待研究结束，关闭 Terminal 并确认 Lab 已退出 | 本机根目录 | `lab/data/lab/warehouse-cache/` 可从 Warehouse 重建，不必备份 |
+| 本机 | 等待研究结束，关闭 Terminal 并确认 Lab 已退出 | 本机根目录 | `lab/data/warehouse-cache/` 可从 Warehouse 重建，不必备份 |
 | Market 主机 | `asterion-market.service` | `/opt/asterion/market/`（配置、TLS 身份） | — |
 | Warehouse 主机 | `asterion-warehouse.service` | `/opt/asterion/warehouse/` 及 `warehouse.json` 指向的 `data` 目录 | `data` 位于独立磁盘时须单独备份；恢复至原路径或更新 `data` 配置 |
 | Trading 主机 | 全部账户实例 | `/opt/asterion/trading/`（账本及 `archives/`、策略包、实例记录、账户归属目录 `owners/`） | 正常停止会撤策略挂单；手工挂单和强制终止时的未结委托须到柜台核实，恢复后须重新授权 |

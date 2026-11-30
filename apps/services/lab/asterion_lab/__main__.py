@@ -87,8 +87,8 @@ def main():
     parser.add_argument("--health-endpoint", required=True)
     parser.add_argument("--endpoint", required=True)
     arguments = parser.parse_args()
-    # <root>/lab/data/<session>: the lab's installation is <root>/lab.
-    log = ProcessLog("asterion_lab", Path(arguments.directory).parents[1])
+    # <root>/lab/data: the lab's installation is <root>/lab.
+    log = ProcessLog("asterion_lab", Path(arguments.directory).parent)
     try:
         directory = Path(arguments.directory)
         if arguments.owner_pid <= 1:

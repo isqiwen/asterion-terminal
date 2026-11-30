@@ -89,7 +89,7 @@ struct LabSupervisor::Impl
                 "lab needs the Python runtime; it is installed at the first launch");
         fs::remove(endpoint());
         fs::remove(health_endpoint());
-        const auto directory = folder / "data" / "lab";
+        const auto directory = folder / "data";
         create_directories_durably(directory);
         // Isolated from the user's environment and site; no bytecode written.
         return std::make_unique<ChildProcess>(
@@ -418,7 +418,7 @@ std::future<std::uint64_t> LabSupervisor::clear_cache()
 
 fs::path LabSupervisor::cache_directory()
 {
-    return program_directory("lab") / "data" / "lab" / "warehouse-cache";
+    return program_directory("lab") / "data" / "warehouse-cache";
 }
 
 std::uint64_t LabSupervisor::cache_bytes()
