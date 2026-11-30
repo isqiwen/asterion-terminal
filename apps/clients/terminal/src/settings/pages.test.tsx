@@ -1,9 +1,16 @@
 import { fireEvent, render, screen, waitFor, within, cleanup } from "@testing-library/react";
-import { expect, test, vi } from "vitest";
-import { readySnapshot } from "../testing/core";
+import { afterEach, expect, test, vi } from "vitest";
+import { readySnapshot, serveCore } from "../testing/core";
+import { readPreferences, savePreferences } from "../ui/preferences";
+import { useSplitSize } from "../ui/SplitSash";
 
 import { Settings } from "./Settings";
 import version from "../../../../../VERSION?raw";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  localStorage.clear();
+});
 
 test("every settings page has its title, and trading connections have their own page", () => {
   const props = {
@@ -68,12 +75,117 @@ test("the two data pages each configure their own service without counter creden
   );
 });
 
-test("about identifies the product version, native build commit, and selectable fingerprint without a copy button", () => {
+test("about exposes build diagnostics, fingerprint copy, logs folder, Lab maintenance, shortcuts and licenses", async () => {
   const snapshot = readySnapshot();
   snapshot.diagnostics.commit = "abc123456789";
+  snapshot.diagnostics.log_directory = "/tmp/asterion-test";
   snapshot.client_fingerprint = "f".repeat(64);
-  render(<Settings snapshot={snapshot} busy={false} trade={vi.fn()} initialPage="about" />);
+  snapshot.market_endpoint = null;
+  snapshot.warehouse_endpoint = null;
+  snapshot.lab = { state: "ready", pid: 4321, restarts: 0, error: "" };
+
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+  const openLogs = vi.fn().mockResolvedValue(undefined);
+  serveCore(() => ({
+    ...snapshot,
+    lab_info: {
+      cache_directory: "/tmp/asterion-test/lab/data/lab/warehouse-cache",
+      cache_bytes: 2 * 1024 * 1024,
+      python_state: "ready",
+      python_version: "3.12.12",
+    },
+  }));
+  vi.stubGlobal("asterionDesktop", {
+    platform: "linux",
+    arch: "x64",
+    versions: { electron: "44.4.5", chrome: "136.0.0", node: "22.0.0" },
+    request: vi.fn(),
+    lab: vi.fn(),
+    openSettings: vi.fn(),
+    openLogs,
+    setTitle: vi.fn(),
+    close: vi.fn(),
+  });
+
+  const trade = vi.fn().mockResolvedValue(undefined);
+  render(<Settings snapshot={snapshot} busy={false} trade={trade} initialPage="about" />);
+
   expect(screen.getByText(`${version.trim()} (abc123456789)`)).toBeTruthy();
+  expect(screen.getByText("Linux x64 · Electron 44.4.5 · Chromium 136.0.0")).toBeTruthy();
   expect(screen.getByText("f".repeat(64))).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "复制" })).toBeNull();
+  expect(screen.getByText("/tmp/asterion-test")).toBeTruthy();
+  expect(await screen.findByText("Python 3.12.12 · 已就绪")).toBeTruthy();
+  expect(screen.getByText("2 MiB")).toBeTruthy();
+  expect(screen.getByText("4321")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "复制" }));
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith("f".repeat(64)));
+
+  fireEvent.click(screen.getByRole("button", { name: "打开本机日志目录" }));
+  await waitFor(() => expect(openLogs).toHaveBeenCalledOnce());
+
+  fireEvent.click(screen.getByRole("button", { name: "复制诊断信息" }));
+  await waitFor(() => {
+    const diagnostic = writeText.mock.calls.at(-1)?.[0] as string;
+    expect(diagnostic).toContain(`${version.trim()} (abc123456789)`);
+    expect(diagnostic).toContain("Linux x64");
+    expect(diagnostic).toContain("ffffffffffff…");
+    expect(diagnostic).toContain("Python 3.12.12");
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: "清理缓存" }));
+  await waitFor(() => expect(trade).toHaveBeenCalledWith("lab.cache.clear"));
+
+  fireEvent.click(screen.getByRole("button", { name: "重启 Lab" }));
+  await waitFor(() => expect(trade).toHaveBeenCalledWith("lab.restart"));
+
+  expect(screen.getByRole("region", { name: "快捷键" }).textContent).toContain("打开命令面板");
+  expect(screen.getByText("第三方开源组件许可")).toBeTruthy();
+  expect(screen.getByText("CodeMirror 6")).toBeTruthy();
+});
+
+test("preferences toggle alerts and reset persisted layout live", () => {
+  serveCore(() => readySnapshot());
+  savePreferences({
+    density: "compact",
+    colors: "china",
+    desktopNotifications: true,
+    alertSound: false,
+  });
+  localStorage.setItem("asterion.split.market-pane", "612");
+  localStorage.setItem("asterion.rail.collapsed", "1");
+
+  function SplitProbe() {
+    const [size] = useSplitSize("asterion.split.market-pane", 400, 240, 800);
+    return <output data-testid="split-size">{size}</output>;
+  }
+
+  render(
+    <>
+      <SplitProbe />
+      <Settings snapshot={readySnapshot()} busy={false} trade={vi.fn()} initialPage="preferences" />
+    </>,
+  );
+
+  expect(screen.getByTestId("split-size").textContent).toBe("612");
+
+  const desktopToggle = screen.getByRole("checkbox", { name: /桌面通知/ }) as HTMLInputElement;
+  const soundToggle = screen.getByRole("checkbox", { name: /提示音/ }) as HTMLInputElement;
+  expect(desktopToggle.checked).toBe(true);
+  expect(soundToggle.checked).toBe(false);
+
+  fireEvent.click(desktopToggle);
+  fireEvent.click(soundToggle);
+  expect(readPreferences().desktopNotifications).toBe(false);
+  expect(readPreferences().alertSound).toBe(true);
+
+  fireEvent.click(screen.getByRole("button", { name: "恢复默认布局" }));
+  expect(localStorage.getItem("asterion.split.market-pane")).toBeNull();
+  expect(localStorage.getItem("asterion.rail.collapsed")).toBeNull();
+  expect(screen.getByTestId("split-size").textContent).toBe("400");
+  expect(screen.getByText("已恢复默认布局")).toBeTruthy();
 });

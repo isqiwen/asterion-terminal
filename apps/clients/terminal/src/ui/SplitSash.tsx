@@ -1,7 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { subscribeLayoutReset } from "./preferences";
 
 const clamp = (value: number, min: number, max: number) =>
   Math.max(min, Math.min(max, Math.round(value)));
+
+function readSplitSize(storageKey: string): number | null {
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (raw === null) return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? Math.round(parsed) : null;
+  } catch {
+    return null;
+  }
+}
 
 export function useContainerWidth() {
   const [element, setElement] = useState<HTMLElement | null>(null);
@@ -19,16 +31,20 @@ export function useContainerWidth() {
 }
 
 export function useSplitSize(storageKey: string, initial: number, min: number, max: number) {
-  const [stored, setStored] = useState<number | null>(() => {
-    try {
-      const raw = localStorage.getItem(storageKey);
-      if (raw === null) return null;
-      const parsed = Number(raw);
-      return Number.isFinite(parsed) ? Math.round(parsed) : null;
-    } catch {
-      return null;
-    }
-  });
+  const [stored, setStored] = useState<number | null>(() => readSplitSize(storageKey));
+
+  useEffect(() => {
+    const sync = () => setStored(readSplitSize(storageKey));
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key === storageKey) sync();
+    };
+    const unsubscribe = subscribeLayoutReset(sync);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      unsubscribe();
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [storageKey]);
 
   const size = clamp(stored ?? initial, min, max);
 

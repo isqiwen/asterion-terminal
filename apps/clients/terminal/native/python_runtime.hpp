@@ -26,6 +26,8 @@ public:
 
     // The interpreter, once the shipped manifest's runtime is installed.
     std::optional<std::filesystem::path> python() const;
+    // Python version named by the shipped manifest, or empty when absent.
+    std::string version() const;
 
     // {state: missing|installing|ready|failed, error, modules: [{id, title,
     // size, done, state}]}; each module's state is waiting, downloading,
@@ -57,6 +59,7 @@ private:
 
     std::filesystem::path application_, directory_;
     std::string identity_; // SHA-256 of the shipped manifest
+    std::string version_;
     mutable std::mutex mutex_;
     std::vector<Module> modules_;
     std::string state_, error_;

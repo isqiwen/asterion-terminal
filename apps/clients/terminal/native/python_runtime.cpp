@@ -56,6 +56,7 @@ PythonRuntime::PythonRuntime(fs::path application, fs::path directory)
     const auto text = read(file);
     identity_ = sha256_bytes(text);
     const auto manifest = parse_json(text, 1 << 20);
+    version_ = manifest.value("python", std::string{});
     const auto& interpreter = manifest.at("interpreter");
     Module first{.id = "interpreter", .title = "Python 解释器"};
     File archive{
@@ -115,6 +116,11 @@ std::optional<fs::path> PythonRuntime::python() const
     if (state_ != "ready")
         return std::nullopt;
     return directory_ / "python" / "bin" / "python3";
+}
+
+std::string PythonRuntime::version() const
+{
+    return version_;
 }
 
 Json PythonRuntime::status() const

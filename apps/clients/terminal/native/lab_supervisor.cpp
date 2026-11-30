@@ -367,4 +367,81 @@ std::future<ServiceEndpoint> LabSupervisor::serving()
     return result;
 }
 
+std::future<void> LabSupervisor::restart()
+{
+    auto promise = std::make_shared<std::promise<void>>();
+    auto result = promise->get_future();
+    impl_->post([impl = impl_.get(), promise] {
+        impl->wanted = true;
+        impl->stop();
+        impl->answered = impl->ready = false;
+        impl->restarts = 0;
+        impl->start(false);
+        impl->publish();
+        if (!impl->process)
+            promise->set_exception(
+                std::make_exception_ptr(Error(
+                    ErrorCode::unavailable,
+                    impl->error.empty() ? "lab did not start" : impl->error)));
+        else
+            promise->set_value();
+    });
+    return result;
+}
+
+std::future<std::uint64_t> LabSupervisor::clear_cache()
+{
+    auto promise = std::make_shared<std::promise<std::uint64_t>>();
+    auto result = promise->get_future();
+    impl_->post([impl = impl_.get(), promise] {
+        const bool was_wanted = impl->wanted;
+        impl->stop();
+        impl->answered = impl->ready = false;
+        std::exception_ptr failure;
+        try {
+            fs::remove_all(cache_directory());
+        } catch (...) {
+            failure = std::current_exception();
+        }
+        if (was_wanted) {
+            impl->restarts = 0;
+            impl->start(false);
+        }
+        impl->publish();
+        if (failure)
+            promise->set_exception(failure);
+        else
+            promise->set_value(cache_bytes());
+    });
+    return result;
+}
+
+fs::path LabSupervisor::cache_directory()
+{
+    return program_directory("lab") / "data" / "lab" / "warehouse-cache";
+}
+
+std::uint64_t LabSupervisor::cache_bytes()
+{
+    std::error_code ec;
+    const auto dir = cache_directory();
+    if (!fs::exists(dir, ec))
+        return 0;
+    std::uint64_t total = 0;
+    for (fs::recursive_directory_iterator it(
+             dir,
+             fs::directory_options::skip_permission_denied,
+             ec);
+        !ec && it != fs::recursive_directory_iterator();
+        it.increment(ec)) {
+        std::error_code entry_ec;
+        if (it->is_regular_file(entry_ec) && !entry_ec) {
+            const auto size = it->file_size(entry_ec);
+            if (!entry_ec)
+                total += size;
+        }
+    }
+    return total;
+}
+
 } // namespace asterion::terminal

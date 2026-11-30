@@ -5,7 +5,7 @@ import { ActionError, useActionError } from "../action-error";
 export function LocalLogsButton() {
   useLocale();
   const { error, attempt } = useActionError();
-  if (!nativeDesktop) return null;
+  if (!nativeDesktop && typeof window.asterionDesktop === "undefined") return null;
   return (
     <span>
       <button type="button" onClick={() => void attempt(() => desktop().openLogs())}>

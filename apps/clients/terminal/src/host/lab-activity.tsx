@@ -12,6 +12,7 @@ import {
 import { lab, onLabMutation } from "../bridge/lab";
 import { RunState, TaskKind, type LabTask } from "../generated/asterion/lab_pb";
 import { translate, type MessageValues } from "../i18n";
+import { emitDesktopAlert } from "./alerts";
 import { notify } from "./notifications";
 import { useIntervalPoll } from "./polling";
 
@@ -182,7 +183,6 @@ export function LabActivityProvider({
         if (!seenActive.current.has(task.id) || notified.current.has(task.id)) continue;
         seenActive.current.delete(task.id);
         notified.current.add(task.id);
-        if (currentModuleRef.current === "research") continue;
         const title = labTaskTitle(task);
         const onClick =
           task.kind === TaskKind.BACKTEST
@@ -193,29 +193,32 @@ export function LabActivityProvider({
               : task.kind === TaskKind.FACTOR_BATCH
                 ? () => openFactorsRef.current?.()
                 : () => openSweepRef.current(task.id);
-        if (task.state === RunState.SUCCEEDED) {
-          notify(
-            task.total > 1
+        const message =
+          task.state === RunState.SUCCEEDED
+            ? task.total > 1
               ? th("{title} 已完成（{done} 组）", { title, done: task.total })
-              : th("{title} 已完成", { title }),
-            { namespace: "asterion.terminal.research", severity: "info", onClick },
-          );
-        } else if (task.state === RunState.FAILED) {
-          notify(task.error ? `${title}: ${task.error}` : th("{title} 失败", { title }), {
-            namespace: "asterion.terminal.research",
-            severity: "error",
-            onClick,
-          });
-        } else if (task.state === RunState.INTERRUPTED && task.failed > 0) {
-          notify(
-            th("{title} 已中断（完成 {done} / {total}）", {
-              title,
-              done: task.succeeded,
-              total: task.total,
-            }),
-            { namespace: "asterion.terminal.research", severity: "warning", onClick },
-          );
-        }
+              : th("{title} 已完成", { title })
+            : task.state === RunState.FAILED
+              ? task.error
+                ? `${title}: ${task.error}`
+                : th("{title} 失败", { title })
+              : task.state === RunState.INTERRUPTED && task.failed > 0
+                ? th("{title} 已中断（完成 {done} / {total}）", {
+                    title,
+                    done: task.succeeded,
+                    total: task.total,
+                  })
+                : "";
+        if (!message) continue;
+        const severity =
+          task.state === RunState.FAILED
+            ? "error"
+            : task.state === RunState.INTERRUPTED
+              ? "warning"
+              : "info";
+        emitDesktopAlert(th("研究任务"), message, { severity });
+        if (currentModuleRef.current === "research") continue;
+        notify(message, { namespace: "asterion.terminal.research", severity, onClick });
       }
     } catch {
       // Lab availability is already reported by the host snapshot.

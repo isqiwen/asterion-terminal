@@ -5,6 +5,8 @@ export interface MarketWatchBatch {
 }
 export interface DesktopBridge {
   readonly platform: string;
+  readonly arch?: string;
+  readonly versions?: Readonly<{ electron?: string; chrome?: string; node?: string }>;
   request(body: string): Promise<string>;
   marketWatch?(restart: boolean): Promise<MarketWatchBatch | null>;
   lab(payload: Uint8Array): Promise<Uint8Array>;

@@ -3,6 +3,12 @@ contextBridge.exposeInMainWorld(
   "asterionDesktop",
   Object.freeze({
     platform: process.platform,
+    arch: process.arch,
+    versions: Object.freeze({
+      electron: process.versions.electron,
+      chrome: process.versions.chrome,
+      node: process.versions.node,
+    }),
     request: request => ipcRenderer.invoke("asterion:request", request),
     marketWatch: restart => ipcRenderer.invoke("asterion:market-watch", restart),
     lab: payload => ipcRenderer.invoke("asterion:lab", payload),

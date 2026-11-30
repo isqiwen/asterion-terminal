@@ -2,6 +2,7 @@ import { translate, type MessageValues } from "../../i18n";
 const t = (key: string, values?: MessageValues) => translate("host", key, values);
 import { useState, useEffect, type ReactNode } from "react";
 import { Icon } from "../../ui/Icon";
+import { subscribeLayoutReset } from "../../ui/preferences";
 type Navigation = {
   id: string;
   title: string;
@@ -66,6 +67,18 @@ export function Workbench({
     };
     window.addEventListener("keydown", toggleNavigation);
     return () => window.removeEventListener("keydown", toggleNavigation);
+  }, []);
+  useEffect(() => {
+    const sync = () => setCollapsed(readCollapsed());
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key === railCollapsedKey) sync();
+    };
+    const unsubscribe = subscribeLayoutReset(sync);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      unsubscribe();
+      window.removeEventListener("storage", onStorage);
+    };
   }, []);
   return (
     <div className="terminal">

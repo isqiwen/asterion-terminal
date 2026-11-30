@@ -12,6 +12,7 @@ import {
   type Response,
 } from "../generated/asterion/trading_pb";
 import { BackendError } from "../i18n/errors";
+import { savePreferences } from "../ui/preferences";
 import { notify } from "./notifications";
 import { OpenLiveTrading, TradingAccountsProvider, useTradingAccounts } from "./trading-accounts";
 
@@ -399,5 +400,78 @@ test("broker login failures notify once per failure and re-notify after explicit
   expect(vi.mocked(notify).mock.calls[2]?.[0]).toEqual(
     new BackendError("unavailable", "CTP trading rejected: simnow: 63"),
   );
+  vi.useRealTimers();
+});
+
+test("desktopNotifications preference gates OS notifications without suppressing in-app trading alerts and notifies new fills when hidden", async () => {
+  vi.useFakeTimers();
+  vi.mocked(notify).mockReset();
+  const shown = vi.fn();
+  vi.stubGlobal(
+    "Notification",
+    class {
+      constructor(title: string, options: { body: string }) {
+        shown(title, options.body);
+      }
+    },
+  );
+  let tradeCount = 2;
+  let strategies: Response = create(ResponseSchema, {
+    result: {
+      case: "getStrategies",
+      value: create(StrategiesSchema, {
+        instance: {
+          instance: { id: "run-quiet" },
+          state: InstanceState.FAILED,
+          error: "order rejected",
+          events: [],
+        },
+      }),
+    },
+  });
+  vi.mocked(tradingRequest).mockImplementation(async (_id, operation) => {
+    if (operation.case === "getAccount")
+      return create(ResponseSchema, {
+        result: {
+          case: "getAccount",
+          value: { id: "rec", session: { tradingDay: "20261130", tradeCount } },
+        },
+      });
+    if (operation.case === "getHealth")
+      return create(ResponseSchema, { result: { case: "getHealth", value: {} } });
+    return strategies;
+  });
+
+  savePreferences({
+    density: "compact",
+    colors: "china",
+    desktopNotifications: false,
+    alertSound: false,
+  });
+  render(
+    <TradingAccountsProvider connections={[{ id: "sim", revision: "1", instance: "simnow" }]}>
+      <span />
+    </TradingAccountsProvider>,
+  );
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(vi.mocked(notify)).toHaveBeenCalledTimes(1);
+  expect(shown).not.toHaveBeenCalled();
+
+  // Re-enable desktop notifications and hide the document: new fills emit a desktop alert.
+  savePreferences({
+    density: "compact",
+    colors: "china",
+    desktopNotifications: true,
+    alertSound: false,
+  });
+  Object.defineProperty(document, "hidden", { configurable: true, value: true });
+  strategies = create(ResponseSchema, { result: { case: "getStrategies", value: {} } });
+  tradeCount = 4;
+  await act(() => vi.advanceTimersByTimeAsync(1000));
+  expect(shown).toHaveBeenCalledWith("成交回报 · simnow", "新增 2 笔成交（当日累计 4 笔）");
+
+  Object.defineProperty(document, "hidden", { configurable: true, value: false });
+  localStorage.clear();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });

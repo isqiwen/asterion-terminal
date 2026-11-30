@@ -36,6 +36,7 @@ import {
   type DisplayError,
 } from "../i18n/errors";
 import { useActionError } from "./action-error";
+import { emitDesktopAlert } from "./alerts";
 import { notify } from "./notifications";
 import { useIntervalPoll, useSequentialPoll } from "./polling";
 
@@ -94,8 +95,10 @@ function alert(account: string, status: InstanceStatus | undefined, before: Aler
     notify(new BackendError("strategy_instance", `${account}/${instance}: ${body}`), {
       namespace: "asterion.terminal.trading",
     });
-    if (typeof Notification !== "undefined")
-      new Notification(translate("host", "策略实例 {id}", { id: instance }), { body });
+    emitDesktopAlert(translate("host", "策略实例 {id}", { id: instance }), body, {
+      severity: "error",
+      alwaysNotify: true,
+    });
   }
   return { instance, eventMs: status.events.at(-1)?.timeMs ?? since, failed };
 }
@@ -242,6 +245,7 @@ export function TradingAccountsProvider({
     const failing = new Set<string>();
     const stalling = new Set<string>();
     const breached = new Map<string, Set<string>>();
+    const seenTrades = new Map<string, { day: string; count: number }>();
     const mismatched = new Set<string>();
     let ticks = 0;
     let stopped = false;
@@ -279,15 +283,36 @@ export function TradingAccountsProvider({
           } else {
             brokerFailed.current.delete(id);
           }
+          const accountLabel = instancesRef.current.get(id) ?? id;
           const previous = breached.get(id);
           const next = new Set(session?.riskBreaches ?? []);
           for (const code of next)
-            if (!previous?.has(code))
+            if (!previous?.has(code)) {
               notify(new BackendError("risk_breached", `${id}: ${code}`), {
                 namespace: "asterion.terminal.trading",
                 onClick: openAccountRef.current ? () => openAccountRef.current?.(id) : undefined,
               });
+              emitDesktopAlert(
+                translate("host", "风控告警 · {account}", { account: accountLabel }),
+                code,
+                { severity: "error", alwaysNotify: true },
+              );
+            }
           breached.set(id, next);
+          if (session?.tradingDay) {
+            const prior = seenTrades.get(id);
+            if (prior && prior.day === session.tradingDay && session.tradeCount > prior.count) {
+              emitDesktopAlert(
+                translate("host", "成交回报 · {account}", { account: accountLabel }),
+                translate("host", "新增 {count} 笔成交（当日累计 {total} 笔）", {
+                  count: session.tradeCount - prior.count,
+                  total: session.tradeCount,
+                }),
+                { severity: "info" },
+              );
+            }
+            seenTrades.set(id, { day: session.tradingDay, count: session.tradeCount });
+          }
         }
         if (health) {
           const beat =

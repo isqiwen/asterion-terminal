@@ -382,3 +382,124 @@
 .client-fingerprint {
   user-select: all;
 }
+.settings-fact-action {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.settings-fact-action > code {
+  min-inline-size: 0;
+}
+.settings-fact-action button,
+.settings-inline-button {
+  min-height: 26px;
+  padding: 2px var(--space-3);
+  font-size: var(--font-size-aux);
+}
+.settings-toggles {
+  display: grid;
+  gap: var(--space-3);
+}
+.settings-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  cursor: pointer;
+}
+.settings-toggle input[type="checkbox"] {
+  margin-top: 2px;
+  flex: none;
+}
+.settings-toggle span {
+  display: grid;
+  gap: 2px;
+  min-inline-size: 0;
+}
+.settings-toggle strong {
+  font-size: var(--font-size-body);
+  font-weight: 500;
+  color: var(--text-strong);
+}
+.settings-toggle small,
+.settings-summary {
+  margin: 0;
+  font-size: var(--font-size-aux);
+  color: var(--muted);
+}
+.settings-feedback {
+  margin: 0;
+  font-size: var(--font-size-aux);
+  color: var(--accent);
+}
+.settings-error-inline {
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+.settings-shortcuts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--space-2) var(--space-5);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.settings-shortcuts li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-1) 0;
+  border-bottom: 1px solid var(--line-soft, var(--line));
+  font-size: var(--font-size-body);
+  color: var(--text);
+  min-inline-size: 0;
+}
+.settings-shortcuts kbd {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  background: var(--pane);
+  color: var(--text-strong);
+  font-family: var(--font-terminal);
+  font-size: var(--font-size-xs);
+  white-space: nowrap;
+}
+.settings-licenses {
+  border-top: 1px solid var(--line);
+  padding-top: var(--space-3);
+}
+.settings-licenses summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: var(--font-size-aux);
+}
+.settings-licenses summary:hover {
+  color: var(--text-strong);
+}
+.settings-license-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--space-2) var(--space-5);
+  margin: var(--space-3) 0 0;
+}
+.settings-license-list > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-inline-size: 0;
+}
+.settings-license-list dt {
+  color: var(--text);
+  font-size: var(--font-size-aux);
+  overflow-wrap: anywhere;
+}
+.settings-license-list dd {
+  margin: 0;
+  color: var(--muted);
+  font-family: var(--font-terminal);
+  font-size: var(--font-size-xs);
+  white-space: nowrap;
+}

@@ -22,6 +22,9 @@ export type CommandParams = {
   "warehouse.endpoint.save": { host: string; port: number; fingerprint: string };
   "warehouse.endpoint.clear": Record<string, never>;
   "lab.endpoint": Record<string, never>;
+  "lab.info": Record<string, never>;
+  "lab.restart": Record<string, never>;
+  "lab.cache.clear": Record<string, never>;
   "market.open": Record<string, never>;
   "market.close": Record<string, never>;
   "market.watchlist": { instruments: InstrumentKey[] };

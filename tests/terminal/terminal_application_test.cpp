@@ -941,3 +941,54 @@ TEST(LabSupervisor, StartupHeartbeatProbesDoNotReportAnError)
     EXPECT_THROW((void)pending.get(), Error);
     fs::remove(script);
 }
+
+TEST(LabSupervisor, ClearCacheAndRestartManageCacheAndChildProcess)
+{
+    namespace fs = std::filesystem;
+    const auto logging = terminal::program_directory("lab") / "config" / "logging.json";
+    fs::create_directories(logging.parent_path());
+    std::ofstream(logging) << "{}\n";
+    const auto cache_file = terminal::LabSupervisor::cache_directory() / "research" / "sample.bin";
+    fs::create_directories(cache_file.parent_path());
+    {
+        std::ofstream output(cache_file, std::ios::binary);
+        output << std::string(1024, 'x');
+    }
+    EXPECT_EQ(terminal::LabSupervisor::cache_bytes(), 1024u);
+
+    const auto script = terminal::asterion_root() / ("restart-lab-" + unique_process_id() + ".sh");
+    {
+        std::ofstream output(script);
+        output << "#!/bin/sh\nexec sleep 30\n";
+    }
+    fs::permissions(script, fs::perms::owner_all, fs::perm_options::replace);
+
+    terminal::LabSupervisor supervisor([&]() -> std::optional<fs::path> {
+        return script;
+    });
+    // Clearing cache before Lab has started removes cached files without launching Lab.
+    EXPECT_EQ(supervisor.clear_cache().get(), 0u);
+    EXPECT_FALSE(fs::exists(cache_file));
+    EXPECT_TRUE(supervisor.view().is_null());
+
+    // Restarting launches Lab; a second restart replaces the child with a new PID.
+    supervisor.restart().get();
+    const int first_pid = supervisor.view().at("pid").get<int>();
+    EXPECT_GT(first_pid, 0);
+    supervisor.restart().get();
+    const int second_pid = supervisor.view().at("pid").get<int>();
+    EXPECT_GT(second_pid, 0);
+    EXPECT_NE(second_pid, first_pid);
+
+    // Clearing cache while Lab is running removes files and restarts Lab cleanly.
+    fs::create_directories(cache_file.parent_path());
+    std::ofstream(cache_file, std::ios::binary) << "cached";
+    EXPECT_GT(terminal::LabSupervisor::cache_bytes(), 0u);
+    EXPECT_EQ(supervisor.clear_cache().get(), 0u);
+    const int third_pid = supervisor.view().at("pid").get<int>();
+    EXPECT_GT(third_pid, 0);
+    EXPECT_NE(third_pid, second_pid);
+
+    supervisor.stop();
+    fs::remove(script);
+}

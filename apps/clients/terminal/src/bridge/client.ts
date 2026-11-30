@@ -21,6 +21,12 @@ export type LabStatus = {
   restarts: number;
   error: string;
 };
+export type LabInfo = {
+  cache_directory: string;
+  cache_bytes: number;
+  python_state: "missing" | "installing" | "ready" | "failed";
+  python_version: string;
+};
 export type UnreadableCtpConnection = { id: string; error: "unreadable" };
 export type TradingConnection = {
   id: string;
@@ -74,6 +80,7 @@ export type Snapshot = {
   refreshed_at_ms: number;
   // Null until Lab was first started.
   lab: LabStatus | null;
+  lab_info?: LabInfo;
   protocol: 1;
   product: string;
   core: string;

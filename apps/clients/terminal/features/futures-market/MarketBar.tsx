@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { FeedState } from "../../src/generated/asterion/market_pb";
 import { useMarket } from "../../src/host/market";
 import { useWorkspaceDraft } from "../../src/host/workspace/drafts";
 import { translate } from "../../src/i18n";
+import { subscribeLayoutReset } from "../../src/ui/preferences";
 import { StatusBadge, type Tone } from "../../src/ui/StatusBadge";
 import { defaultSort } from "./MarketBoard";
 import { MarketStatus } from "./MarketStatus";
@@ -49,6 +50,14 @@ export function MarketBar() {
   const [columns, setColumns] = useWorkspaceDraft("market-columns", defaultQuoteColumns);
   const [sort, setSort] = useWorkspaceDraft("market-sort", defaultSort);
   const [editingColumns, setEditingColumns] = useState(false);
+  useEffect(
+    () =>
+      subscribeLayoutReset(() => {
+        setColumns(defaultQuoteColumns);
+        setSort(defaultSort);
+      }),
+    [setColumns, setSort],
+  );
   if (!market) return null;
   const feed = market.board.feed;
   const live = market.online && feed?.state === FeedState.CONNECTED;

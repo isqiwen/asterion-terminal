@@ -1,6 +1,7 @@
 #pragma once
 #include "service_endpoint.hpp"
 #include <asterion/base/serialization.hpp>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <future>
@@ -31,8 +32,16 @@ public:
     // answers its first heartbeat, so its socket accepts connections; fails if
     // it stops first or never answers.
     std::future<ServiceEndpoint> serving();
+    // Stops any running Lab child and starts a fresh one.
+    std::future<void> restart();
+    // Stops Lab, removes the disposable Warehouse read-only cache, and restarts
+    // Lab when it had been started. Returns remaining cache bytes.
+    std::future<std::uint64_t> clear_cache();
     // Idempotently stops the supervisor thread and Lab child, failing pending serving() waits.
     void stop() noexcept;
+
+    static std::filesystem::path cache_directory();
+    static std::uint64_t cache_bytes();
 
 private:
     struct Impl;

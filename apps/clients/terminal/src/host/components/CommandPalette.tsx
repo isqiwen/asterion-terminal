@@ -138,6 +138,15 @@ export function CommandPalette({
       defaultRank: 90,
       run: () => openSettings(),
     });
+    list.push({
+      id: "action:shortcuts",
+      category: t("设置"),
+      title: t("快捷键速查"),
+      searchText:
+        `${t("快捷键速查")} ${t("快捷键")} ${t("关于")} shortcuts keyboard hotkeys`.toLowerCase(),
+      defaultRank: 89,
+      run: () => openSettings("about"),
+    });
 
     for (const conn of snapshot?.trading_connections ?? []) {
       if ("error" in conn) continue;

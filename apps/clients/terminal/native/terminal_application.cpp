@@ -84,7 +84,7 @@ Payload encode_response(const json& envelope, const PayloadBudget& budget)
 bool routine_command(std::string_view method, const json& params)
 {
     if (method == "runtime.snapshot" || method == "market.watch" || method == "market.call"
-        || method == "runtime.python.status" || method == "lab.endpoint")
+        || method == "runtime.python.status" || method == "lab.endpoint" || method == "lab.info")
         return true;
     if (!params.is_object() || !params.contains("request") || !params.at("request").is_object())
         return false;

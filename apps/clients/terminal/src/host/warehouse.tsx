@@ -18,6 +18,7 @@ import {
   remoteError,
   type DisplayError,
 } from "../i18n/errors";
+import { emitDesktopAlert } from "./alerts";
 import { notify, useErrorNotification } from "./notifications";
 import { useIntervalPoll, useWorkspaceActive } from "./polling";
 
@@ -176,6 +177,10 @@ export function WarehouseProvider({
   );
   useErrorNotification(current.error, "asterion.terminal.data-workbench");
   const seen = useRef<{ key: string; ids: Set<string> | null }>({ key: endpoint, ids: null });
+  const seenActive = useRef<{ key: string; ids: Set<string> }>({
+    key: endpoint,
+    ids: new Set(),
+  });
   const readRef = useRef<() => Promise<void>>(async () => {});
 
   useEffect(() => {
@@ -184,6 +189,7 @@ export function WarehouseProvider({
       return;
     }
     if (seen.current.key !== endpoint) seen.current = { key: endpoint, ids: null };
+    if (seenActive.current.key !== endpoint) seenActive.current = { key: endpoint, ids: new Set() };
     let active = true;
     let pending = false;
     const read = async () => {
@@ -228,6 +234,32 @@ export function WarehouseProvider({
             nextTaskId,
           };
         });
+        for (const task of page.tasks) {
+          const id = task.request?.id;
+          if (!id || automaticTask(task)) continue;
+          if (task.state === TaskState.QUEUED || task.state === TaskState.RUNNING) {
+            seenActive.current.ids.add(id);
+          } else if (task.state === TaskState.SUCCEEDED && seenActive.current.ids.has(id)) {
+            seenActive.current.ids.delete(id);
+            const kind =
+              task.request?.table && tableLabel[task.request.table]
+                ? th(tableLabel[task.request.table]!)
+                : th("数据");
+            const targets = [
+              ...(task.request?.exchanges ?? []),
+              ...(task.request?.instruments ?? []),
+            ].join(", ");
+            const message = targets
+              ? th("{kind} 采集完成：{targets}", { kind, targets })
+              : th("{kind} 采集完成", { kind });
+            notify(message, {
+              namespace: "asterion.terminal.data-workbench",
+              severity: "info",
+              onClick: openDatasetRef.current ? () => openDatasetRef.current?.() : undefined,
+            });
+            emitDesktopAlert(th("数据采集完成"), message, { severity: "info" });
+          }
+        }
         const failed = page.tasks.filter(task =>
           [TaskState.FAILED, TaskState.INTERRUPTED].includes(task.state),
         );
@@ -237,22 +269,22 @@ export function WarehouseProvider({
         }
         for (const task of [...failed].reverse()) {
           const id = task.request!.id;
+          seenActive.current.ids.delete(id);
           if (seen.current.ids.has(id)) continue;
           seen.current.ids.add(id);
-          notify(
-            task.error
-              ? remoteError(task.error)
-              : new BackendError(
-                  "operation_failed",
-                  task.state === TaskState.INTERRUPTED
-                    ? `acquisition task interrupted: ${id}`
-                    : `acquisition task failed: ${id}`,
-                ),
-            {
-              namespace: "asterion.terminal.data-workbench",
-              onClick: openDatasetRef.current ? () => openDatasetRef.current?.() : undefined,
-            },
-          );
+          const failure = task.error
+            ? remoteError(task.error)
+            : new BackendError(
+                "operation_failed",
+                task.state === TaskState.INTERRUPTED
+                  ? `acquisition task interrupted: ${id}`
+                  : `acquisition task failed: ${id}`,
+              );
+          notify(failure, {
+            namespace: "asterion.terminal.data-workbench",
+            onClick: openDatasetRef.current ? () => openDatasetRef.current?.() : undefined,
+          });
+          emitDesktopAlert(th("数据采集失败"), failure.diagnostic, { severity: "error" });
         }
       } catch (failure) {
         if (active && !isDeselectedService(failure)) {
