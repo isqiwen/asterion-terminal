@@ -275,3 +275,27 @@ test("renders live fleet, trial budget, graveyard filter, and navigates to Lab r
   expect(screen.getByText("Red-Team ACCEPTED H-001 (5/5 checks)")).toBeTruthy();
   expect(screen.queryByText("Parked H-002 in Graveyard after slippage stress")).toBeNull();
 });
+
+test("hides MCP setup prompts once at least one external AI client is configured", async () => {
+  vi.mocked(lab).mockReset();
+  vi.mocked(lab).mockResolvedValue(create(ResearchSessionsSchema, { sessions: [] }) as never);
+  vi.stubGlobal("asterionDesktop", {
+    mcpStatus: vi.fn().mockResolvedValue([
+      {
+        id: "antigravity",
+        name: "Antigravity",
+        configPath: "/home/test/.gemini/config/mcp_config.json",
+        detected: true,
+        state: "configured",
+        error: "",
+      },
+    ]),
+  });
+  try {
+    render(<AutoResearch {...makeContext()} />);
+    expect(await screen.findByRole("button", { name: "新建会话" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "MCP 接入设置" })).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

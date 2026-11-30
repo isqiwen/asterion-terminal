@@ -8,7 +8,7 @@ import type {
 } from "../../src/generated/asterion/lab_pb";
 import { ActionError, useActionError } from "../../src/host/action-error";
 import type { TerminalContext } from "../../src/host/feature-registry";
-import { useSequentialPoll } from "../../src/host/polling";
+import { useSequentialPoll, useWorkspaceActive } from "../../src/host/polling";
 import { getLocale, type MessageValues, translate } from "../../src/i18n";
 import { backdropDismiss, useModalDialog } from "../../src/ui/dialog";
 import { StatusBadge, type Tone } from "../../src/ui/StatusBadge";
@@ -285,7 +285,38 @@ export function AutoResearch(context: TerminalContext) {
   const [updatingStatus, setUpdatingStatus] = useState(false);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [mcpConfigured, setMcpConfigured] = useState<boolean | null>(() =>
+    typeof window.asterionDesktop?.mcpStatus === "function" ? null : false,
+  );
+  const workspaceActive = useWorkspaceActive();
   const acted = useActionError();
+
+  useEffect(() => {
+    const readStatus = window.asterionDesktop?.mcpStatus;
+    if (typeof readStatus !== "function") {
+      setMcpConfigured(false);
+      return;
+    }
+    if (!workspaceActive) return;
+    let active = true;
+    const check = () => {
+      void readStatus()
+        .then(clients => {
+          if (active) setMcpConfigured(clients.some(client => client.state === "configured"));
+        })
+        .catch(() => {
+          if (active) setMcpConfigured(false);
+        });
+    };
+    check();
+    window.addEventListener("focus", check);
+    return () => {
+      active = false;
+      window.removeEventListener("focus", check);
+    };
+  }, [workspaceActive]);
+
+  const needsMcpSetup = mcpConfigured === false;
 
   const refresh = useCallback(
     async (isActive: () => boolean) => {
@@ -424,9 +455,11 @@ export function AutoResearch(context: TerminalContext) {
             <button type="button" className="primary" onClick={() => setCreating(true)}>
               {t("新建会话")}
             </button>
-            <button type="button" onClick={() => context.openSettings("lab")}>
-              {t("MCP 接入设置")}
-            </button>
+            {needsMcpSetup && (
+              <button type="button" onClick={() => context.openSettings("lab")}>
+                {t("MCP 接入设置")}
+              </button>
+            )}
           </div>
         </div>
         {creating && (
@@ -517,13 +550,15 @@ export function AutoResearch(context: TerminalContext) {
                     {t("结束")}
                   </button>
                 )}
-                <button
-                  type="button"
-                  className="lab-link"
-                  onClick={() => context.openSettings("lab")}
-                >
-                  {t("MCP 接入")}
-                </button>
+                {needsMcpSetup && (
+                  <button
+                    type="button"
+                    className="lab-link"
+                    onClick={() => context.openSettings("lab")}
+                  >
+                    {t("MCP 接入")}
+                  </button>
+                )}
               </div>
             </div>
 
