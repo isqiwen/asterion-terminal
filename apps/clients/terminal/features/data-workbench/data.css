@@ -520,17 +520,17 @@ html[lang="en-US"] .col-act-metric {
 }
 .coverage-table {
   width: 100%;
-  min-width: 960px;
+  min-width: 560px;
   border-collapse: separate;
   border-spacing: 0;
   table-layout: fixed;
   font-variant-numeric: tabular-nums;
 }
 .coverage-col-name {
-  width: 250px;
+  width: 220px;
 }
 .coverage-col-count {
-  width: 104px;
+  width: 88px;
 }
 .coverage-col-action {
   width: 104px;
@@ -717,9 +717,9 @@ html[lang="en-US"] :is(button.coverage-action, .coverage-busy, .coverage-done) {
   position: relative;
   display: flex;
   flex-direction: column;
-  flex: 0 0 var(--coverage-drawer-width, 520px);
+  flex: 0 0 var(--coverage-drawer-width, 56%);
   min-width: 340px;
-  max-width: min(68%, 860px);
+  max-width: calc(100% - 280px);
   border-left: 1px solid var(--line-strong);
   background: var(--panel);
 }

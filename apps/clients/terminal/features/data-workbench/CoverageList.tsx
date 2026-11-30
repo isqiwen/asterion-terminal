@@ -155,7 +155,11 @@ const nextDay = (day: string) => new Date(Date.parse(day) + dayMs).toISOString()
 type Piece = { part: string; left: number; width: number };
 
 // A contract's life, listing to delisting, is 100%; each stretch's length is its share of it.
-function lifePieces(contract: ContractCoverage, series: SeriesCoverage | undefined): Piece[] {
+function lifePieces(
+  contract: ContractCoverage,
+  series: SeriesCoverage | undefined,
+  latestOpenDay = "",
+): Piece[] {
   const start = contract.listDay || series?.firstDay;
   const end = contract.delistDay || series?.lastDay;
   if (!start || !end) return [];
@@ -174,14 +178,27 @@ function lifePieces(contract: ContractCoverage, series: SeriesCoverage | undefin
     return series?.emptyDays && series.emptyDays >= series.openDays
       ? [...pieces, ...piece("empty", start, through)]
       : pieces;
-  const unasked =
-    series.openDays - series.days - series.emptyDays - series.pendingDays - series.gapDays;
+  const hasCalendar = series.openDays > 0;
+  const unasked = Math.max(
+    0,
+    series.openDays - series.days - series.emptyDays - series.pendingDays - series.gapDays,
+  );
   // With nothing unasked, the days before the first stored one are those no source has.
-  if (!unasked && series.emptyDays && start < series.firstDay)
+  if (hasCalendar && !unasked && series.emptyDays && start < series.firstDay)
     pieces.push(...piece("empty", start, series.firstDay));
-  pieces.push(...piece("held", series.firstDay, series.lastDay));
+  // Non-trading days around a complete stretch belong to held rather than unacquired gaps.
+  const settledTail =
+    hasCalendar &&
+    !series.pendingDays &&
+    (!series.emptyDays || (!!latestOpenDay && series.lastDay >= latestOpenDay));
+  const heldStart =
+    hasCalendar && !unasked && !series.emptyDays && start < series.firstDay
+      ? start
+      : series.firstDay;
+  const heldEnd = settledTail && series.lastDay < through ? through : series.lastDay;
+  pieces.push(...piece("held", heldStart, heldEnd));
   if (series.pendingDays) pieces.push(...piece("pending", nextDay(series.lastDay), through));
-  else if (series.emptyDays && series.lastDay < through)
+  else if (!settledTail && series.emptyDays && series.lastDay < through)
     pieces.push(...piece("empty", nextDay(series.lastDay), through));
   for (const gap of series.gaps) pieces.push(...piece("gap", gap.first, gap.last));
   return pieces;
@@ -272,6 +289,7 @@ function Progress({ pieces, label }: { pieces: Piece[]; label: string }) {
 function ContractRow({
   contract,
   kind,
+  latestOpenDay,
   nested,
   running,
   acquires,
@@ -281,6 +299,7 @@ function ContractRow({
 }: {
   contract: ContractCoverage;
   kind: Kind;
+  latestOpenDay?: string;
   nested: boolean;
   running: readonly AcquisitionTask[];
   acquires: boolean;
@@ -317,7 +336,10 @@ function ContractRow({
       </th>
       <td />
       <td>
-        <Progress pieces={lifePieces(contract, series)} label={contractSummary(series)} />
+        <Progress
+          pieces={lifePieces(contract, series, latestOpenDay)}
+          label={contractSummary(series)}
+        />
       </td>
       <td>
         {busyTask ? (
@@ -346,6 +368,7 @@ function ContractRow({
 // from listing to delisting, and one action that takes what is missing.
 export function CoverageList({
   kind,
+  latestOpenDay,
   rows,
   contracts,
   open,
@@ -360,6 +383,7 @@ export function CoverageList({
   view,
 }: {
   kind: Kind;
+  latestOpenDay?: string;
   rows: readonly ProductRow[];
   // Those of the open product, once read.
   contracts: readonly ContractCoverage[] | undefined;
@@ -427,7 +451,7 @@ export function CoverageList({
   const searching = /\d/.test(query);
   const matches = (item: ContractCoverage) =>
     !searching || contractCode(item.contract).toUpperCase().includes(query);
-  const rowProps = { kind, running, acquires, start, viewing, view };
+  const rowProps = { kind, latestOpenDay, running, acquires, start, viewing, view };
 
   const startHistory = (history: readonly ContractCoverage[], from?: string, to?: string) => {
     const rules = history

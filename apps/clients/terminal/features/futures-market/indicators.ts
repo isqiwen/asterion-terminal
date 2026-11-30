@@ -9,12 +9,24 @@ export function movingAverage(
 ): (number | null)[] {
   if (!Number.isInteger(period) || period <= 0) throw new Error("Invalid moving-average period");
   const closes = bars.map(bar => Number(bar.close));
-  return closes.map((_, index) => {
-    if (index + 1 < period) return null;
-    // Direct bounded windows avoid cumulative drift between paged requests.
-    const window = closes.slice(index + 1 - period, index + 1);
-    return window.every(Number.isFinite)
-      ? window.reduce((sum, value) => sum + value, 0) / period
-      : null;
-  });
+  const result = new Array<number | null>(closes.length);
+  for (let index = 0; index < closes.length; index++) {
+    if (index + 1 < period) {
+      result[index] = null;
+      continue;
+    }
+    // Direct bounded windows avoid cumulative drift across shifted windows.
+    let sum = 0;
+    let valid = true;
+    for (let j = index + 1 - period; j <= index; j++) {
+      const value = closes[j]!;
+      if (!Number.isFinite(value)) {
+        valid = false;
+        break;
+      }
+      sum += value;
+    }
+    result[index] = valid ? sum / period : null;
+  }
+  return result;
 }

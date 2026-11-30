@@ -173,5 +173,15 @@
   "价差 {ticks} 跳": "Spread {ticks}t",
   "价差 {value}": "Spread {value}",
   "去研究": "Research",
-  "搜索合约或品种，如 rb2610 / 螺纹钢": "Search contract or product, e.g. rb2610 / Rebar"
+  "搜索合约或品种，如 rb2610 / 螺纹钢": "Search contract or product, e.g. rb2610 / Rebar",
+  "时间区间": "Time range",
+  "1日": "1D",
+  "3日": "3D",
+  "5日": "5D",
+  "1月": "1M",
+  "3月": "3M",
+  "6月": "6M",
+  "1年": "1Y",
+  "全部": "All",
+  "跳转到日期": "Jump to date"
 }

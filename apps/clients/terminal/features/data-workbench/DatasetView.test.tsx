@@ -873,3 +873,99 @@ test("partial source-empty contracts stay acquirable while settled empty product
   fireEvent.click(screen.getByRole("button", { name: "更新" }));
   await screen.findByText("已是最新");
 });
+
+test("settled contracts bridge trailing weekend closed days cleanly up to future", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-11-30T01:50:00Z"));
+  request.mockImplementation(async (body: { case: string }) => {
+    switch (body.case) {
+      case "getAcquisitionOptions":
+        return { tables: [{ table: Table.MINUTES, exchanges: ["SHFE"] }] };
+      case "getDatasetSummary":
+        return {
+          dataset: { version: current, createdMs: 3n },
+          tables: [
+            {
+              table: Table.MINUTES,
+              rows: 100n,
+              firstDay: "2026-01-05",
+              lastDay: "2026-11-27",
+              expectedLastDay: "2026-11-27",
+            },
+          ],
+        };
+      case "getDatasetCoverage":
+        return create(DatasetCoverageSchema, {
+          products: [
+            {
+              product: "SHFE/ad",
+              contracts: 2,
+              listed: 2,
+              minutes: { held: 2, complete: 2, listedComplete: 2 },
+            },
+          ],
+        });
+      case "getProductCoverage":
+        return create(ProductContractsSchema, {
+          contracts: [
+            {
+              contract: "SHFE/ad/2026-12",
+              listDay: "2026-01-01",
+              delistDay: "2026-12-15",
+              listed: true,
+              minutes: {
+                days: 220,
+                openDays: 220,
+                firstDay: "2026-01-05",
+                lastDay: "2026-11-27",
+              },
+            },
+            {
+              contract: "SHFE/ad/2027-01",
+              listDay: "2026-01-16",
+              delistDay: "2027-01-15",
+              listed: true,
+              minutes: {
+                days: 210,
+                openDays: 211,
+                emptyDays: 1,
+                firstDay: "2026-01-19",
+                lastDay: "2026-11-27",
+              },
+            },
+          ],
+        });
+      case "listAcquisitionTasks":
+        return { tasks: [], nextId: "" };
+      case "listDatasetVersions":
+        return { versions: [], nextVersion: "" };
+      default:
+        return {};
+    }
+  });
+  view(context({ kind: "minutes" }));
+  const table = await list();
+  fireEvent.click(within(table).getByRole("button", { name: /^ad/ }));
+  const ad2612 = (await screen.findByRole("button", { name: "查看 ad2612" })).closest("tr")!;
+  const ad2612Pieces = [...ad2612.querySelectorAll<HTMLElement>(".coverage-lane i")];
+  const held = ad2612Pieces.find(item => item.dataset.part === "held")!;
+  const future = ad2612Pieces.find(item => item.dataset.part === "future")!;
+  expect(parseFloat(held.style.left)).toBe(0);
+  expect(
+    Math.abs(
+      parseFloat(held.style.left) + parseFloat(held.style.width) - parseFloat(future.style.left),
+    ),
+  ).toBeLessThan(0.05);
+
+  const ad2701 = screen.getByRole("button", { name: "查看 ad2701" }).closest("tr")!;
+  const ad2701Pieces = [...ad2701.querySelectorAll<HTMLElement>(".coverage-lane i")];
+  const ad2701Held = ad2701Pieces.find(item => item.dataset.part === "held")!;
+  const ad2701Future = ad2701Pieces.find(item => item.dataset.part === "future")!;
+  expect(ad2701Pieces.filter(item => item.dataset.part === "empty")).toHaveLength(1);
+  expect(
+    Math.abs(
+      parseFloat(ad2701Held.style.left) +
+        parseFloat(ad2701Held.style.width) -
+        parseFloat(ad2701Future.style.left),
+    ),
+  ).toBeLessThan(0.05);
+});

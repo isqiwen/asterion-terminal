@@ -49,6 +49,7 @@ export type ChartRefs = {
     size: number;
     custom: boolean;
   };
+  appliedViewKey: number;
   updating: boolean;
 };
 
@@ -62,6 +63,7 @@ export function createChartRefs(): ChartRefs {
     extremesPrimitive: null,
     layers: new Map(),
     saved: { start: 0, end: 0, anchor: null, size: 0, custom: false },
+    appliedViewKey: -1,
     updating: false,
   };
 }
@@ -96,6 +98,7 @@ export type SyncSeriesOptions = {
   compact: boolean;
   priceTick?: string;
   formatPrice?: (value: number) => string;
+  viewRange?: { key: number; start: number; end: number };
   recordRange: (first: number, last: number, custom: boolean) => void;
 };
 
@@ -117,6 +120,7 @@ export function syncChartSeries(
     compact,
     priceTick,
     formatPrice,
+    viewRange,
     recordRange,
   } = opts;
   const points = series.points;
@@ -139,7 +143,7 @@ export function syncChartSeries(
 
   api.applyOptions({
     timeScale: {
-      minBarSpacing: series.kind === "candles" ? 1 : 0.0001,
+      minBarSpacing: series.kind === "candles" ? 0.2 : 0.0001,
     },
     leftPriceScale: {
       visible: reference !== null,
@@ -482,18 +486,29 @@ export function syncChartSeries(
   }
 
   api.panes().forEach((pane, i) => pane.setStretchFactor(i === 0 ? 3 : 1));
-  const remembered = refs.saved;
-  const autoWidth = defaultVisibleCount(series.kind, count, element.clientWidth);
-  const width = remembered.custom ? Math.min(count, remembered.size) : autoWidth;
-  const at =
-    remembered.anchor === null
-      ? count - 1
-      : points.findIndex(p => p.timestamp_ns === remembered.anchor);
-  const right = Math.min(count, Math.max(width, at < 0 ? width : at + 1));
-  const first = Math.max(0, right - width);
+  let first: number;
+  let right: number;
+  let custom: boolean;
+  if (viewRange && viewRange.key !== refs.appliedViewKey) {
+    refs.appliedViewKey = viewRange.key;
+    first = Math.max(0, Math.min(Math.max(0, count - 1), viewRange.start));
+    right = Math.max(first + 1, Math.min(count, viewRange.end));
+    custom = true;
+  } else {
+    const remembered = refs.saved;
+    const autoWidth = defaultVisibleCount(series.kind, count, element.clientWidth);
+    const width = remembered.custom ? Math.min(count, remembered.size) : autoWidth;
+    const at =
+      remembered.anchor === null
+        ? count - 1
+        : points.findIndex(p => p.timestamp_ns === remembered.anchor);
+    right = Math.min(count, Math.max(width, at < 0 ? width : at + 1));
+    first = Math.max(0, right - width);
+    custom = remembered.custom;
+  }
   if (count) api.timeScale().setVisibleLogicalRange({ from: first, to: right - 1 });
   refs.updating = false;
-  recordRange(first, right, remembered.custom);
+  recordRange(first, right, custom);
 }
 
 export function syncUserPriceLines(

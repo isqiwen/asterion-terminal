@@ -1026,28 +1026,33 @@ h2 {
   top: 0;
   bottom: 0;
   z-index: 4;
-  width: 7px;
+  width: 9px;
   cursor: col-resize;
   user-select: none;
   touch-action: pan-y;
 }
 .split-sash[data-edge="start"] {
-  left: -3px;
+  left: -2px;
 }
 .split-sash[data-edge="end"] {
-  right: -3px;
+  right: -2px;
 }
 .split-sash::after {
   content: "";
   position: absolute;
   top: 0;
   bottom: 0;
-  left: 3px;
-  width: 1px;
+  width: 2px;
   background: transparent;
   transition:
     background-color 120ms ease,
     box-shadow 120ms ease;
+}
+.split-sash[data-edge="start"]::after {
+  left: 1px;
+}
+.split-sash[data-edge="end"]::after {
+  right: 1px;
 }
 .split-sash:is(:hover, :focus-visible, [data-dragging])::after {
   background: var(--accent);

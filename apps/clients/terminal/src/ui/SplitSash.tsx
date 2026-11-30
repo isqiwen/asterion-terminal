@@ -4,19 +4,24 @@ const clamp = (value: number, min: number, max: number) =>
   Math.max(min, Math.min(max, Math.round(value)));
 
 export function useSplitSize(storageKey: string, initial: number, min: number, max: number) {
-  const [size, setSize] = useState(() => {
+  const [stored, setStored] = useState<number | null>(() => {
     try {
-      const raw = Number(localStorage.getItem(storageKey));
-      return Number.isFinite(raw) && raw >= min && raw <= max ? Math.round(raw) : initial;
+      const raw = localStorage.getItem(storageKey);
+      if (raw === null) return null;
+      const parsed = Number(raw);
+      return Number.isFinite(parsed) ? Math.round(parsed) : null;
     } catch {
-      return initial;
+      return null;
     }
   });
 
+  const size = clamp(stored ?? initial, min, max);
+
   const update = useCallback(
     (next: number | ((current: number) => number)) => {
-      setSize(current => {
-        const resolved = clamp(typeof next === "function" ? next(current) : next, min, max);
+      setStored(current => {
+        const base = clamp(current ?? initial, min, max);
+        const resolved = clamp(typeof next === "function" ? next(base) : next, min, max);
         try {
           localStorage.setItem(storageKey, String(resolved));
         } catch {
@@ -25,10 +30,17 @@ export function useSplitSize(storageKey: string, initial: number, min: number, m
         return resolved;
       });
     },
-    [storageKey, min, max],
+    [storageKey, initial, min, max],
   );
 
-  const reset = useCallback(() => update(initial), [update, initial]);
+  const reset = useCallback(() => {
+    setStored(null);
+    try {
+      localStorage.removeItem(storageKey);
+    } catch {
+      /* Storage may be unavailable. */
+    }
+  }, [storageKey]);
 
   return [size, update, reset] as const;
 }

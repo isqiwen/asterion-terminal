@@ -66,6 +66,8 @@ type Props = {
   formatPrice?: (value: number) => string;
   // The contract's minimum price move, as decimal text; the axis steps by it.
   priceTick?: string;
+  viewRange?: { key: number; start: number; end: number };
+  onVisibleRangeChange?: (start: number, end: number, dragging: boolean) => void;
 };
 
 const emptyLines: readonly ChartLine[] = [];
@@ -98,11 +100,13 @@ export function PriceChart(props: Props) {
     trades = noTrades,
     formatIndicatorValue = numberText,
     priceTick,
+    viewRange,
   } = props;
   const container = useRef<HTMLDivElement>(null);
   const chart = useRef<IChartApi | null>(null);
   const refs = useRef(createChartRefs());
   const latest = useRef(props);
+  const dragging = useRef(false);
   const { colors: quoteColors } = usePreferences();
   const [domQuoteColors, setDomQuoteColors] = useState(
     () => typeof document !== "undefined" && document.documentElement.dataset.quoteColors,
@@ -196,6 +200,7 @@ export function PriceChart(props: Props) {
     setView(prev =>
       prev.start === first && prev.end === last ? prev : { start: first, end: last },
     );
+    latest.current.onVisibleRangeChange?.(first, last, dragging.current);
   }, []);
 
   useLayoutEffect(() => {
@@ -277,7 +282,17 @@ export function PriceChart(props: Props) {
       setFocus(next);
       latest.current.onFocusChange?.(next);
     });
+    const finishDrag = () => {
+      if (!dragging.current) return;
+      dragging.current = false;
+      const { start: first, end: last } = state.saved;
+      if (last > first) latest.current.onVisibleRangeChange?.(first, last, false);
+    };
+    window.addEventListener("pointerup", finishDrag);
+    window.addEventListener("pointercancel", finishDrag);
     return () => {
+      window.removeEventListener("pointerup", finishDrag);
+      window.removeEventListener("pointercancel", finishDrag);
       resizeObserver?.disconnect();
       disposeChartRefs(api, state);
       api.remove();
@@ -303,6 +318,7 @@ export function PriceChart(props: Props) {
       compact,
       priceTick,
       formatPrice: props.formatPrice,
+      viewRange: latest.current.viewRange,
       recordRange,
     });
   }, [
@@ -321,6 +337,18 @@ export function PriceChart(props: Props) {
     quoteColors,
     domQuoteColors,
   ]);
+
+  useLayoutEffect(() => {
+    const api = chart.current;
+    if (!api || !viewRange || !count || viewRange.key === refs.current.appliedViewKey) return;
+    refs.current.appliedViewKey = viewRange.key;
+    const first = Math.max(0, Math.min(count - 1, viewRange.start));
+    const last = Math.max(first + 1, Math.min(count, viewRange.end));
+    refs.current.updating = true;
+    api.timeScale().setVisibleLogicalRange({ from: first, to: last - 1 });
+    refs.current.updating = false;
+    recordRange(first, last, true);
+  }, [viewRange, count, recordRange]);
 
   useLayoutEffect(() => {
     syncUserPriceLines(container.current, refs.current, priceLines);
@@ -440,6 +468,9 @@ export function PriceChart(props: Props) {
         tabIndex={0}
         data-visible-count={size}
         data-window-start={start}
+        onPointerDown={() => {
+          dragging.current = true;
+        }}
         onPointerMove={event => {
           if (event.buttons && (showVolume || hasOscillator))
             requestAnimationFrame(placePaneLabels);

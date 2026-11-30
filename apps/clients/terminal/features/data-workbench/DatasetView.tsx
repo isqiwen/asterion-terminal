@@ -78,11 +78,30 @@ function DatasetBody({ context, address }: { context: TerminalContext; address: 
   }, [paramVersion, paramKind, paramExchange, paramProduct, paramSearch]);
   const workspaceActive = useWorkspaceActive();
   const [chart, setChart] = useState("");
+  const [mainEl, setMainEl] = useState<HTMLDivElement | null>(null);
+  const [mainWidth, setMainWidth] = useState(0);
+  useEffect(() => {
+    if (!mainEl || typeof ResizeObserver === "undefined") return;
+    setMainWidth(Math.round(mainEl.clientWidth));
+    const observer = new ResizeObserver(([entry]) =>
+      setMainWidth(Math.round(entry?.contentRect.width ?? mainEl.clientWidth)),
+    );
+    observer.observe(mainEl);
+    return () => observer.disconnect();
+  }, [mainEl]);
+  const drawerMin =
+    mainWidth > 0 ? Math.min(380, Math.max(280, Math.floor(mainWidth * 0.35))) : 380;
+  const drawerMax =
+    mainWidth > 0
+      ? Math.max(drawerMin, Math.min(Math.round(mainWidth * 0.78), mainWidth - 320))
+      : 1400;
+  const drawerDefault =
+    mainWidth > 0 ? Math.max(drawerMin, Math.min(drawerMax, Math.round(mainWidth * 0.56))) : 720;
   const [drawerWidth, setDrawerWidth, resetDrawerWidth] = useSplitSize(
     "asterion.split.coverage-drawer",
-    520,
-    340,
-    860,
+    drawerDefault,
+    drawerMin,
+    drawerMax,
   );
   useEffect(() => {
     if (!chart || !workspaceActive) return;
@@ -445,7 +464,7 @@ function DatasetBody({ context, address }: { context: TerminalContext; address: 
               </div>
             )}
           </div>
-          <div className="data-coverage-main">
+          <div className="data-coverage-main" ref={setMainEl}>
             {!rows.length ? (
               <p className="data-empty subtle">{t("暂无品种")}</p>
             ) : !shownRows.length ? (
@@ -453,6 +472,7 @@ function DatasetBody({ context, address }: { context: TerminalContext; address: 
             ) : (
               <CoverageList
                 kind={kind}
+                latestOpenDay={activeEntry?.expectedLastDay ?? ""}
                 rows={shownRows}
                 contracts={contracts}
                 open={expanded}
@@ -476,8 +496,8 @@ function DatasetBody({ context, address }: { context: TerminalContext; address: 
                 <SplitSash
                   label={t("调整图表栏宽度")}
                   value={drawerWidth}
-                  min={340}
-                  max={860}
+                  min={drawerMin}
+                  max={drawerMax}
                   edge="start"
                   invert
                   onChange={setDrawerWidth}
@@ -497,6 +517,8 @@ function DatasetBody({ context, address }: { context: TerminalContext; address: 
                     symbol={contractCode(chart)}
                     historyContractId={chart}
                     datasetVersion={version}
+                    preferLongest={kind === "daily"}
+                    preferenceKey={`data-drawer.${kind}`}
                     context={context}
                     header={null}
                   />
