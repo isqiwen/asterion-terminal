@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld(
     openSettings: category => ipcRenderer.invoke("asterion:settings", category),
     openLogs: () => ipcRenderer.invoke("asterion:logs"),
     openResearch: () => ipcRenderer.invoke("asterion:research"),
+    setPreventSleep: active => ipcRenderer.invoke("asterion:prevent-sleep", active),
     setTitle: title => ipcRenderer.invoke("asterion:title", title),
     close: () => ipcRenderer.invoke("asterion:close"),
   }),

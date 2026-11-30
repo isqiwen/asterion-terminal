@@ -197,7 +197,6 @@ export function Settings({
                   />
                   <span>
                     <strong>{t("提示音")}</strong>
-                    <small>{t("上述事件发生时播放短促提示音")}</small>
                   </span>
                 </label>
               </div>
@@ -217,11 +216,11 @@ export function Settings({
                 </button>
               }
             >
-              <p className="settings-summary">
-                {layoutReset
-                  ? t("已恢复默认布局")
-                  : t("重置各工作区分栏宽度、导航栏折叠状态与行情表头列")}
-              </p>
+              {layoutReset && (
+                <p className="settings-feedback" role="status">
+                  {t("已恢复默认布局")}
+                </p>
+              )}
             </SettingsSection>
           </>
         )}

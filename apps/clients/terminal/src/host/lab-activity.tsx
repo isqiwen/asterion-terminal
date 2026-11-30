@@ -12,6 +12,7 @@ import {
 import { lab, onLabMutation } from "../bridge/lab";
 import { RunState, TaskKind, type LabTask } from "../generated/asterion/lab_pb";
 import { translate, type MessageValues } from "../i18n";
+import { usePreferences } from "../ui/preferences";
 import { emitDesktopAlert } from "./alerts";
 import { notify } from "./notifications";
 import { useIntervalPoll } from "./polling";
@@ -245,7 +246,17 @@ export function LabActivityProvider({
   const hasLabActive = ready && state.active.length > 0;
   useIntervalPoll(() => void read(), hasLabActive ? 1500 : null, [read, hasLabActive]);
 
+  const preferences = usePreferences();
   const totalActive = state.active.length;
+  const keepAwake = totalActive > 0 && preferences.preventSleepOnLab;
+  useEffect(() => {
+    const bridge = window.asterionDesktop;
+    if (!bridge?.setPreventSleep) return;
+    void bridge.setPreventSleep(keepAwake).catch(() => {});
+    return () => {
+      if (keepAwake) void bridge.setPreventSleep?.(false).catch(() => {});
+    };
+  }, [keepAwake]);
   useLayoutEffect(() => {
     if (totalActive === 0) return;
     const guard = (event: BeforeUnloadEvent) => {

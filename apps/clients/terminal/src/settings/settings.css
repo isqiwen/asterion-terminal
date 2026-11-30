@@ -402,8 +402,7 @@
   font-weight: 500;
   color: var(--text-strong);
 }
-.settings-toggle small,
-.settings-summary {
+.settings-toggle small {
   margin: 0;
   font-size: var(--font-size-aux);
   color: var(--muted);

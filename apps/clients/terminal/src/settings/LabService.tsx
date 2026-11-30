@@ -193,9 +193,9 @@ export function LabService({
       <SettingsSection title={t("计算资源")}>
         <div className="settings-fields">
           <label className="settings-field">
-            {t("默认并行进程数")}
+            {t("并行任务数")}
             <select
-              aria-label={t("默认并行进程数")}
+              aria-label={t("并行任务数")}
               value={String(preferences.labProcesses)}
               onChange={event =>
                 savePreferences({
@@ -204,16 +204,32 @@ export function LabService({
                 })
               }
             >
-              <option value="0">{t("自动（{count} 核）", { count: autoCores })}</option>
+              <option value="0">{t("自动（{count}）", { count: autoCores })}</option>
               {Array.from({ length: totalCores }, (_, index) => index + 1).map(count => (
                 <option key={count} value={String(count)}>
-                  {t("{count} 核", { count })}
+                  {count}
                 </option>
               ))}
             </select>
           </label>
         </div>
-        <p className="settings-summary">{t("应用于参数扫描、批量回测、批量因子评价与滑点压测")}</p>
+        <div className="settings-toggles">
+          <label className="settings-toggle">
+            <input
+              type="checkbox"
+              checked={preferences.preventSleepOnLab}
+              onChange={event =>
+                savePreferences({
+                  ...preferences,
+                  preventSleepOnLab: event.target.checked,
+                })
+              }
+            />
+            <span>
+              <strong>{t("运行研究任务时阻止系统休眠")}</strong>
+            </span>
+          </label>
+        </div>
       </SettingsSection>
     </>
   );

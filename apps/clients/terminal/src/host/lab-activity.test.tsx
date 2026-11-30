@@ -151,6 +151,8 @@ test("finishing an active task while outside research notifies the notification 
     );
   }
 
+  const setPreventSleep = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("asterionDesktop", { setPreventSleep });
   const openSweep = vi.fn();
   render(
     <LabActivityProvider
@@ -164,7 +166,7 @@ test("finishing an active task while outside research notifies the notification 
     </LabActivityProvider>,
   );
 
-  await waitFor(() => expect(lab).toHaveBeenCalled());
+  await waitFor(() => expect(setPreventSleep).toHaveBeenCalledWith(true));
   finished = true;
   await act(async () => {
     fireEvent.click(screen.getByRole("button", { name: "刷新活动" }));
@@ -175,10 +177,12 @@ test("finishing an active task while outside research notifies the notification 
   fireEvent.click(screen.getByRole("button", { name: "扫描 MaCross 已完成（4 组）" }));
   expect(openSweep).toHaveBeenCalledWith("sw-done");
 
-  // Once idle, beforeunload is no longer prevented.
+  // Once idle, beforeunload and system sleep blocker are both released.
+  await waitFor(() => expect(setPreventSleep).toHaveBeenLastCalledWith(false));
   const unloadEvent = new Event("beforeunload", { cancelable: true });
   window.dispatchEvent(unloadEvent);
   expect(unloadEvent.defaultPrevented).toBe(false);
+  vi.unstubAllGlobals();
 });
 
 test("factor tasks cancel via cancelFactor and click-through opens the completed factor report", async () => {

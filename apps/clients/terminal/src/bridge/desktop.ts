@@ -13,6 +13,7 @@ export interface DesktopBridge {
   openSettings(category: string): Promise<void>;
   openLogs(): Promise<void>;
   openResearch?(): Promise<void>;
+  setPreventSleep?(active: boolean): Promise<void>;
   setTitle(title: string): Promise<void>;
   close(): Promise<void>;
 }

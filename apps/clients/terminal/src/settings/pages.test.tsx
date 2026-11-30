@@ -174,8 +174,15 @@ test("lab settings page shows runtime, strategy/cache paths, concurrency setting
   fireEvent.click(screen.getByRole("button", { name: "打开策略目录" }));
   await waitFor(() => expect(openResearch).toHaveBeenCalledOnce());
 
-  fireEvent.change(screen.getByLabelText("默认并行进程数"), { target: { value: "2" } });
+  fireEvent.change(screen.getByLabelText("并行任务数"), { target: { value: "2" } });
   expect(readPreferences().labProcesses).toBe(2);
+
+  const sleepToggle = screen.getByRole("checkbox", {
+    name: "运行研究任务时阻止系统休眠",
+  }) as HTMLInputElement;
+  expect(sleepToggle.checked).toBe(true);
+  fireEvent.click(sleepToggle);
+  expect(readPreferences().preventSleepOnLab).toBe(false);
 
   fireEvent.click(screen.getByRole("button", { name: "清理缓存" }));
   await waitFor(() => expect(trade).toHaveBeenCalledWith("lab.cache.clear"));
@@ -192,6 +199,7 @@ test("preferences toggle alerts and reset persisted layout live", () => {
     desktopNotifications: true,
     alertSound: false,
     labProcesses: 0,
+    preventSleepOnLab: true,
   });
   localStorage.setItem("asterion.split.market-pane", "612");
   localStorage.setItem("asterion.rail.collapsed", "1");

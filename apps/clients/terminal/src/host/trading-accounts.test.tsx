@@ -448,6 +448,7 @@ test("desktopNotifications preference gates OS notifications without suppressing
     desktopNotifications: false,
     alertSound: false,
     labProcesses: 0,
+    preventSleepOnLab: true,
   });
   render(
     <TradingAccountsProvider connections={[{ id: "sim", revision: "1", instance: "simnow" }]}>
@@ -465,6 +466,7 @@ test("desktopNotifications preference gates OS notifications without suppressing
     desktopNotifications: true,
     alertSound: false,
     labProcesses: 0,
+    preventSleepOnLab: true,
   });
   Object.defineProperty(document, "hidden", { configurable: true, value: true });
   strategies = create(ResponseSchema, { result: { case: "getStrategies", value: {} } });

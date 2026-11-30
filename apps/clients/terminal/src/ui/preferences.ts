@@ -4,8 +4,9 @@ export type Preferences = {
   colors: "china" | "international";
   desktopNotifications: boolean;
   alertSound: boolean;
-  // 0 means automatic (CPU cores - 1).
+  // 0 means automatic (CPU threads - 1).
   labProcesses: number;
+  preventSleepOnLab: boolean;
 };
 const key = "asterion.preferences";
 const layoutResetEvent = "asterion-layout-reset";
@@ -34,6 +35,7 @@ export function readPreferences(): Preferences {
       desktopNotifications: p.desktopNotifications !== false,
       alertSound: p.alertSound === true,
       labProcesses: processes,
+      preventSleepOnLab: p.preventSleepOnLab !== false,
     };
   } catch {
     return {
@@ -42,6 +44,7 @@ export function readPreferences(): Preferences {
       desktopNotifications: true,
       alertSound: false,
       labProcesses: 0,
+      preventSleepOnLab: true,
     };
   }
 }

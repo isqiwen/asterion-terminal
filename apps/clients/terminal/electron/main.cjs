@@ -5,6 +5,7 @@ const {
   dialog,
   ipcMain,
   Menu,
+  powerSaveBlocker,
   protocol,
   net,
   session,
@@ -76,12 +77,23 @@ crashReporter.start({
   globalExtra: { version: product.version, commit: product.commit },
 });
 let main, settings, native, lab;
+let sleepBlockerId = null;
 let quitting = false;
 let forceQuit = false;
 let hostStopped = false;
+function setPreventSleep(active) {
+  if (active) {
+    if (sleepBlockerId === null || !powerSaveBlocker.isStarted(sleepBlockerId))
+      sleepBlockerId = powerSaveBlocker.start("prevent-app-suspension");
+  } else if (sleepBlockerId !== null) {
+    if (powerSaveBlocker.isStarted(sleepBlockerId)) powerSaveBlocker.stop(sleepBlockerId);
+    sleepBlockerId = null;
+  }
+}
 function shutdownHost() {
   if (hostStopped) return;
   hostStopped = true;
+  setPreventSleep(false);
   crashParsing.abort();
   try {
     lab?.close();
@@ -394,6 +406,11 @@ app
       fs.mkdirSync(directory, { recursive: true });
       const failure = await shell.openPath(directory);
       if (failure) throw new Error(failure);
+    });
+    ipcMain.handle("asterion:prevent-sleep", (event, active) => {
+      authorized(event);
+      if (typeof active !== "boolean") throw new Error("Invalid power save request");
+      setPreventSleep(active);
     });
     ipcMain.handle("asterion:close", event => authorized(event).close());
     ipcMain.handle("asterion:title", (event, title) => {
