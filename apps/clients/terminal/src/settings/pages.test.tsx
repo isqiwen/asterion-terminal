@@ -122,8 +122,7 @@ test("about exposes build diagnostics, fingerprint copy, logs folder, Lab mainte
   expect(screen.getByText("2 MiB")).toBeTruthy();
   expect(screen.getByText("4321")).toBeTruthy();
 
-  fireEvent.click(screen.getByRole("button", { name: "复制" }));
-  await waitFor(() => expect(writeText).toHaveBeenCalledWith("f".repeat(64)));
+  expect(screen.queryByRole("button", { name: "复制" })).toBeNull();
 
   fireEvent.click(screen.getByRole("button", { name: "打开本机日志目录" }));
   await waitFor(() => expect(openLogs).toHaveBeenCalledOnce());

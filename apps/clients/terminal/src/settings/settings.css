@@ -361,8 +361,7 @@
 .settings-fact-action > code {
   min-inline-size: 0;
 }
-.settings-fact-action button,
-.settings-inline-button {
+.settings-fact-action button {
   min-height: 26px;
   padding: 2px var(--space-3);
   font-size: var(--font-size-aux);

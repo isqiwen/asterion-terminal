@@ -106,7 +106,6 @@ export function AboutPage({
   busy: boolean;
   trade: CommandHandler;
 }) {
-  const [pinCopied, setPinCopied] = useState(false);
   const [diagCopying, setDiagCopying] = useState(false);
   const [diagCopied, setDiagCopied] = useState(false);
   const [labInfo, setLabInfo] = useState<LabInfo | null>(null);
@@ -135,15 +134,6 @@ export function AboutPage({
     } catch {
       /* Ignore read failure when isolated from native backend. */
     }
-  };
-
-  const copyFingerprint = () => {
-    const fingerprint = snapshot?.client_fingerprint;
-    if (!fingerprint) return;
-    void navigator.clipboard?.writeText(fingerprint).then(() => {
-      setPinCopied(true);
-      window.setTimeout(() => setPinCopied(false), 1500);
-    });
   };
 
   const copyDiagnostics = async () => {
@@ -282,14 +272,8 @@ export function AboutPage({
             </>
           )}
           <dt title={t("在行情服务、数据服务和交易主机登记这个指纹")}>{t("本机证书指纹")}</dt>
-          <dd className="settings-fact-action">
+          <dd>
             <code className="client-fingerprint">{snapshot?.client_fingerprint}</code>
-            {snapshot?.client_fingerprint && (
-              <button type="button" className="settings-inline-button" onClick={copyFingerprint}>
-                <Icon name={pinCopied ? "check" : "copy"} size={13} />
-                {t(pinCopied ? "已复制" : "复制")}
-              </button>
-            )}
           </dd>
           {snapshot?.diagnostics.log_directory && (
             <>
