@@ -304,8 +304,5 @@
   "一键接入": "Connect",
   "更新配置": "Update",
   "已写入 MCP 配置": "MCP configuration saved",
-  "已移除 MCP 配置": "MCP configuration removed",
-  "已复制 MCP 配置": "MCP configuration copied",
-  "配置格式": "Config format",
-  "复制配置": "Copy config"
+  "已移除 MCP 配置": "MCP configuration removed"
 }

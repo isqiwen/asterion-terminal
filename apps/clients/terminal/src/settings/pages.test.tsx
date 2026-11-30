@@ -230,11 +230,8 @@ test("lab settings page shows runtime, strategy/cache paths, concurrency setting
   fireEvent.click(screen.getByRole("button", { name: "重启 Lab" }));
   await waitFor(() => expect(trade).toHaveBeenCalledWith("lab.restart"));
 
-  // External AI MCP integration section shows real python path, toggles formats, and installs client config
+  // External AI MCP integration section installs client config cleanly
   expect(await screen.findByText("Antigravity")).toBeTruthy();
-  expect(screen.getByText(/\/opt\/asterion\/python\/bin\/python3/)).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Codex TOML" }));
-  expect(screen.getByText(/\[mcp_servers\."asterion-lab"\]/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "一键接入" }));
   await waitFor(() => expect(mcpConfigure).toHaveBeenCalledWith("antigravity", "install"));
 });

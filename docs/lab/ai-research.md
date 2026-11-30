@@ -4,7 +4,7 @@ Lab 通过标准 MCP stdio 协议（`asterion_lab.mcp`）作为外部 AI 助手�
 
 ## 接入方式
 
-在 Terminal 的 **「设置 → 研究服务 → 外部 AI 接入（MCP）」** 中，可直接一键写入或移除本机 Antigravity（`~/.gemini/config/mcp_config.json`）、Claude Code（`~/.claude.json`）与 Codex（`~/.codex/config.toml`）的 MCP 配置，也可复制自动填入本机内置 Python 绝对路径的 JSON / TOML 配置片段供其他 MCP 客户端使用：
+在 Terminal 的 **「设置 → 研究服务 → 外部 AI 接入（MCP）」** 中，可直接一键写入或移除本机 Antigravity（`~/.gemini/config/mcp_config.json`）、Claude Code（`~/.claude.json`）与 Codex（`~/.codex/config.toml`）的 MCP 配置；其他支持 MCP 的客户端可按以下格式手动配置：
 
 ```json
 {
