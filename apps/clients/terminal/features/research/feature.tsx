@@ -46,7 +46,7 @@ export const feature: TerminalFeature = {
     {
       id: "workspace.lab-auto",
       get title() {
-        return t("自动研究");
+        return t("AI");
       },
       component: context => <AutoResearch {...context} />,
     },

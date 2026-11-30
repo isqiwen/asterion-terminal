@@ -129,7 +129,7 @@ export function CommandPalette({
       95,
     );
     addView("lab-runs", `${t("研究")} · ${t("回测")}`, "workspace.lab-runs", undefined, 93);
-    addView("lab-auto", `${t("研究")} · ${t("自动研究")}`, "workspace.lab-auto", undefined, 92);
+    addView("lab-auto", `${t("研究")} · ${t("AI")}`, "workspace.lab-auto", undefined, 92);
     addView("data-dataset", `${t("数据")} · ${t("采集")}`, "workspace.data-dataset", "⌘4", 92);
     addView("data-browse", `${t("数据")} · ${t("浏览")}`, "workspace.data-browse", undefined, 91);
     list.push({

@@ -1,6 +1,6 @@
 # AI 自动化量化研究工作流
 
-Lab 通过标准 MCP stdio 协议（`asterion_lab.mcp`）作为外部 AI 助手的一等确定性研究后端。Terminal 不内置聊天窗或大模型编排器，AI 也绝不接触 Trading 实盘下单与风控；所有因子评价、事件驱动回测、滑点压测与样本外审查均在 Lab 固定数据版本上执行，并通过本机研究账本（`research_ledger.sqlite`）在 Terminal 的「研究 → 自动研究」中实时可视化。
+Lab 通过标准 MCP stdio 协议（`asterion_lab.mcp`）作为外部 AI 助手的一等确定性研究后端。Terminal 不内置聊天窗或大模型编排器，AI 也绝不接触 Trading 实盘下单与风控；所有因子评价、事件驱动回测、滑点压测与样本外审查均在 Lab 固定数据版本上执行，并通过本机研究账本（`research_ledger.sqlite`）在 Terminal 的「研究 → AI」中实时可视化。
 
 ## 接入方式
 
@@ -17,7 +17,7 @@ Lab 通过标准 MCP stdio 协议（`asterion_lab.mcp`）作为外部 AI 助手�
 }
 ```
 
-内置 Python 运行时已在 `site-packages` 中写入源码路径指针（`.pth`），无论安装版还是开发环境均无需手工配置 `PYTHONPATH`。在 Terminal 的 **「研究 → 自动研究」** 中可先由人工新建研究会话（锁定当前固定数据版本、留出封存起始日与试错预算），再点「复制给 AI」把会话边界和流程指令粘贴到外部 AI 助手启动执行，也可随时暂停或结束会话。
+内置 Python 运行时已在 `site-packages` 中写入源码路径指针（`.pth`），无论安装版还是开发环境均无需手工配置 `PYTHONPATH`。在 Terminal 的 **「研究 → AI」** 中可先由人工新建研究会话（锁定当前固定数据版本、留出封存起始日与试错预算），再点「复制给 AI」把会话边界和流程指令粘贴到外部 AI 助手启动执行，也可随时暂停或结束会话。
 
 当 Terminal 处于运行状态时，`asterion_lab.mcp` 会自动经 `<根>/lab/endpoint.json`（权限 `0600`）复用同一活跃 Lab 进程，所有运行记录与进度实时显示在 Terminal 中；Terminal 关闭时自动回退为无头本地实例，仍共享同一 `<根>/lab/data/` 目录。
 

@@ -60,7 +60,7 @@ test("empty state opens lab MCP settings and allows creating a research session"
   const openSettings = vi.fn();
   render(<AutoResearch {...makeContext(vi.fn(), openSettings)} />);
 
-  expect(await screen.findByText("尚无 AI 自动研究会话")).toBeTruthy();
+  expect(await screen.findByText("尚无 AI 研究会话")).toBeTruthy();
 
   fireEvent.click(screen.getByRole("button", { name: "MCP 接入设置" }));
   expect(openSettings).toHaveBeenCalledWith("lab");

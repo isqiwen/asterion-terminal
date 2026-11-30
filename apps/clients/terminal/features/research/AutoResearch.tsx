@@ -447,10 +447,10 @@ export function AutoResearch(context: TerminalContext) {
 
   if (sessions !== null && sessions.length === 0) {
     return (
-      <section className="auto-research" aria-label={t("自动研究")}>
+      <section className="auto-research" aria-label={t("AI")}>
         <ActionError error={acted.error} />
         <div className="auto-empty">
-          <p className="auto-empty-status">{t("尚无 AI 自动研究会话")}</p>
+          <p className="auto-empty-status">{t("尚无 AI 研究会话")}</p>
           <div className="auto-empty-actions">
             <button type="button" className="primary" onClick={() => setCreating(true)}>
               {t("新建会话")}
@@ -478,7 +478,7 @@ export function AutoResearch(context: TerminalContext) {
   const isLive = Boolean(session && session.status === "active" && session.seatsActive > 0);
 
   return (
-    <section className="auto-research" aria-label={t("自动研究")}>
+    <section className="auto-research" aria-label={t("AI")}>
       <ActionError error={acted.error} />
 
       {session && (
