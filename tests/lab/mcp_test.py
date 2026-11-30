@@ -57,6 +57,7 @@ class MCPTest(unittest.TestCase):
         self.server = LabMCPServer(self.client)
 
     def tearDown(self):
+        self.server.close()
         self.service.reads.shutdown(wait=True)
         shutil.rmtree(self.tmp, ignore_errors=True)
 

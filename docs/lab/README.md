@@ -2,7 +2,7 @@
 
 Lab 是由 Terminal 启动并看护的本机 Python 服务，负责策略与因子管理、回测、参数扫描、滚动验证、因子评价与实盘对账。它只读 Warehouse 固定版本，不采集数据也不运行实盘策略；关闭 Terminal 会随之结束 Lab，但不影响远程 Warehouse 与 Trading。
 
-内置因子与策略见[内置因子与策略](catalog.md)，内部架构见[开发者导读](architecture.md)，本机目录与运行方式见[部署与运行](deployment.md)。
+内置因子与策略见[内置因子与策略](catalog.md)，外部 AI 自动研究见[AI 自动化量化研究工作流](ai-research.md)，内部架构见[开发者导读](architecture.md)，本机目录与运行方式见[部署与运行](deployment.md)。
 
 ## 固定数据版本
 

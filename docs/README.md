@@ -19,5 +19,5 @@
 | Market | [功能与使用](market/README.md) → [部署](market/deployment.md) |
 | Warehouse | [功能与使用](warehouse/README.md) → [开发者导读](warehouse/architecture.md) → [部署](warehouse/deployment.md) |
 | Trading | [交易与风控](trading/README.md) → [开发者导读](trading/architecture.md) → [部署与运行](trading/deployment.md) |
-| Lab | [策略、因子与回测](lab/README.md) → [内置因子与策略](lab/catalog.md) → [开发者导读](lab/architecture.md) → [部署与运行](lab/deployment.md) |
+| Lab | [策略、因子与回测](lab/README.md) → [内置因子与策略](lab/catalog.md) → [AI 自动研究](lab/ai-research.md) → [开发者导读](lab/architecture.md) → [部署与运行](lab/deployment.md) |
 | Terminal | [终端界面](terminal/README.md) → [开发者导读](terminal/architecture.md) → [部署与运行](terminal/deployment.md) |

@@ -30,6 +30,7 @@ Lab 以 `python3 -I -B -m asterion_lab` 启动，由 `LabSupervisor` 统一传�
         ├── warehouse-cache/research/  # 固定版本清单与 Parquet 分区缓存
         ├── sources/                   # 研究接纳时冻结的源码副本
         ├── factors/<评价ID>.binpb     # 因子评价结果
+        ├── research_ledger.sqlite     # AI 自动研究会话、假设墓地与审验记录
         ├── runs.sqlite                # 运行状态与指标索引
         └── runs/<运行ID>/
             ├── run.json               # 输入、版本、参数与复现信息
