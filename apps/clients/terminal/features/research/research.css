@@ -302,8 +302,11 @@ button.lab-add-module:enabled:not([aria-disabled="true"]):is(:hover, :active) {
 .lab-check-inline {
   gap: var(--space-1);
   cursor: pointer;
+  white-space: nowrap;
 }
+.lab-form .lab-check-inline input[type="checkbox"],
 .lab-check-inline input[type="checkbox"] {
+  width: 14px;
   margin: 0;
 }
 .lab-star-col {

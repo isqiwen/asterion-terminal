@@ -75,7 +75,7 @@
 @media (min-width: 2200px) and (min-height: 1200px) {
   .ctp-account-panel > .ctp-trade-body[data-market] {
     --trade-watch: 340px;
-    grid-template-columns: var(--trade-watch) minmax(0, 1fr) 420px;
+    grid-template-columns: var(--trade-watch) minmax(0, 1fr) var(--trade-side, 420px);
   }
 }
 .ctp-trade-records {

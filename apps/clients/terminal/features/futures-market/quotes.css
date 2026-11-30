@@ -593,7 +593,7 @@
 
 .futures-market-board {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) var(--market-pane-width, clamp(360px, 30%, 560px));
+  grid-template-columns: minmax(0, 1fr) var(--market-pane-width, clamp(360px, 38%, 760px));
   flex: 1;
   min-height: 0;
   background: var(--canvas);

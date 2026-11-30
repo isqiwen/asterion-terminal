@@ -13,7 +13,7 @@ import type { TerminalContext } from "../../src/host/feature-registry";
 import { useWorkspaceDraft } from "../../src/host/workspace/drafts";
 import { translate } from "../../src/i18n";
 import { contractName, productLabel } from "../../src/ui/contract-names";
-import { SplitSash, useSplitSize } from "../../src/ui/SplitSash";
+import { SplitSash, useContainerWidth, useSplitSize } from "../../src/ui/SplitSash";
 import { QuoteTable, quoteChange } from "./QuoteTable";
 const t = (key: string) => translate("asterion.terminal.futures-market", key);
 const venueNames: Record<string, string> = {
@@ -49,11 +49,19 @@ export function MarketBoard({ market, context }: { market: MarketView; context: 
   const [columns] = useWorkspaceDraft("market-columns", defaultQuoteColumns);
   const visibleColumns = columns.filter(item => item.visible).map(item => item.column);
   const dynamicColWidth = Math.max(300, Math.min(columnWidth, 148 + visibleColumns.length * 74));
+  const [boardWidthRef, boardWidth] = useContainerWidth();
+  const paneMin = 360;
+  const paneMax =
+    boardWidth > 0
+      ? Math.max(paneMin, Math.min(Math.round(boardWidth * 0.65), boardWidth - 340))
+      : 1100;
+  const paneDefault =
+    boardWidth > 0 ? Math.max(paneMin, Math.min(paneMax, Math.round(boardWidth * 0.38))) : 520;
   const [paneWidth, setPaneWidth, resetPaneWidth] = useSplitSize(
     "asterion.split.market-pane",
-    440,
-    320,
-    780,
+    paneDefault,
+    paneMin,
+    paneMax,
   );
   const [scope] = useWorkspaceDraft("market-scope", "products");
   const [venue] = useWorkspaceDraft("market-venue", "");
@@ -240,10 +248,13 @@ export function MarketBoard({ market, context }: { market: MarketView; context: 
   return (
     <div
       className="futures-market-board"
-      ref={board}
+      ref={node => {
+        board.current = node;
+        boardWidthRef(node);
+      }}
       data-expanded={expanded || undefined}
       style={
-        !expanded && active
+        !expanded && active && boardWidth > 0
           ? ({ "--market-pane-width": `${paneWidth}px` } as CSSProperties)
           : undefined
       }
@@ -306,8 +317,8 @@ export function MarketBoard({ market, context }: { market: MarketView; context: 
             <SplitSash
               label={t("调整详情栏宽度")}
               value={paneWidth}
-              min={320}
-              max={780}
+              min={paneMin}
+              max={paneMax}
               edge="start"
               invert
               onChange={setPaneWidth}

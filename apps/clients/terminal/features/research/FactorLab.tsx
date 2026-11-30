@@ -6,7 +6,7 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
-import { SplitSash, useSplitSize } from "../../src/ui/SplitSash";
+import { SplitSash, useContainerWidth, useSplitSize } from "../../src/ui/SplitSash";
 import { useWorkspaceActive } from "../../src/host/polling";
 import { lab } from "../../src/bridge/lab";
 import { Period } from "../../src/generated/asterion/common_pb";
@@ -448,17 +448,31 @@ export function FactorLab(context: TerminalContext) {
   }, [openFactorResultId]);
 
   const [folded, setFolded] = useConfigFold();
+  const [rootRef, rootWidth] = useContainerWidth();
+  const [detailRef, detailWidth] = useContainerWidth();
+  const configMin = 220;
+  const configMax =
+    rootWidth > 0 ? Math.min(520, Math.max(280, Math.round(rootWidth * 0.34))) : 480;
+  const configDefault = rootWidth >= 2200 ? 380 : rootWidth > 0 && rootWidth <= 1080 ? 240 : 320;
   const [configWidth, setConfigWidth, resetConfigWidth] = useSplitSize(
     "asterion.split.lab-config",
-    320,
-    220,
-    480,
+    configDefault,
+    configMin,
+    configMax,
   );
+  const codeMin =
+    detailWidth > 0 ? Math.min(320, Math.max(240, Math.floor(detailWidth * 0.25))) : 320;
+  const codeMax =
+    detailWidth > 0
+      ? Math.max(codeMin, Math.min(Math.round(detailWidth * 0.72), detailWidth - 360))
+      : 1200;
+  const codeDefault =
+    detailWidth > 0 ? Math.max(codeMin, Math.min(codeMax, Math.round(detailWidth * 0.46))) : 640;
   const [codeWidth, setCodeWidth, resetCodeWidth] = useSplitSize(
     "asterion.split.lab-code",
-    480,
-    280,
-    920,
+    codeDefault,
+    codeMin,
+    codeMax,
   );
   const menu = useModuleMenu({
     repository,
@@ -549,10 +563,13 @@ export function FactorLab(context: TerminalContext) {
   }, [workspaceActive, library]);
   return (
     <section
+      ref={rootRef}
       className="lab-research"
       data-folded={(!library && folded) || undefined}
       style={
-        !library && !folded ? ({ "--lab-config": `${configWidth}px` } as CSSProperties) : undefined
+        !library && !folded && rootWidth > 0
+          ? ({ "--lab-config": `${configWidth}px` } as CSSProperties)
+          : undefined
       }
     >
       <FactorScopeBar
@@ -791,9 +808,10 @@ export function FactorLab(context: TerminalContext) {
         />
       ) : (
         <div
+          ref={detailRef}
           className={`lab-detail${tab === "split" ? " lab-detail-split" : ""}`}
           style={
-            tab === "split"
+            tab === "split" && detailWidth > 0
               ? ({ "--lab-code-width": `${codeWidth}px` } as CSSProperties)
               : undefined
           }
@@ -804,8 +822,8 @@ export function FactorLab(context: TerminalContext) {
                 <SplitSash
                   label={t("调整代码栏宽度")}
                   value={codeWidth}
-                  min={280}
-                  max={920}
+                  min={codeMin}
+                  max={codeMax}
                   edge="end"
                   onChange={setCodeWidth}
                   onReset={resetCodeWidth}
@@ -847,8 +865,8 @@ export function FactorLab(context: TerminalContext) {
             <SplitSash
               label={t("调整参数栏宽度")}
               value={configWidth}
-              min={220}
-              max={480}
+              min={configMin}
+              max={configMax}
               edge="start"
               invert
               onChange={setConfigWidth}

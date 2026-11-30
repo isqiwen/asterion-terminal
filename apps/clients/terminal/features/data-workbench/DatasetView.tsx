@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { warehouseData } from "../../src/bridge/warehouse-data";
-import { SplitSash, useSplitSize } from "../../src/ui/SplitSash";
+import { SplitSash, useContainerWidth, useSplitSize } from "../../src/ui/SplitSash";
 import {
   Table,
   type AcquisitionTask,
@@ -78,17 +78,7 @@ function DatasetBody({ context, address }: { context: TerminalContext; address: 
   }, [paramVersion, paramKind, paramExchange, paramProduct, paramSearch]);
   const workspaceActive = useWorkspaceActive();
   const [chart, setChart] = useState("");
-  const [mainEl, setMainEl] = useState<HTMLDivElement | null>(null);
-  const [mainWidth, setMainWidth] = useState(0);
-  useEffect(() => {
-    if (!mainEl || typeof ResizeObserver === "undefined") return;
-    setMainWidth(Math.round(mainEl.clientWidth));
-    const observer = new ResizeObserver(([entry]) =>
-      setMainWidth(Math.round(entry?.contentRect.width ?? mainEl.clientWidth)),
-    );
-    observer.observe(mainEl);
-    return () => observer.disconnect();
-  }, [mainEl]);
+  const [mainRef, mainWidth] = useContainerWidth();
   const drawerMin =
     mainWidth > 0 ? Math.min(380, Math.max(280, Math.floor(mainWidth * 0.35))) : 380;
   const drawerMax =
@@ -464,7 +454,7 @@ function DatasetBody({ context, address }: { context: TerminalContext; address: 
               </div>
             )}
           </div>
-          <div className="data-coverage-main" ref={setMainEl}>
+          <div className="data-coverage-main" ref={mainRef}>
             {!rows.length ? (
               <p className="data-empty subtle">{t("暂无品种")}</p>
             ) : !shownRows.length ? (
@@ -491,7 +481,11 @@ function DatasetBody({ context, address }: { context: TerminalContext; address: 
               <aside
                 className="coverage-drawer"
                 aria-label={contractCode(chart)}
-                style={{ "--coverage-drawer-width": `${drawerWidth}px` } as CSSProperties}
+                style={
+                  mainWidth > 0
+                    ? ({ "--coverage-drawer-width": `${drawerWidth}px` } as CSSProperties)
+                    : undefined
+                }
               >
                 <SplitSash
                   label={t("调整图表栏宽度")}
