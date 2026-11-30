@@ -232,7 +232,7 @@ test("lab settings page shows runtime, strategy/cache paths, concurrency setting
 
   // External AI MCP integration section installs client config cleanly
   expect(await screen.findByText("Antigravity")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "一键接入" }));
+  fireEvent.click(screen.getByRole("button", { name: "接入" }));
   await waitFor(() => expect(mcpConfigure).toHaveBeenCalledWith("antigravity", "install"));
 });
 

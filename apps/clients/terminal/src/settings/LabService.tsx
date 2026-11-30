@@ -57,7 +57,6 @@ export function LabService({
   const [notice, setNotice] = useState("");
   const [working, setWorking] = useState(false);
   const [mcpClients, setMcpClients] = useState<McpClientStatus[] | null>(null);
-  const [mcpNotice, setMcpNotice] = useState("");
   const [mcpBusy, setMcpBusy] = useState(false);
   const { error, attempt } = useActionError();
   const { error: openError, attempt: attemptOpen } = useActionError();
@@ -102,13 +101,11 @@ export function LabService({
     action: "install" | "uninstall",
   ) => {
     setMcpBusy(true);
-    setMcpNotice("");
-    const ok = await attemptMcp(async () => {
+    await attemptMcp(async () => {
       const updated = await desktop().mcpConfigure!(clientId, action);
       setMcpClients(updated);
     });
     setMcpBusy(false);
-    if (ok) setMcpNotice(action === "install" ? t("已写入 MCP 配置") : t("已移除 MCP 配置"));
   };
 
   const refreshLabInfo = async () => {
@@ -290,16 +287,16 @@ export function LabService({
                       {client.state !== "configured" && (
                         <button
                           type="button"
-                          className="primary"
                           disabled={!canInstall}
                           onClick={() => void configureMcpClient(client.id, "install")}
                         >
-                          {client.state === "outdated" ? t("更新配置") : t("一键接入")}
+                          {client.state === "outdated" ? t("更新") : t("接入")}
                         </button>
                       )}
                       {(client.state === "configured" || client.state === "outdated") && (
                         <button
                           type="button"
+                          className="danger-quiet"
                           disabled={mcpBusy}
                           onClick={() => void configureMcpClient(client.id, "uninstall")}
                         >
@@ -316,11 +313,6 @@ export function LabService({
               );
             })}
           </div>
-          {mcpNotice && (
-            <p className="settings-feedback" role="status">
-              {mcpNotice}
-            </p>
-          )}
           <ActionError error={mcpError} />
         </SettingsSection>
       )}

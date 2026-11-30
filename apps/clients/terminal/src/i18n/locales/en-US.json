@@ -301,8 +301,6 @@
   "路径已变更": "Path changed",
   "配置异常": "Config error",
   "未接入": "Not configured",
-  "一键接入": "Connect",
-  "更新配置": "Update",
-  "已写入 MCP 配置": "MCP configuration saved",
-  "已移除 MCP 配置": "MCP configuration removed"
+  "接入": "Connect",
+  "更新": "Update"
 }
