@@ -1,0 +1,174 @@
+import { useEffect, useState } from "react";
+import { call, type LabInfo, type Snapshot } from "../bridge/client";
+import type { CommandHandler } from "../bridge/commands";
+import { ActionError, useActionError } from "../host/action-error";
+import { getLocale, translate, type MessageValues } from "../i18n";
+import { StatusBadge, type Tone } from "../ui/StatusBadge";
+import { SettingsSection } from "./Section";
+
+const t = (key: string, values?: MessageValues) => translate("host", key, values);
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ["KiB", "MiB", "GiB", "TiB"];
+  let value = bytes / 1024;
+  let index = 0;
+  while (value >= 1024 && index < units.length - 1) {
+    value /= 1024;
+    index += 1;
+  }
+  return `${value.toLocaleString(getLocale(), { maximumFractionDigits: 1 })} ${units[index]}`;
+}
+
+function labStatusView(snapshot: Snapshot | null): { tone: Tone; label: string } {
+  const state = snapshot?.lab?.state;
+  if (state === "ready") return { tone: "ok", label: t("运行中") };
+  if (state === "starting") return { tone: "neutral", label: t("启动中") };
+  if (state === "restarting") return { tone: "attention", label: t("重启中") };
+  return { tone: "neutral", label: t("未启动") };
+}
+
+function pythonStateLabel(state: LabInfo["python_state"]): string {
+  if (state === "ready") return t("已就绪");
+  if (state === "installing") return t("安装中");
+  if (state === "failed") return t("失败");
+  return t("未就绪");
+}
+
+export function LabService({
+  snapshot,
+  busy,
+  trade,
+}: {
+  snapshot: Snapshot | null;
+  busy: boolean;
+  trade: CommandHandler;
+}) {
+  const [labInfo, setLabInfo] = useState<LabInfo | null>(null);
+  const [notice, setNotice] = useState("");
+  const [working, setWorking] = useState(false);
+  const { error, attempt } = useActionError();
+
+  useEffect(() => {
+    let active = true;
+    void call("lab.info", {})
+      .then(result => {
+        if (!active || !result || typeof result !== "object") return;
+        const info = (result as { lab_info?: LabInfo }).lab_info;
+        if (info) setLabInfo(info);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [snapshot?.lab?.state, snapshot?.lab?.pid]);
+
+  const refreshLabInfo = async () => {
+    try {
+      const result = (await call("lab.info", {})) as { lab_info?: LabInfo };
+      if (result?.lab_info) setLabInfo(result.lab_info);
+    } catch {
+      /* Ignore read failure when isolated from native backend. */
+    }
+  };
+
+  const clearCache = async () => {
+    setWorking(true);
+    setNotice("");
+    const ok = await attempt(async () => {
+      await trade("lab.cache.clear");
+      await refreshLabInfo();
+    });
+    setWorking(false);
+    if (ok) {
+      setLabInfo(previous => (previous ? { ...previous, cache_bytes: 0 } : previous));
+      setNotice(t("已清理缓存"));
+    }
+  };
+
+  const restartLab = async () => {
+    setWorking(true);
+    setNotice("");
+    const ok = await attempt(async () => {
+      await trade("lab.restart");
+      await refreshLabInfo();
+    });
+    setWorking(false);
+    if (ok) setNotice(t("已重启 Lab"));
+  };
+
+  const status = labStatusView(snapshot);
+  const actionsDisabled = busy || working;
+
+  return (
+    <SettingsSection
+      title={t("本机研究服务")}
+      badge={<StatusBadge tone={status.tone}>{status.label}</StatusBadge>}
+      actions={
+        <>
+          <button
+            type="button"
+            disabled={actionsDisabled || (labInfo !== null && labInfo.cache_bytes === 0)}
+            onClick={() => void clearCache()}
+          >
+            {t("清理缓存")}
+          </button>
+          <button type="button" disabled={actionsDisabled} onClick={() => void restartLab()}>
+            {t("重启 Lab")}
+          </button>
+        </>
+      }
+    >
+      <dl className="settings-facts">
+        <dt>{t("Python 运行时")}</dt>
+        <dd>
+          <code>
+            {labInfo
+              ? `${labInfo.python_version ? `Python ${labInfo.python_version} · ` : ""}${pythonStateLabel(labInfo.python_state)}`
+              : "—"}
+          </code>
+        </dd>
+        {snapshot?.lab?.pid ? (
+          <>
+            <dt>{t("进程 PID")}</dt>
+            <dd>
+              <code>{snapshot.lab.pid}</code>
+            </dd>
+          </>
+        ) : null}
+        {snapshot?.research_directory && (
+          <>
+            <dt>{t("策略目录")}</dt>
+            <dd>
+              <code>{snapshot.research_directory}</code>
+            </dd>
+          </>
+        )}
+        <dt>{t("数据缓存")}</dt>
+        <dd>
+          <code>{labInfo ? formatBytes(labInfo.cache_bytes) : "—"}</code>
+        </dd>
+        {labInfo?.cache_directory && (
+          <>
+            <dt>{t("缓存目录")}</dt>
+            <dd>
+              <code>{labInfo.cache_directory}</code>
+            </dd>
+          </>
+        )}
+        {snapshot?.lab?.error && (
+          <>
+            <dt>{t("状态")}</dt>
+            <dd className="settings-error-inline">{snapshot.lab.error}</dd>
+          </>
+        )}
+      </dl>
+      {notice && (
+        <p className="settings-feedback" role="status">
+          {notice}
+        </p>
+      )}
+      <ActionError error={error} />
+    </SettingsSection>
+  );
+}

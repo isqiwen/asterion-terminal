@@ -75,7 +75,7 @@ test("the two data pages each configure their own service without counter creden
   );
 });
 
-test("about exposes build diagnostics, fingerprint copy, logs folder, Lab maintenance, shortcuts and licenses", async () => {
+test("about exposes build diagnostics, selectable fingerprint, logs folder and licenses", async () => {
   const snapshot = readySnapshot();
   snapshot.diagnostics.commit = "abc123456789";
   snapshot.diagnostics.log_directory = "/tmp/asterion-test";
@@ -111,18 +111,15 @@ test("about exposes build diagnostics, fingerprint copy, logs folder, Lab mainte
     close: vi.fn(),
   });
 
-  const trade = vi.fn().mockResolvedValue(undefined);
-  render(<Settings snapshot={snapshot} busy={false} trade={trade} initialPage="about" />);
+  render(<Settings snapshot={snapshot} busy={false} trade={vi.fn()} initialPage="about" />);
 
   expect(screen.getByText(`${version.trim()} (abc123456789)`)).toBeTruthy();
   expect(screen.getByText("Linux x64 · Electron 44.4.5 · Chromium 136.0.0")).toBeTruthy();
   expect(screen.getByText("f".repeat(64))).toBeTruthy();
   expect(screen.getByText("/tmp/asterion-test")).toBeTruthy();
-  expect(await screen.findByText("Python 3.12.12 · 已就绪")).toBeTruthy();
-  expect(screen.getByText("2 MiB")).toBeTruthy();
-  expect(screen.getByText("4321")).toBeTruthy();
-
   expect(screen.queryByRole("button", { name: "复制" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "本机研究服务" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "快捷键" })).toBeNull();
 
   fireEvent.click(screen.getByRole("button", { name: "打开本机日志目录" }));
   await waitFor(() => expect(openLogs).toHaveBeenCalledOnce());
@@ -136,15 +133,38 @@ test("about exposes build diagnostics, fingerprint copy, logs folder, Lab mainte
     expect(diagnostic).toContain("Python 3.12.12");
   });
 
+  expect(screen.getByText("第三方开源组件许可")).toBeTruthy();
+  expect(screen.getByText("CodeMirror 6")).toBeTruthy();
+});
+
+test("lab settings page shows runtime, strategy/cache paths and maintenance actions", async () => {
+  const snapshot = readySnapshot();
+  snapshot.research_directory = "/tmp/asterion-test/research";
+  snapshot.lab = { state: "ready", pid: 4321, restarts: 0, error: "" };
+  serveCore(() => ({
+    ...snapshot,
+    lab_info: {
+      cache_directory: "/tmp/asterion-test/lab/data/lab/warehouse-cache",
+      cache_bytes: 2 * 1024 * 1024,
+      python_state: "ready",
+      python_version: "3.12.12",
+    },
+  }));
+  const trade = vi.fn().mockResolvedValue(undefined);
+  render(<Settings snapshot={snapshot} busy={false} trade={trade} initialPage="lab" />);
+
+  expect(screen.getByRole("heading", { name: "研究服务", level: 1 })).toBeTruthy();
+  expect(await screen.findByText("Python 3.12.12 · 已就绪")).toBeTruthy();
+  expect(screen.getByText("4321")).toBeTruthy();
+  expect(screen.getByText("/tmp/asterion-test/research")).toBeTruthy();
+  expect(screen.getByText("2 MiB")).toBeTruthy();
+  expect(screen.getByText("/tmp/asterion-test/lab/data/lab/warehouse-cache")).toBeTruthy();
+
   fireEvent.click(screen.getByRole("button", { name: "清理缓存" }));
   await waitFor(() => expect(trade).toHaveBeenCalledWith("lab.cache.clear"));
 
   fireEvent.click(screen.getByRole("button", { name: "重启 Lab" }));
   await waitFor(() => expect(trade).toHaveBeenCalledWith("lab.restart"));
-
-  expect(screen.getByRole("region", { name: "快捷键" }).textContent).toContain("打开命令面板");
-  expect(screen.getByText("第三方开源组件许可")).toBeTruthy();
-  expect(screen.getByText("CodeMirror 6")).toBeTruthy();
 });
 
 test("preferences toggle alerts and reset persisted layout live", () => {

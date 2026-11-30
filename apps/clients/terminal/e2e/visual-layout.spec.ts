@@ -63,7 +63,7 @@ for (const locale of ["zh-CN", "en-US"]) {
     }
     const settings = await openSettingsWindow(page);
     await settings.setViewportSize({ width: 640, height: 440 });
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 6; i++) {
       await settings.locator(".settings-sidebar nav button").nth(i).click();
       await fits(settings, ".settings-content");
       await expectAccessible(settings, `${locale} settings ${i}`);

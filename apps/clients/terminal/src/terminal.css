@@ -429,3 +429,58 @@ dialog.command-palette[open] {
   padding: 2px var(--space-2);
   font-size: var(--font-size-xs);
 }
+
+dialog.shortcuts-dialog[open] {
+  width: min(560px, calc(100vw - 32px));
+  max-height: min(460px, calc(100vh - 80px));
+  margin-top: min(12vh, 96px);
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.shortcuts-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--line);
+}
+.shortcuts-dialog-head h2 {
+  margin: 0;
+  font-size: var(--font-size-lg);
+  font-weight: 500;
+  color: var(--text-strong);
+}
+.shortcuts-dialog-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--space-2) var(--space-5);
+  list-style: none;
+  margin: 0;
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  overflow-y: auto;
+}
+.shortcuts-dialog-list li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-1) 0;
+  border-bottom: 1px solid var(--line-soft, var(--line));
+  font-size: var(--font-size-body);
+  color: var(--text);
+  min-inline-size: 0;
+}
+.shortcuts-dialog-list kbd {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--canvas);
+  color: var(--text-strong);
+  font-family: var(--font-terminal);
+  font-size: var(--font-size-xs);
+  white-space: nowrap;
+}

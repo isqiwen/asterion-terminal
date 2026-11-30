@@ -233,7 +233,7 @@ function positionSettings(first) {
 }
 let openingSettings = null;
 async function openSettings(category) {
-  if (!["preferences", "market", "warehouse", "trading", "about"].includes(category))
+  if (!["preferences", "market", "warehouse", "trading", "lab", "about"].includes(category))
     throw new Error("Invalid settings category");
   if (openingSettings) await openingSettings;
   if (settings && !settings.isDestroyed()) {

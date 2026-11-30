@@ -49,12 +49,14 @@ export function CommandPalette({
   snapshot,
   navigate,
   openSettings,
+  openShortcuts,
 }: {
   open: boolean;
   onClose: () => void;
   snapshot: Snapshot | null;
   navigate: TerminalContext["navigate"];
   openSettings: (page?: SettingsPage) => void;
+  openShortcuts?: () => void;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -138,15 +140,17 @@ export function CommandPalette({
       defaultRank: 90,
       run: () => openSettings(),
     });
-    list.push({
-      id: "action:shortcuts",
-      category: t("设置"),
-      title: t("快捷键速查"),
-      searchText:
-        `${t("快捷键速查")} ${t("快捷键")} ${t("关于")} shortcuts keyboard hotkeys`.toLowerCase(),
-      defaultRank: 89,
-      run: () => openSettings("about"),
-    });
+    if (openShortcuts) {
+      list.push({
+        id: "action:shortcuts",
+        category: t("设置"),
+        title: t("快捷键速查"),
+        shortcut: "⌘/",
+        searchText: `${t("快捷键速查")} ${t("快捷键")} shortcuts keyboard hotkeys`.toLowerCase(),
+        defaultRank: 89,
+        run: openShortcuts,
+      });
+    }
 
     for (const conn of snapshot?.trading_connections ?? []) {
       if ("error" in conn) continue;
@@ -258,7 +262,7 @@ export function CommandPalette({
       });
     }
     return list;
-  }, [open, snapshot, marketStore, labModules, recentRuns, navigate, openSettings]);
+  }, [open, snapshot, marketStore, labModules, recentRuns, navigate, openSettings, openShortcuts]);
 
   const filtered = useMemo(() => {
     const trimmed = query.trim();

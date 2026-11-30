@@ -3,6 +3,7 @@ import { Icon } from "./ui/Icon";
 import { openSettings, closeSettings, settingsPage, type SettingsPage } from "./settings/window";
 import { LabHeaderActivity } from "./host/components/LabActivityPopover";
 import { CommandPalette } from "./host/components/CommandPalette";
+import { ShortcutsDialog } from "./host/components/ShortcutsDialog";
 import { StatusIndicators } from "./host/components/StatusIndicators";
 import { LabActivityProvider } from "./host/lab-activity";
 import { NotificationCenter, notify, useErrorNotification } from "./host/notifications";
@@ -211,6 +212,7 @@ function TerminalWorkbench({ settingsWindow = false }: { settingsWindow?: boolea
   }, []);
   const [busy, setBusy] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [error, setError] = useState<DisplayError>("");
   // The main window polls the same snapshot and reports core connection errors.
   useErrorNotification(settingsWindow ? undefined : error);
@@ -295,7 +297,14 @@ function TerminalWorkbench({ settingsWindow = false }: { settingsWindow?: boolea
       }
       if (!settingsWindow && event.key.toLowerCase() === "k") {
         event.preventDefault();
+        setShortcutsOpen(false);
         setPaletteOpen(previous => !previous);
+        return;
+      }
+      if (!settingsWindow && event.key === "/") {
+        event.preventDefault();
+        setPaletteOpen(false);
+        setShortcutsOpen(previous => !previous);
         return;
       }
       if (event.key === ",") {
@@ -541,6 +550,7 @@ function TerminalWorkbench({ settingsWindow = false }: { settingsWindow?: boolea
                         snapshot={snapshot}
                         openMarketSettings={() => showSettings("market")}
                         openMarket={() => context.navigate("workspace.market")}
+                        openLabSettings={() => showSettings("lab")}
                         openResearch={() => context.navigate("workspace.lab-strategies")}
                         openRun={id =>
                           context.navigate("workspace.lab-runs", { params: { run: id } })
@@ -581,7 +591,9 @@ function TerminalWorkbench({ settingsWindow = false }: { settingsWindow?: boolea
                   snapshot={snapshot}
                   navigate={context.navigate}
                   openSettings={showSettings}
+                  openShortcuts={() => setShortcutsOpen(true)}
                 />
+                <ShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
               </LabActivityProvider>
             </WarehouseProvider>
           </MarketProvider>

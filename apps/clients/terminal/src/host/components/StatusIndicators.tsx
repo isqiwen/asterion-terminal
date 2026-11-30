@@ -25,6 +25,7 @@ export function StatusIndicators({
   snapshot,
   openMarketSettings,
   openMarket,
+  openLabSettings,
   openResearch,
   openRun,
   openSweep,
@@ -37,6 +38,7 @@ export function StatusIndicators({
   snapshot: Snapshot | null;
   openMarketSettings: () => void;
   openMarket: () => void;
+  openLabSettings?: () => void;
   openResearch?: () => void;
   openRun?: (id: string) => void;
   openSweep?: (id: string) => void;
@@ -173,13 +175,15 @@ export function StatusIndicators({
             starting: ["", "启动中"],
             restarting: ["danger", "重启中"],
           }[lab.state];
-          return openResearch ? (
+          const onClick =
+            lab.state === "restarting" && openLabSettings ? openLabSettings : openResearch;
+          return onClick ? (
             <button
               type="button"
               className="status-item"
               data-tone={tone || undefined}
               title={lab.error || undefined}
-              onClick={openResearch}
+              onClick={onClick}
             >
               {label(t("研究"), state)}
             </button>

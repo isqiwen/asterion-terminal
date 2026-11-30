@@ -9,16 +9,18 @@ import { useState, useEffect, useRef } from "react";
 import { playAlertSound } from "../host/alerts";
 import { resetLayoutPreferences, savePreferences, usePreferences } from "../ui/preferences";
 import { AboutPage } from "./AboutPage";
+import { LabService } from "./LabService";
 import { TradingConnections } from "./TradingConnections";
 import { ServiceConnection } from "./ServiceConnection";
 import type { Snapshot } from "@asterion/desktop-bridge/client";
-// The pages in sidebar order, with the title each shows.
-const pages: [SettingsPage, string, IconName][] = [
+// The pages in sidebar order, grouped into preferences, services, and about.
+const pages: [SettingsPage, string, IconName, boolean?][] = [
   ["preferences", "偏好设置", "sliders"],
-  ["market", "行情服务", "market"],
+  ["market", "行情服务", "market", true],
   ["warehouse", "数据服务", "data"],
   ["trading", "交易服务", "trading"],
-  ["about", "关于", "info"],
+  ["lab", "研究服务", "backtest"],
+  ["about", "关于", "info", true],
 ];
 export function Settings({
   snapshot,
@@ -85,11 +87,11 @@ export function Settings({
           <span>ASTERION</span>
         </div>
         <nav aria-label={t("设置")}>
-          {pages.map(([item, label, icon]) => (
+          {pages.map(([item, label, icon, separated]) => (
             <button
               key={item}
               type="button"
-              className={page === item ? "active" : ""}
+              className={`${page === item ? "active" : ""}${separated ? " settings-nav-separated" : ""}`.trim()}
               aria-current={page === item ? "page" : undefined}
               onClick={() => setPage(item)}
             >
@@ -230,7 +232,8 @@ export function Settings({
         {page === "warehouse" && (
           <ServiceConnection service="warehouse" snapshot={snapshot} busy={busy} trade={trade} />
         )}
-        {page === "about" && <AboutPage snapshot={snapshot} busy={busy} trade={trade} />}
+        {page === "lab" && <LabService snapshot={snapshot} busy={busy} trade={trade} />}
+        {page === "about" && <AboutPage snapshot={snapshot} />}
       </main>
     </div>
   );
