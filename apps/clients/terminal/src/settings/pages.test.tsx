@@ -142,6 +142,42 @@ test("lab settings page shows runtime, strategy/cache paths, concurrency setting
   snapshot.research_directory = "/tmp/asterion-test/research";
   snapshot.lab = { state: "ready", pid: 4321, restarts: 0, error: "" };
   const openResearch = vi.fn().mockResolvedValue(undefined);
+  const mcpStatus = vi.fn().mockResolvedValue([
+    {
+      id: "antigravity",
+      name: "Antigravity",
+      configPath: "/home/test/.gemini/config/mcp_config.json",
+      detected: true,
+      state: "unconfigured",
+      error: "",
+    },
+    {
+      id: "claude",
+      name: "Claude Code",
+      configPath: "/home/test/.claude.json",
+      detected: true,
+      state: "configured",
+      error: "",
+    },
+  ]);
+  const mcpConfigure = vi.fn().mockResolvedValue([
+    {
+      id: "antigravity",
+      name: "Antigravity",
+      configPath: "/home/test/.gemini/config/mcp_config.json",
+      detected: true,
+      state: "configured",
+      error: "",
+    },
+    {
+      id: "claude",
+      name: "Claude Code",
+      configPath: "/home/test/.claude.json",
+      detected: true,
+      state: "configured",
+      error: "",
+    },
+  ]);
   vi.stubGlobal("asterionDesktop", {
     platform: "linux",
     request: vi.fn(),
@@ -149,6 +185,8 @@ test("lab settings page shows runtime, strategy/cache paths, concurrency setting
     openSettings: vi.fn(),
     openLogs: vi.fn(),
     openResearch,
+    mcpStatus,
+    mcpConfigure,
     setTitle: vi.fn(),
     close: vi.fn(),
   });
@@ -159,6 +197,8 @@ test("lab settings page shows runtime, strategy/cache paths, concurrency setting
       cache_bytes: 2 * 1024 * 1024,
       python_state: "ready",
       python_version: "3.12.12",
+      python_executable: "/opt/asterion/python/bin/python3",
+      asterion_root: "/home/test/.local/share/asterion",
     },
   }));
   const trade = vi.fn().mockResolvedValue(undefined);
@@ -189,6 +229,14 @@ test("lab settings page shows runtime, strategy/cache paths, concurrency setting
 
   fireEvent.click(screen.getByRole("button", { name: "重启 Lab" }));
   await waitFor(() => expect(trade).toHaveBeenCalledWith("lab.restart"));
+
+  // External AI MCP integration section shows real python path, toggles formats, and installs client config
+  expect(await screen.findByText("Antigravity")).toBeTruthy();
+  expect(screen.getByText(/\/opt\/asterion\/python\/bin\/python3/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Codex TOML" }));
+  expect(screen.getByText(/\[mcp_servers\."asterion-lab"\]/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "一键接入" }));
+  await waitFor(() => expect(mcpConfigure).toHaveBeenCalledWith("antigravity", "install"));
 });
 
 test("preferences toggle alerts and reset persisted layout live", () => {

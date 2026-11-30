@@ -4,6 +4,7 @@ import { expect, test, vi } from "vitest";
 import { lab } from "../../src/bridge/lab";
 import {
   ResearchSessionDetailSchema,
+  ResearchSessionSummarySchema,
   ResearchSessionsSchema,
 } from "../../src/generated/asterion/lab_pb";
 import type { TerminalContext } from "../../src/host/feature-registry";
@@ -18,31 +19,72 @@ vi.mock("../../src/i18n", async original => ({
     key.replace(/\{(\w+)\}/g, (_, name: string) => String(values?.[name])),
 }));
 
-function makeContext(navigate = vi.fn()): TerminalContext {
+function makeContext(navigate = vi.fn(), openSettings = vi.fn()): TerminalContext {
   return {
     navigate,
     snapshot: () => null,
-    openSettings: vi.fn(),
+    openSettings,
   } as unknown as TerminalContext;
 }
 
-test("shows crisp empty state with copyable MCP command when no sessions exist", async () => {
-  vi.mocked(lab).mockReset();
-  vi.mocked(lab).mockResolvedValue(create(ResearchSessionsSchema, { sessions: [] }) as never);
-
-  const writeText = vi.fn().mockResolvedValue(undefined);
-  Object.defineProperty(navigator, "clipboard", {
-    value: { writeText },
-    configurable: true,
+test("empty state opens lab MCP settings and allows creating a research session", async () => {
+  const created = create(ResearchSessionSummarySchema, {
+    id: "rs-new-1",
+    title: "黑色系展期动量",
+    goal: "探索期限结构",
+    datasetVersion: "abcdef1234567890",
+    holdoutBegin: "2026-01-20",
+    trialBudget: 30,
+    trialsUsed: 0,
+    status: "active",
+    createdMs: BigInt(Date.now()),
+    updatedMs: BigInt(Date.now()),
   });
 
-  render(<AutoResearch {...makeContext()} />);
+  let createdOnce = false;
+  vi.mocked(lab).mockReset();
+  vi.mocked(lab).mockImplementation(async operation => {
+    if (operation?.case === "listResearchSessions") {
+      return create(ResearchSessionsSchema, { sessions: createdOnce ? [created] : [] }) as never;
+    }
+    if (operation?.case === "createResearchSession") {
+      createdOnce = true;
+      return created as never;
+    }
+    if (operation?.case === "getResearchSession") {
+      return create(ResearchSessionDetailSchema, { session: created }) as never;
+    }
+    throw new Error(`unexpected call: ${String(operation?.case)}`);
+  });
+
+  const openSettings = vi.fn();
+  render(<AutoResearch {...makeContext(vi.fn(), openSettings)} />);
 
   expect(await screen.findByText("尚无 AI 自动研究会话")).toBeTruthy();
-  expect(screen.getByText("python3 -I -B -m asterion_lab.mcp")).toBeTruthy();
 
-  fireEvent.click(screen.getByRole("button", { name: "复制" }));
-  await waitFor(() => expect(writeText).toHaveBeenCalledWith("python3 -I -B -m asterion_lab.mcp"));
+  fireEvent.click(screen.getByRole("button", { name: "MCP 接入设置" }));
+  expect(openSettings).toHaveBeenCalledWith("lab");
+
+  fireEvent.click(screen.getByRole("button", { name: "新建会话" }));
+  fireEvent.change(screen.getByLabelText("研究主题"), { target: { value: "黑色系展期动量" } });
+  fireEvent.change(screen.getByLabelText("留出封存起始日"), { target: { value: "2026-01-20" } });
+  fireEvent.change(screen.getByLabelText("试错预算"), { target: { value: "30" } });
+  fireEvent.click(screen.getByRole("button", { name: "创建会话" }));
+
+  await waitFor(() =>
+    expect(lab).toHaveBeenCalledWith({
+      case: "createResearchSession",
+      value: {
+        title: "黑色系展期动量",
+        goal: "",
+        datasetVersion: "",
+        holdoutBegin: "2026-01-20",
+        trialBudget: 30,
+        sessionId: "",
+      },
+    }),
+  );
+  expect(await screen.findByText("0 / 30")).toBeTruthy();
 });
 
 test("renders live fleet, trial budget, graveyard filter, and navigates to Lab reports", async () => {
@@ -163,13 +205,43 @@ test("renders live fleet, trial budget, graveyard filter, and navigates to Lab r
         ],
       }) as never;
     }
+    if (operation?.case === "updateResearchSessionStatus") {
+      return create(ResearchSessionSummarySchema, {
+        ...summary,
+        status: operation.value.status,
+      }) as never;
+    }
     throw new Error(`unexpected call: ${String(operation?.case)}`);
+  });
+
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    value: { writeText },
+    configurable: true,
   });
 
   const navigate = vi.fn();
   render(<AutoResearch {...makeContext(navigate)} />);
 
   expect(await screen.findByText("12 / 50")).toBeTruthy();
+
+  // Copy AI brief includes session ID, pinned dataset version, and sealed holdout boundary
+  fireEvent.click(screen.getByRole("button", { name: "复制给 AI" }));
+  await waitFor(() => {
+    const prompt = writeText.mock.calls.at(-1)?.[0] as string;
+    expect(prompt).toContain("rs-trend-1");
+    expect(prompt).toContain("2026-01-20");
+    expect(prompt).toContain("d8574294");
+  });
+
+  // Pause active session
+  fireEvent.click(screen.getByRole("button", { name: "暂停" }));
+  await waitFor(() =>
+    expect(lab).toHaveBeenCalledWith({
+      case: "updateResearchSessionStatus",
+      value: { sessionId: "rs-trend-1", status: "paused" },
+    }),
+  );
   expect(screen.getByText("d8574294")).toBeTruthy();
   expect(screen.getByText("≥ 2026-01-20")).toBeTruthy();
   expect(screen.getAllByText("redteam-1").length).toBeGreaterThanOrEqual(2);

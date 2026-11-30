@@ -26,6 +26,8 @@ export type LabInfo = {
   cache_bytes: number;
   python_state: "missing" | "installing" | "ready" | "failed";
   python_version: string;
+  python_executable?: string;
+  asterion_root?: string;
 };
 export type UnreadableCtpConnection = { id: string; error: "unreadable" };
 export type TradingConnection = {

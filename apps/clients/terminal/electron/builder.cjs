@@ -40,6 +40,7 @@ module.exports = {
     "diagnostics.cjs",
     "preload.cjs",
     "lab-channel.cjs",
+    "mcp-clients.cjs",
     "package.json",
     { from: "../dist", to: "dist" },
   ],

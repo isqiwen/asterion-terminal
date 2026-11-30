@@ -1555,9 +1555,9 @@ class Service:
                 row["state"] = "running"
             summary(result.runs.add(), row)
 
-    def _open_ledger(self) -> ResearchLedger | None:
+    def _open_ledger(self, *, create: bool = False) -> ResearchLedger | None:
         if self._ledger is None:
-            if not (self.directory / "research_ledger.sqlite").exists():
+            if not create and not (self.directory / "research_ledger.sqlite").exists():
                 return None
             self._ledger = ResearchLedger(self.directory)
         return self._ledger
@@ -1642,3 +1642,33 @@ class Service:
             if ev["accepted"] is not None:
                 entry.accepted = ev["accepted"]
             entry.time_ms = ev["time_ms"]
+
+    async def on_create_research_session(self, request, result):
+        version = request.dataset_version.strip()
+        if not version:
+            version = await self.read(self.data_version, "", ())
+        ledger = self._open_ledger(create=True)
+        assert ledger is not None
+        item = await self.read(
+            lambda: ledger.create_session(
+                title=request.title,
+                dataset_version=version,
+                goal=request.goal,
+                holdout_begin=request.holdout_begin,
+                trial_budget=request.trial_budget or 50,
+                session_id=request.session_id or None,
+            )
+        )
+        self._fill_research_session(result, item)
+
+    async def on_update_research_session_status(self, request, result):
+        ledger = self._open_ledger()
+        if ledger is None:
+            raise ValueError(f"session not found: {request.session_id}")
+        try:
+            item = await self.read(
+                lambda: ledger.update_session_status(request.session_id, request.status)
+            )
+        except KeyError as err:
+            raise ValueError(str(err)) from None
+        self._fill_research_session(result, item)

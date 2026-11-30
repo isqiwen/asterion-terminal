@@ -685,5 +685,20 @@
   "全部事件": "All events",
   "Checker 验收": "Checker runs",
   "Hub 动态": "Hub feed",
-  "暂无审验与协作事件": "No checker or hub events yet"
+  "暂无审验与协作事件": "No checker or hub events yet",
+  "MCP 接入": "MCP setup",
+  "MCP 接入设置": "MCP setup",
+  "新建会话": "New session",
+  "新建研究会话": "New research session",
+  "创建会话": "Create session",
+  "研究主题": "Title",
+  "研究目标": "Goal",
+  "例如：黑色系展期动量探索": "e.g. Ferrous carry momentum exploration",
+  "目标品种、周期与假设方向（可选）": "Target symbols, timeframe, and direction (optional)",
+  "留出封存起始日": "Holdout begin date",
+  "请填写研究主题": "Please enter a session title",
+  "试错预算须为正整数": "Trial budget must be a positive integer",
+  "复制给 AI": "Copy AI brief",
+  "暂停": "Pause",
+  "结束": "Complete"
 }

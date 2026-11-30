@@ -30,22 +30,62 @@
   font-size: var(--font-size-md);
 }
 
-.auto-cmd-bar {
-  display: inline-flex;
-  align-items: center;
+.auto-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: var(--space-2);
-  max-width: 100%;
-  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3);
-  border: 1px solid var(--line);
-  border-radius: var(--control-radius);
-  background: var(--panel);
 }
 
-.auto-cmd-bar code {
+.auto-head-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.auto-dialog {
+  width: min(460px, calc(100vw - 48px));
+  padding: var(--space-5);
+  box-sizing: border-box;
+}
+
+.auto-dialog h2 {
+  margin: 0 0 var(--space-4);
+  font-size: var(--font-size-xl);
   color: var(--text-strong);
-  font-family: var(--font-terminal);
-  font-size: var(--font-size-sm);
-  overflow-wrap: anywhere;
+  font-weight: 500;
+}
+
+.auto-dialog-form {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.auto-dialog-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.auto-dialog-field {
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+  font-size: var(--font-size-xs);
+  min-width: 0;
+}
+
+.auto-dialog-field input {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.auto-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
 }
 
 /* Top telemetry bar */

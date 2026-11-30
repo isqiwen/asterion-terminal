@@ -16,6 +16,12 @@ contextBridge.exposeInMainWorld(
     openLogs: () => ipcRenderer.invoke("asterion:logs"),
     openResearch: () => ipcRenderer.invoke("asterion:research"),
     setPreventSleep: active => ipcRenderer.invoke("asterion:prevent-sleep", active),
+    mcpStatus: () => ipcRenderer.invoke("asterion:mcp-status"),
+    mcpConfigure: (clientId, action) =>
+      ipcRenderer.invoke("asterion:mcp-configure", clientId, action),
+    mcpStatus: () => ipcRenderer.invoke("asterion:mcp-status"),
+    mcpConfigure: (clientId, action) =>
+      ipcRenderer.invoke("asterion:mcp-configure", clientId, action),
     setTitle: title => ipcRenderer.invoke("asterion:title", title),
     close: () => ipcRenderer.invoke("asterion:close"),
   }),

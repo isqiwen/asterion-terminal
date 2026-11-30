@@ -438,6 +438,37 @@ class LedgerAndRedTeamTest(unittest.TestCase):
         self.assertGreater(detail_pb.hypotheses[0].metrics["dsr"], 0.0)
         self.assertGreaterEqual(len(detail_pb.events), 3)
 
+        # Verify Terminal session creation (auto-pinning dataset_version) and status updates over RPC
+        created_pb = asyncio.run(
+            self.service.reply(
+                Request(
+                    id=12,
+                    create_research_session={
+                        "title": "UI created session",
+                        "goal": "Test auto dataset pinning",
+                        "holdout_begin": DAYS[20].isoformat(),
+                        "trial_budget": 25,
+                    },
+                )
+            )
+        ).create_research_session
+        self.assertEqual(created_pb.dataset_version, self.dataset_version)
+        self.assertEqual(created_pb.trial_budget, 25)
+        self.assertEqual(created_pb.status, "active")
+
+        paused_pb = asyncio.run(
+            self.service.reply(
+                Request(
+                    id=13,
+                    update_research_session_status={
+                        "session_id": created_pb.id,
+                        "status": "paused",
+                    },
+                )
+            )
+        ).update_research_session_status
+        self.assertEqual(paused_pb.status, "paused")
+
 
 if __name__ == "__main__":
     unittest.main()

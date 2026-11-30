@@ -4,7 +4,7 @@ Lab 通过标准 MCP stdio 协议（`asterion_lab.mcp`）作为外部 AI 助手�
 
 ## 接入方式
 
-使用随 Terminal 准备的内置 Python 运行时启动 MCP 服务（Linux 示例，macOS 根路径为 `~/Library/Application Support/Asterion`）：
+在 Terminal 的 **「设置 → 研究服务 → 外部 AI 接入（MCP）」** 中，可直接一键写入或移除本机 Antigravity（`~/.gemini/config/mcp_config.json`）、Claude Code（`~/.claude.json`）与 Codex（`~/.codex/config.toml`）的 MCP 配置，也可复制自动填入本机内置 Python 绝对路径的 JSON / TOML 配置片段供其他 MCP 客户端使用：
 
 ```json
 {
@@ -17,7 +17,7 @@ Lab 通过标准 MCP stdio 协议（`asterion_lab.mcp`）作为外部 AI 助手�
 }
 ```
 
-开发环境下可直接指向仓库 `build/electron-resources/python/bin/python3`，并由 `PYTHONPATH` 注入 `apps/services/lab`、`apps/services/common/python`、`build/Debug/generated-python` 与 `build/Debug/engine-python`。
+内置 Python 运行时已在 `site-packages` 中写入源码路径指针（`.pth`），无论安装版还是开发环境均无需手工配置 `PYTHONPATH`。在 Terminal 的 **「研究 → 自动研究」** 中可先由人工新建研究会话（锁定当前固定数据版本、留出封存起始日与试错预算），再点「复制给 AI」把会话边界和流程指令粘贴到外部 AI 助手启动执行，也可随时暂停或结束会话。
 
 当 Terminal 处于运行状态时，`asterion_lab.mcp` 会自动经 `<根>/lab/endpoint.json`（权限 `0600`）复用同一活跃 Lab 进程，所有运行记录与进度实时显示在 Terminal 中；Terminal 关闭时自动回退为无头本地实例，仍共享同一 `<根>/lab/data/` 目录。
 

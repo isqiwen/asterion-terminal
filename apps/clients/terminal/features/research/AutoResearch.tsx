@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { lab } from "../../src/bridge/lab";
 import type {
   ResearchEvent,
@@ -9,7 +9,8 @@ import type {
 import { ActionError, useActionError } from "../../src/host/action-error";
 import type { TerminalContext } from "../../src/host/feature-registry";
 import { useSequentialPoll } from "../../src/host/polling";
-import { type MessageValues, translate } from "../../src/i18n";
+import { getLocale, type MessageValues, translate } from "../../src/i18n";
+import { backdropDismiss, useModalDialog } from "../../src/ui/dialog";
 import { StatusBadge, type Tone } from "../../src/ui/StatusBadge";
 import { Tag } from "../../src/ui/Tag";
 import "./auto-research.css";
@@ -17,8 +18,38 @@ import "./auto-research.css";
 const t = (key: string, values?: MessageValues) =>
   translate("asterion.terminal.research", key, values);
 
-const MCP_LAUNCH_CMD = "python3 -I -B -m asterion_lab.mcp";
 const POLL_MS = 2500;
+
+function buildAiBrief(session: ResearchSessionSummary): string {
+  const remaining = Math.max(0, session.trialBudget - session.trialsUsed);
+  const english = getLocale() === "en-US";
+  if (english) {
+    return [
+      `Continue Asterion Lab research session \`${session.id}\` (${session.title}) via the \`asterion-lab\` MCP server.`,
+      session.goal ? `Goal: ${session.goal}` : "",
+      `Pinned dataset_version: ${session.datasetVersion}`,
+      session.holdoutBegin
+        ? `Sealed holdout_begin: ${session.holdoutBegin} (keep all exploration strictly before this date; use allow_holdout=true only for final lab_red_team_audit).`
+        : "",
+      `Trial budget: ${session.trialsUsed}/${session.trialBudget} used (${remaining} remaining).`,
+      `Workflow: call ledger_search_graveyard first, update seat states via ledger_update_seat, advance hypotheses through Thinker -> Barrier (lab_barrier_check) -> Builder (lab_run_backtest / lab_run_sweep) -> Red Team (lab_red_team_audit), and record every rejected idea in Graveyard with failure_tags.`,
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+  return [
+    `通过 \`asterion-lab\` MCP 接入并推进研究会话 \`${session.id}\`（${session.title}）。`,
+    session.goal ? `研究目标：${session.goal}` : "",
+    `固定数据版本：${session.datasetVersion}`,
+    session.holdoutBegin
+      ? `留出封存边界：${session.holdoutBegin}（所有探索任务必须严格早于该日期，仅最终红队审计允许传 allow_holdout=true）。`
+      : "",
+    `试错预算：已用 ${session.trialsUsed} / ${session.trialBudget}（剩余 ${remaining} 次）。`,
+    `流程要求：先查 ledger_search_graveyard 避开历史死路，通过 ledger_update_seat 实时上报席位状态，严格按 Thinker → Barrier（lab_barrier_check）→ Builder（lab_run_backtest / lab_run_sweep）→ Red Team（lab_red_team_audit）推进，所有证伪假设必须带 failure_tags 写入墓地。`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
 
 const FUNNEL_STAGES = [
   "proposed",
@@ -126,6 +157,121 @@ function formatMetricBadge(key: string, value: number): string {
   return `${labels[key] ?? key.toUpperCase()} ${value.toFixed(2)}`;
 }
 
+function NewSessionDialog({
+  onClose,
+  onCreated,
+}: {
+  onClose: () => void;
+  onCreated: (session: ResearchSessionSummary) => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [title, setTitle] = useState("");
+  const [goal, setGoal] = useState("");
+  const [holdoutBegin, setHoldoutBegin] = useState("");
+  const [trialBudget, setTrialBudget] = useState("50");
+  const [saving, setSaving] = useState(false);
+  const acted = useActionError();
+
+  useModalDialog(ref, true);
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    const cleanTitle = title.trim();
+    if (!cleanTitle) {
+      acted.fail(new Error(t("请填写研究主题")));
+      return;
+    }
+    const budget = Number.parseInt(trialBudget, 10);
+    if (!Number.isFinite(budget) || budget < 1) {
+      acted.fail(new Error(t("试错预算须为正整数")));
+      return;
+    }
+    setSaving(true);
+    let created: ResearchSessionSummary | null = null;
+    const ok = await acted.attempt(async () => {
+      created = await lab({
+        case: "createResearchSession",
+        value: {
+          title: cleanTitle,
+          goal: goal.trim(),
+          datasetVersion: "",
+          holdoutBegin: holdoutBegin.trim(),
+          trialBudget: budget,
+          sessionId: "",
+        },
+      });
+    });
+    setSaving(false);
+    if (ok && created) onCreated(created);
+  };
+
+  return (
+    <dialog
+      ref={ref}
+      className="auto-dialog"
+      aria-labelledby="auto-new-session-title"
+      onCancel={event => {
+        event.preventDefault();
+        if (!saving) onClose();
+      }}
+      onClick={backdropDismiss(onClose, saving)}
+    >
+      <h2 id="auto-new-session-title">{t("新建研究会话")}</h2>
+      <form className="auto-dialog-form" onSubmit={event => void submit(event)}>
+        <label className="auto-dialog-field">
+          {t("研究主题")}
+          <input
+            type="text"
+            required
+            placeholder={t("例如：黑色系展期动量探索")}
+            value={title}
+            onChange={e => setTitle(e.target.value)}
+          />
+        </label>
+        <label className="auto-dialog-field">
+          {t("研究目标")}
+          <input
+            type="text"
+            placeholder={t("目标品种、周期与假设方向（可选）")}
+            value={goal}
+            onChange={e => setGoal(e.target.value)}
+          />
+        </label>
+        <div className="auto-dialog-grid">
+          <label className="auto-dialog-field">
+            {t("留出封存起始日")}
+            <input
+              type="text"
+              placeholder="YYYY-MM-DD"
+              value={holdoutBegin}
+              onChange={e => setHoldoutBegin(e.target.value)}
+            />
+          </label>
+          <label className="auto-dialog-field">
+            {t("试错预算")}
+            <input
+              type="number"
+              min={1}
+              max={10000}
+              value={trialBudget}
+              onChange={e => setTrialBudget(e.target.value)}
+            />
+          </label>
+        </div>
+        <ActionError error={acted.error} />
+        <div className="auto-dialog-actions">
+          <button type="button" disabled={saving} onClick={onClose}>
+            {t("取消")}
+          </button>
+          <button type="submit" className="primary" disabled={saving}>
+            {t("创建会话")}
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
+}
+
 // Read-only real-time observatory for external AI research sessions running against Lab.
 export function AutoResearch(context: TerminalContext) {
   const [sessions, setSessions] = useState<ResearchSessionSummary[] | null>(null);
@@ -135,7 +281,10 @@ export function AutoResearch(context: TerminalContext) {
   const [feedFilter, setFeedFilter] = useState<FeedFilter>("all");
   const [search, setSearch] = useState("");
   const [selectedHypId, setSelectedHypId] = useState<string>("");
-  const [copiedCmd, setCopiedCmd] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [updatingStatus, setUpdatingStatus] = useState(false);
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const acted = useActionError();
 
   const refresh = useCallback(
@@ -170,24 +319,45 @@ export function AutoResearch(context: TerminalContext) {
     [selectedId, acted],
   );
 
-  useSequentialPoll(refresh, POLL_MS, true, [selectedId]);
+  useSequentialPoll(refresh, POLL_MS, true, [selectedId, reloadNonce]);
 
   useEffect(() => {
-    if (!copiedCmd) return;
-    const timer = window.setTimeout(() => setCopiedCmd(false), 1800);
+    if (!copiedPrompt) return;
+    const timer = window.setTimeout(() => setCopiedPrompt(false), 1800);
     return () => window.clearTimeout(timer);
-  }, [copiedCmd]);
+  }, [copiedPrompt]);
 
-  const copyCommand = async () => {
+  const session = detail?.session ?? sessions?.find(s => s.id === selectedId) ?? null;
+
+  const copyPrompt = async () => {
+    if (!session) return;
     try {
-      await navigator.clipboard.writeText(MCP_LAUNCH_CMD);
-      setCopiedCmd(true);
+      await navigator.clipboard.writeText(buildAiBrief(session));
+      setCopiedPrompt(true);
     } catch {
-      // Clipboard may be unavailable in headless contexts; keep silent.
+      /* Clipboard may be unavailable in headless contexts. */
     }
   };
 
-  const session = detail?.session ?? sessions?.find(s => s.id === selectedId) ?? null;
+  const changeStatus = async (status: "active" | "paused" | "completed") => {
+    if (!session) return;
+    setUpdatingStatus(true);
+    const ok = await acted.attempt(async () => {
+      await lab({
+        case: "updateResearchSessionStatus",
+        value: { sessionId: session.id, status },
+      });
+    });
+    setUpdatingStatus(false);
+    if (ok) setReloadNonce(n => n + 1);
+  };
+
+  const handleCreated = (created: ResearchSessionSummary) => {
+    setCreating(false);
+    setSelectedId(created.id);
+    setSelectedHypId("");
+    setReloadNonce(n => n + 1);
+  };
 
   const latestChecker = useMemo<ResearchEvent | null>(() => {
     if (!detail) return null;
@@ -250,13 +420,18 @@ export function AutoResearch(context: TerminalContext) {
         <ActionError error={acted.error} />
         <div className="auto-empty">
           <p className="auto-empty-status">{t("尚无 AI 自动研究会话")}</p>
-          <div className="auto-cmd-bar">
-            <code>{MCP_LAUNCH_CMD}</code>
-            <button type="button" onClick={copyCommand}>
-              {copiedCmd ? t("已复制") : t("复制")}
+          <div className="auto-empty-actions">
+            <button type="button" className="primary" onClick={() => setCreating(true)}>
+              {t("新建会话")}
+            </button>
+            <button type="button" onClick={() => context.openSettings("lab")}>
+              {t("MCP 接入设置")}
             </button>
           </div>
         </div>
+        {creating && (
+          <NewSessionDialog onClose={() => setCreating(false)} onCreated={handleCreated} />
+        )}
       </section>
     );
   }
@@ -308,6 +483,48 @@ export function AutoResearch(context: TerminalContext) {
                 <span className="auto-live-dot" data-live={isLive ? "true" : "false"} />
                 {isLive ? "LIVE" : formatRelative(session.updatedMs)}
               </span>
+              <div className="auto-head-actions">
+                <button type="button" onClick={() => setCreating(true)}>
+                  {t("新建会话")}
+                </button>
+                <button type="button" onClick={() => void copyPrompt()}>
+                  {copiedPrompt ? t("已复制") : t("复制给 AI")}
+                </button>
+                {session.status === "active" && (
+                  <button
+                    type="button"
+                    disabled={updatingStatus}
+                    onClick={() => void changeStatus("paused")}
+                  >
+                    {t("暂停")}
+                  </button>
+                )}
+                {session.status === "paused" && (
+                  <button
+                    type="button"
+                    disabled={updatingStatus}
+                    onClick={() => void changeStatus("active")}
+                  >
+                    {t("恢复")}
+                  </button>
+                )}
+                {session.status !== "completed" && (
+                  <button
+                    type="button"
+                    disabled={updatingStatus}
+                    onClick={() => void changeStatus("completed")}
+                  >
+                    {t("结束")}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="lab-link"
+                  onClick={() => context.openSettings("lab")}
+                >
+                  {t("MCP 接入")}
+                </button>
+              </div>
             </div>
 
             <div className="auto-kpis">
@@ -679,6 +896,9 @@ export function AutoResearch(context: TerminalContext) {
             </div>
           </div>
         </>
+      )}
+      {creating && (
+        <NewSessionDialog onClose={() => setCreating(false)} onCreated={handleCreated} />
       )}
     </section>
   );

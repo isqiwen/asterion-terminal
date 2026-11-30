@@ -6,6 +6,7 @@ import type { CommandHandler } from "../bridge/commands";
 import type { Snapshot } from "../bridge/client";
 import type { DisplayError } from "../i18n/errors";
 import type { LanguageResources } from "../i18n";
+import type { SettingsPage } from "../settings/window";
 
 // What every workspace of a feature receives. Reads go through `query`;
 // anything that acts goes through `trade`.
@@ -16,7 +17,7 @@ export type TerminalContext = {
   workspacePage?: string;
   workspaceParams?: Readonly<Record<string, string>>;
   navigate: (id: string, options?: { page?: string; params?: Record<string, string> }) => void;
-  openSettings: (page?: "preferences" | "market" | "warehouse" | "trading") => void;
+  openSettings: (page?: SettingsPage) => void;
   trade: CommandHandler;
 };
 // A built-in feature: its workspaces and language resources.

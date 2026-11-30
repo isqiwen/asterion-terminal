@@ -45,6 +45,8 @@ message Request {
     FactorBatch start_factor_batch = 59;
     ListResearchSessions list_research_sessions = 60;
     GetResearchSession get_research_session = 61;
+    CreateResearchSession create_research_session = 62;
+    UpdateResearchSessionStatus update_research_session_status = 63;
   }
 }
 
@@ -87,6 +89,8 @@ message Response {
     common.Empty start_factor_batch = 59;
     ResearchSessions list_research_sessions = 60;
     ResearchSessionDetail get_research_session = 61;
+    ResearchSessionSummary create_research_session = 62;
+    ResearchSessionSummary update_research_session_status = 63;
   }
 }
 
@@ -716,6 +720,21 @@ message ListResearchSessions {
 message GetResearchSession {
   string session_id = 1;
   uint32 event_limit = 2;
+}
+
+message CreateResearchSession {
+  string title = 1;
+  string goal = 2;
+  // Empty pins the current Warehouse research dataset version automatically.
+  string dataset_version = 3;
+  string holdout_begin = 4;
+  uint32 trial_budget = 5;
+  string session_id = 6;
+}
+
+message UpdateResearchSessionStatus {
+  string session_id = 1;
+  string status = 2;
 }
 
 message ResearchSessionSummary {

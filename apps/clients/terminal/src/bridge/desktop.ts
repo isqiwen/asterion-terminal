@@ -3,6 +3,14 @@ export interface MarketWatchBatch {
   online: boolean;
   error: string;
 }
+export interface McpClientStatus {
+  id: "antigravity" | "claude" | "codex";
+  name: string;
+  configPath: string;
+  detected: boolean;
+  state: "configured" | "outdated" | "unconfigured" | "error";
+  error: string;
+}
 export interface DesktopBridge {
   readonly platform: string;
   readonly arch?: string;
@@ -14,6 +22,11 @@ export interface DesktopBridge {
   openLogs(): Promise<void>;
   openResearch?(): Promise<void>;
   setPreventSleep?(active: boolean): Promise<void>;
+  mcpStatus?(): Promise<McpClientStatus[]>;
+  mcpConfigure?(
+    clientId: McpClientStatus["id"],
+    action: "install" | "uninstall",
+  ): Promise<McpClientStatus[]>;
   setTitle(title: string): Promise<void>;
   close(): Promise<void>;
 }

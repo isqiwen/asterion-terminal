@@ -143,7 +143,8 @@ test(
     await page.goto("/");
     await openView(page, "autoResearch");
     await expect(page.getByText("尚无 AI 自动研究会话")).toBeVisible({ timeout: 15000 });
-    await expect(page.getByText("python3 -I -B -m asterion_lab.mcp")).toBeVisible();
+    await expect(page.getByRole("button", { name: "新建会话" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "MCP 接入设置" })).toBeVisible();
 
     // Drive the real MCP stdio server against Terminal's live Lab Unix socket (endpoint.json).
     const mcpDriver = `

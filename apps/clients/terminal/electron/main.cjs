@@ -18,6 +18,7 @@ const os = require("node:os");
 const { diagnostics, processCrashReports } = require("./diagnostics.cjs");
 const { pathToFileURL } = require("node:url");
 const { labChannel } = require("./lab-channel.cjs");
+const mcpClients = require("./mcp-clients.cjs");
 const root = path.resolve(__dirname, "../../../..");
 const devUrl = !app.isPackaged ? process.env.ASTERION_DEV_URL : undefined;
 if (devUrl && !/^http:\/\/127\.0\.0\.1:\d+$/.test(devUrl))
@@ -411,6 +412,28 @@ app
       authorized(event);
       if (typeof active !== "boolean") throw new Error("Invalid power save request");
       setPreventSleep(active);
+    });
+    const mcpRuntimeOptions = async () => {
+      const reply = JSON.parse(
+        await native.request(JSON.stringify({ version: 1, method: "lab.info", params: {} })),
+      );
+      if (reply.error) throw new Error(reply.error.message);
+      const info = reply.result.lab_info || {};
+      return {
+        pythonExecutable: typeof info.python_executable === "string" ? info.python_executable : "",
+        asterionRoot: typeof info.asterion_root === "string" ? info.asterion_root : "",
+      };
+    };
+    ipcMain.handle("asterion:mcp-status", async event => {
+      authorized(event);
+      return mcpClients.listClientStatuses(await mcpRuntimeOptions());
+    });
+    ipcMain.handle("asterion:mcp-configure", async (event, clientId, action) => {
+      authorized(event);
+      if (typeof clientId !== "string" || typeof action !== "string") {
+        throw new Error("Invalid MCP configuration request");
+      }
+      return mcpClients.configureClient(clientId, action, await mcpRuntimeOptions());
     });
     ipcMain.handle("asterion:close", event => authorized(event).close());
     ipcMain.handle("asterion:title", (event, title) => {

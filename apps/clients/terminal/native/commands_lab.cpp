@@ -31,6 +31,7 @@ void Application::Impl::register_lab_commands()
     };
     const auto lab_info = [this](std::uint64_t cache_bytes) {
         const auto prepared = environment_path("ASTERION_PYTHON");
+        const auto interpreter = python();
         return json{
             {"cache_directory", LabSupervisor::cache_directory().string()},
             {"cache_bytes", cache_bytes},
@@ -38,7 +39,9 @@ void Application::Impl::register_lab_commands()
                 prepared ? std::string{"ready"}
                          : python_runtime.status().at("state").get<std::string>()},
             {"python_version",
-                prepared ? prepared_python_version(*prepared) : python_runtime.version()}
+                prepared ? prepared_python_version(*prepared) : python_runtime.version()},
+            {"python_executable", interpreter ? interpreter->string() : std::string{}},
+            {"asterion_root", asterion_root().string()}
         };
     };
     command("runtime.python.status", [this, runtime](const json& p) -> PolledTask<Response> {

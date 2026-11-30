@@ -295,5 +295,17 @@
   "运行研究任务时阻止系统休眠": "Keep awake during research tasks",
   "开源许可": "Open-source licenses",
   "第三方开源组件许可": "Third-party open-source licenses",
-  "自动研究": "Auto Research"
+  "自动研究": "Auto Research",
+  "外部 AI 接入（MCP）": "External AI Integration (MCP)",
+  "已接入": "Connected",
+  "路径已变更": "Path changed",
+  "配置异常": "Config error",
+  "未接入": "Not configured",
+  "一键接入": "Connect",
+  "更新配置": "Update",
+  "已写入 MCP 配置": "MCP configuration saved",
+  "已移除 MCP 配置": "MCP configuration removed",
+  "已复制 MCP 配置": "MCP configuration copied",
+  "配置格式": "Config format",
+  "复制配置": "Copy config"
 }
