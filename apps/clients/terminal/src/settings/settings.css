@@ -303,36 +303,6 @@
   justify-content: flex-end;
   gap: var(--space-2);
 }
-.settings-client-pin {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--line);
-  border-radius: var(--control-radius);
-  background: var(--pane);
-  color: var(--muted);
-  font-size: var(--font-size-aux);
-  min-width: 0;
-}
-.settings-client-pin > span {
-  flex: none;
-}
-.settings-client-pin > code {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-strong);
-  font-size: var(--font-size-xs);
-}
-.settings-client-pin > button {
-  flex: none;
-  min-height: 24px;
-  padding: 0 var(--space-2);
-  font-size: var(--font-size-aux);
-}
 .settings-dialog fieldset {
   border: 0;
   margin: 0;

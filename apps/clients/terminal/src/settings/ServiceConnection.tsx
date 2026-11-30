@@ -3,12 +3,7 @@ import type { CommandCall, CommandHandler } from "../bridge/commands";
 import type { Snapshot } from "../bridge/client";
 import { translate } from "../i18n";
 import { SettingsSection } from "./Section";
-import {
-  ClientFingerprintCopy,
-  ServiceFacts,
-  ServiceStatusBadge,
-  useServiceBuild,
-} from "./ServiceFacts";
+import { ServiceFacts, ServiceStatusBadge, useServiceBuild } from "./ServiceFacts";
 import { ActionError, useActionError } from "../host/action-error";
 import { asDisplayError, type DisplayError } from "../i18n/errors";
 const t = (key: string) => translate("host", key);
@@ -125,7 +120,6 @@ export function ServiceConnection({
             }
           }}
         >
-          <ClientFingerprintCopy fingerprint={snapshot?.client_fingerprint} />
           <fieldset disabled={busy} className="futures-fields">
             <label>
               {t("主机地址")}
