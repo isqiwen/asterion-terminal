@@ -175,7 +175,9 @@ export function WarehouseProvider({
         : { key: endpoint, activity: null, nextTaskId: "" },
     [endpoint, state],
   );
-  useErrorNotification(current.error, "asterion.terminal.data-workbench");
+  useErrorNotification(current.error, "asterion.terminal.data-workbench", "error", {
+    dismissOnRecover: true,
+  });
   const seen = useRef<{ key: string; ids: Set<string> | null }>({ key: endpoint, ids: null });
   const seenActive = useRef<{ key: string; ids: Set<string> }>({
     key: endpoint,

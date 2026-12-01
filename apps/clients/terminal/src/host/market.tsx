@@ -352,7 +352,7 @@ export function MarketProvider({
   }, [active]);
   const namespace = "asterion.terminal.futures-market";
   const inSession = isMarketSessionOpen();
-  useErrorNotification(openError, namespace);
+  useErrorNotification(openError, namespace, "error", { dismissOnRecover: true });
   const feed = view?.board.feed;
   const feedDiagnostic =
     feed?.error || (feed?.ctpError ? `CTP market rejected: ${feed.ctpError}` : "");
@@ -535,7 +535,9 @@ export function useMarketStatus(online: boolean): Status | null {
   const [error, setError] = useState<DisplayError>();
   const pending = useRef(false);
   const epoch = useRef(0);
-  useErrorNotification(error, "asterion.terminal.futures-market");
+  useErrorNotification(error, "asterion.terminal.futures-market", "error", {
+    dismissOnRecover: true,
+  });
   const read = () => {
     if (!online || pending.current) return;
     pending.current = true;
@@ -610,6 +612,8 @@ export function useMarketMinutes(market: MarketView, row: QuoteRow) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [exchange, symbol, generation, online]);
   useIntervalPoll(load, online ? 3000 : null, [exchange, symbol, generation, online]);
-  useErrorNotification(error, "asterion.terminal.futures-market");
+  useErrorNotification(error, "asterion.terminal.futures-market", "error", {
+    dismissOnRecover: true,
+  });
   return { series, error };
 }

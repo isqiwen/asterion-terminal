@@ -1094,6 +1094,29 @@ TEST(RpcClient, DistinguishesConnectionTlsStreamAndCommandFailures)
             auto pending = unregistered.request("ping", 1s);
             expect_error(pending, unregistered, "RPC client certificate rejected by server");
         }
+        // A silent TCP peer during TLS handshake still respects a shorter caller deadline.
+        {
+            asio::io_context silent_io;
+            asio::ip::tcp::acceptor acceptor(silent_io, {asio::ip::make_address("127.0.0.1"), 0});
+            const auto silent_port = acceptor.local_endpoint().port();
+            asio::ip::tcp::socket accepted(silent_io);
+            acceptor.async_accept(accepted, [](asio::error_code) {});
+            std::jthread accept_thread([&](std::stop_token token) {
+                std::stop_callback stop_io(token, [&] {
+                    silent_io.stop();
+                });
+                silent_io.run();
+            });
+            ipc::RpcClient silent_client(
+                "127.0.0.1",
+                silent_port,
+                identity("client", "server"),
+                1,
+                PayloadBudget{128 * 1024 * 1024});
+            auto pending =
+                silent_client.request("ping", 1s, std::chrono::steady_clock::now() + 80ms);
+            expect_error(pending, silent_client, "RPC TLS handshake timed out");
+        }
     }
 
     // Silent server distinguishes stream frame timeout, read-only timeout and mutating timeout.

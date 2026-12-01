@@ -289,6 +289,8 @@ struct RpcClient::Impl
                                     return;
                                 if constexpr (std::is_same_v<Stream, Tls>) {
                                     self->phase = Phase::handshaking;
+                                    // Match RpcHost::Options::handshake (10 s) so slow remote mTLS links finish.
+                                    self->deadline(10s);
                                     self->stream.async_handshake(
                                         asio::ssl::stream_base::client,
                                         [self](asio::error_code error) {

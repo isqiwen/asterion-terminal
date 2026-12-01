@@ -30,6 +30,7 @@ type Entry = {
   onClick?: () => void;
   // The same message repeated in a row is one entry.
   count: number;
+  transient?: boolean;
 };
 const identity = (error: DisplayError) =>
   error instanceof BackendError
@@ -37,6 +38,8 @@ const identity = (error: DisplayError) =>
     : error instanceof Error
       ? error.message
       : error;
+const entryKey = (namespace: string, severity: Severity, error: DisplayError) =>
+  `${namespace}: ${severity}: ${identity(error)}`;
 
 // Where a message comes from, by the namespace its text is translated in.
 const sources: Record<string, string> = {
@@ -58,14 +61,18 @@ const publish = () => {
   listeners.forEach(listener => listener());
 };
 
-// Reports an error or a warning of this Terminal run to the notification
-// centre in the status bar. Nothing is kept beyond the run.
-export function notify(
+function post(
   error: unknown,
-  options: { namespace?: string; severity?: Severity; onClick?: () => void } = {},
+  options: {
+    namespace?: string;
+    severity?: Severity;
+    onClick?: () => void;
+    transient?: boolean;
+  } = {},
 ) {
   const namespace = options.namespace ?? "host";
   const severity = options.severity ?? "error";
+  const transient = Boolean(options.transient);
   const shown = asDisplayError(error);
   if (new URLSearchParams(location.search).get("screen") === "settings") {
     const channel = new BroadcastChannel(channelName);
@@ -83,6 +90,7 @@ export function notify(
     last &&
     last.namespace === namespace &&
     last.severity === severity &&
+    Boolean(last.transient) === transient &&
     identity(last.error) === identity(shown)
   )
     entries[entries.length - 1] = {
@@ -102,9 +110,28 @@ export function notify(
       namespace,
       onClick: options.onClick,
       count: 1,
+      transient,
     });
   entries.splice(0, Math.max(0, entries.length - KEPT));
   publish();
+}
+
+function dismissTransient(keys: Set<string>) {
+  const remaining = entries.filter(
+    entry => !(entry.transient && keys.has(entryKey(entry.namespace, entry.severity, entry.error))),
+  );
+  if (remaining.length === entries.length) return;
+  entries = remaining;
+  publish();
+}
+
+// Reports an error or a warning of this Terminal run to the notification
+// centre in the status bar. Nothing is kept beyond the run.
+export function notify(
+  error: unknown,
+  options: { namespace?: string; severity?: Severity; onClick?: () => void } = {},
+) {
+  post(error, options);
 }
 
 // undefined means a read or reconnect is pending; only a successful read clears the failure.
@@ -112,14 +139,30 @@ export function useErrorNotification(
   error: DisplayError | undefined,
   namespace = "host",
   severity: Severity = "error",
+  options?: { dismissOnRecover?: boolean },
 ) {
+  const dismissOnRecover = options?.dismissOnRecover ?? false;
   const reported = useRef("");
+  const transientKeys = useRef(new Set<string>());
   useEffect(() => {
     if (error === undefined || isDeselectedService(error)) return;
-    const key = error ? `${namespace}: ${severity}: ${identity(error)}` : "";
-    if (key && key !== reported.current) notify(error, { namespace, severity });
+    if (!error) {
+      if (dismissOnRecover && transientKeys.current.size) {
+        dismissTransient(transientKeys.current);
+        transientKeys.current.clear();
+      }
+      reported.current = "";
+      return;
+    }
+    const key = entryKey(namespace, severity, error);
+    if (key !== reported.current) {
+      const transient =
+        dismissOnRecover && error instanceof BackendError && error.code === "unavailable";
+      post(error, { namespace, severity, transient });
+      if (transient) transientKeys.current.add(key);
+    }
     reported.current = key;
-  }, [error, namespace, severity]);
+  }, [error, namespace, severity, dismissOnRecover]);
 }
 
 function useEntries() {
