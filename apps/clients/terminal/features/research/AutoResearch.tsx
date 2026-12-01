@@ -144,6 +144,13 @@ function formatClock(ms: bigint): string {
   return new Date(n).toLocaleTimeString(undefined, { hour12: false });
 }
 
+function formatElapsed(startedMs: number, nowMs: number): string {
+  const sec = Math.max(0, Math.floor((nowMs - startedMs) / 1000));
+  const min = Math.floor(sec / 60);
+  const rem = sec % 60;
+  return `${min}:${String(rem).padStart(2, "0")}`;
+}
+
 function resolveDefaultRunner(
   runners: AiRunnerInfo[],
   preferred: "" | AiRunnerId | undefined,
@@ -433,6 +440,13 @@ export function AutoResearch(context: TerminalContext) {
     () => Object.values(aiRuns).some(run => run.state === "running"),
     [aiRuns],
   );
+  const [clockMs, setClockMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (!anyRunnerActive) return;
+    setClockMs(Date.now());
+    const timer = window.setInterval(() => setClockMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [anyRunnerActive]);
   useLayoutEffect(() => {
     if (!anyRunnerActive) return;
     const guard = (event: BeforeUnloadEvent) => {
@@ -1135,6 +1149,19 @@ export function AutoResearch(context: TerminalContext) {
   );
   const topicRun = topic ? (aiRuns[topic.id] ?? null) : null;
   const topicRunnerRunning = topicRun?.state === "running";
+  const topicElapsed =
+    topicRunnerRunning && topicRun ? formatElapsed(topicRun.startedMs, clockMs) : "";
+  const openTopicLog =
+    topicRun?.logPath && canOpenLogs
+      ? () => {
+          const bridge = desktop();
+          const opener =
+            typeof bridge.aiOpenLog === "function"
+              ? () => bridge.aiOpenLog!(topicRun.topicId)
+              : () => bridge.openLogs();
+          void opener().catch(() => {});
+        }
+      : undefined;
   const isLive = Boolean(
     topicRunnerRunning || (topic && topic.status === "active" && topic.seatsActive > 0),
   );
@@ -1372,19 +1399,9 @@ export function AutoResearch(context: TerminalContext) {
                         ? topicRun.error || t("失败")
                         : t("本轮执行已结束")}
                   </span>
-                  {topicRun.logPath && canOpenLogs && (
-                    <button
-                      type="button"
-                      className="lab-link"
-                      onClick={() => {
-                        const bridge = desktop();
-                        const opener =
-                          typeof bridge.aiOpenLog === "function"
-                            ? () => bridge.aiOpenLog!(topicRun.topicId)
-                            : () => bridge.openLogs();
-                        void opener().catch(() => {});
-                      }}
-                    >
+                  {topicElapsed && <span className="auto-runner-elapsed">{topicElapsed}</span>}
+                  {openTopicLog && (
+                    <button type="button" className="lab-link" onClick={openTopicLog}>
                       {t("日志")}
                     </button>
                   )}
@@ -1493,6 +1510,12 @@ export function AutoResearch(context: TerminalContext) {
                   events={detail?.events ?? []}
                   latestChecker={latestChecker}
                   isLive={isLive}
+                  activeRunner={
+                    topicRunnerRunning && topicRun
+                      ? { name: topicRun.runnerName, elapsed: topicElapsed }
+                      : null
+                  }
+                  onOpenRunnerLog={openTopicLog}
                   selectedHypId={selectedHypId}
                   onSelectHypothesis={id => {
                     setDetailTab("hypotheses");
@@ -1544,6 +1567,12 @@ export function AutoResearch(context: TerminalContext) {
                         );
                       })}
                     </ul>
+                  ) : topicRunnerRunning && topicRun ? (
+                    <div className="auto-pane-empty auto-pane-booting" role="status">
+                      <span className="auto-live-dot" data-live="true" />
+                      <span>{t("{name} 正在连接并调度席位…", { name: topicRun.runnerName })}</span>
+                      <span className="auto-runner-elapsed">{topicElapsed}</span>
+                    </div>
                   ) : (
                     <div className="auto-pane-empty">{t("暂无审验与协作事件")}</div>
                   )}

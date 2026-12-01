@@ -740,5 +740,6 @@
   "日志": "Logs",
   "通过": "Passed",
   "驳回": "Rejected",
-  "本轮执行已结束": "Run finished"
+  "本轮执行已结束": "Run finished",
+  "{name} 正在连接并调度席位…": "{name} connecting & dispatching seats…"
 }

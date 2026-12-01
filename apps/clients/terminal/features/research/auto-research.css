@@ -311,6 +311,15 @@
   max-width: 240px;
 }
 
+.auto-runner-elapsed,
+.auto-core-elapsed {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-family: var(--font-terminal);
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+}
+
 .auto-runner-inline[data-state="failed"] .auto-runner-inline-state {
   color: var(--danger);
 }
@@ -614,6 +623,18 @@
   opacity: 0.28;
 }
 
+.auto-orbit-ring[data-live="true"] {
+  stroke: color-mix(in oklab, var(--accent) 42%, var(--line-strong));
+  opacity: 0.42;
+  animation: auto-orbit-drift 18s linear infinite;
+}
+
+@keyframes auto-orbit-drift {
+  to {
+    stroke-dashoffset: -110;
+  }
+}
+
 .auto-ray-line {
   fill: none;
   stroke: var(--ray-color);
@@ -896,6 +917,11 @@
   cursor: default;
 }
 
+.auto-node-card[data-booting="true"] {
+  border-left-color: color-mix(in oklab, var(--node-color) 76%, var(--line));
+  opacity: 0.9;
+}
+
 .auto-node-card[data-standby="true"]:hover {
   border-color: var(--line);
   border-left-color: color-mix(in oklab, var(--node-color) 42%, var(--line));
@@ -1056,6 +1082,24 @@
     0 0 26px color-mix(in oklab, var(--accent) 16%, transparent);
 }
 
+.auto-core-orbit[data-booting="true"] {
+  animation: auto-core-pulse 2.4s ease-in-out infinite;
+}
+
+@keyframes auto-core-pulse {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 9px color-mix(in oklab, var(--accent) 9%, transparent),
+      0 0 22px color-mix(in oklab, var(--accent) 16%, transparent);
+  }
+  50% {
+    box-shadow:
+      0 0 0 15px color-mix(in oklab, var(--accent) 16%, transparent),
+      0 0 34px color-mix(in oklab, var(--accent) 30%, transparent);
+  }
+}
+
 .auto-core-ring {
   display: flex;
   flex-direction: column;
@@ -1125,6 +1169,15 @@
   color: var(--danger);
 }
 
+.auto-core-booting {
+  border-color: color-mix(in oklab, var(--accent) 45%, transparent);
+  color: var(--text);
+}
+
+.auto-core-booting:disabled {
+  cursor: default;
+}
+
 .auto-core-idle {
   color: var(--muted);
   font-size: var(--font-size-xs);
@@ -1132,7 +1185,9 @@
 
 @media (prefers-reduced-motion: reduce) {
   .auto-ray-flow,
-  .auto-node-dot[data-active="true"] {
+  .auto-node-dot[data-active="true"],
+  .auto-orbit-ring[data-live="true"],
+  .auto-core-orbit[data-booting="true"] {
     animation: none;
   }
 }
@@ -1683,6 +1738,14 @@ button.auto-grave-tag-btn[aria-pressed="true"] {
   color: var(--muted);
   font-size: var(--font-size-xs);
   text-align: center;
+}
+
+.auto-pane-booting {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--text);
 }
 
 @media (max-width: 1120px) {

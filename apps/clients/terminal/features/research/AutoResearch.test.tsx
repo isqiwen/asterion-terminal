@@ -559,11 +559,14 @@ test("starts and stops CLI runners with selected model and can restart completed
     // Row transitions to live Stop action while running
     expect(await screen.findByRole("button", { name: "停止" })).toBeTruthy();
 
-    // Open topic detail: shows clean runner + model status without dumping raw stdout lines
+    // Open topic detail: shows clean runner + model status and immediate booting feedback before seats register
     fireEvent.click(screen.getByText("黑色系展期动量"));
     expect(await screen.findByText("Antigravity · gemini-4-neon-high")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "复制指令" })).toBeNull();
     expect(screen.getByText("运行中")).toBeTruthy();
+    expect(screen.getByText("Antigravity 正在连接并调度席位…")).toBeTruthy();
+    expect(screen.queryByText("暂无审验与协作事件")).toBeNull();
+    expect(screen.getAllByText("connecting").length).toBe(4);
     expect(screen.queryByText("thinker-1 connected")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "日志" }));
     expect(aiOpenLog).toHaveBeenCalledWith("rs-launch-1");

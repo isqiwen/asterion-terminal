@@ -228,6 +228,8 @@ export function FleetConstellation({
   events = [],
   latestChecker,
   isLive,
+  activeRunner,
+  onOpenRunnerLog,
   selectedHypId,
   onSelectHypothesis,
   onOpenCandidates,
@@ -239,6 +241,8 @@ export function FleetConstellation({
   events?: ResearchEvent[];
   latestChecker: ResearchEvent | null;
   isLive: boolean;
+  activeRunner?: { name: string; elapsed: string } | null;
+  onOpenRunnerLog?: () => void;
   selectedHypId: string;
   onSelectHypothesis: (id: string) => void;
   onOpenCandidates: () => void;
@@ -257,6 +261,8 @@ export function FleetConstellation({
     spokes: [],
     pulses: [],
   });
+
+  const booting = isLive && seats.length === 0;
 
   const { quadrants, candidateItems, candidateOverflow, candidateCount, handoffs, primarySeatIds } =
     useMemo(() => {
@@ -326,7 +332,7 @@ export function FleetConstellation({
             anchor: spec.anchor,
             tone: spec.role,
             title: spec.defaultSeat,
-            subtitle: "idle",
+            subtitle: booting ? "connecting" : "idle",
             badge: "",
             active: false,
             standby: true,
@@ -384,7 +390,15 @@ export function FleetConstellation({
         handoffs: extractHandoffs(events, seats, seatRoleMap),
         primarySeatIds: rolePrimary,
       };
-    }, [seats, hypotheses, events, topic.stageCounts, latestChecker?.hypothesisId, selectedHypId]);
+    }, [
+      seats,
+      hypotheses,
+      events,
+      topic.stageCounts,
+      latestChecker?.hypothesisId,
+      selectedHypId,
+      booting,
+    ]);
 
   const allItems = useMemo(
     () => [...quadrants.flatMap(q => q.items), ...candidateItems],
@@ -504,23 +518,26 @@ export function FleetConstellation({
       const startY = cy + (dy / dist) * coreRadius;
       const spokeLen = Math.hypot(endX - startX, endY - startY);
       const d = `M ${startX.toFixed(1)} ${startY.toFixed(1)} L ${endX.toFixed(1)} ${endY.toFixed(1)}`;
-      // Role seats stream work toward central LAB CHECKER; verified candidates stream outward.
+      // Role seats stream work toward central LAB CHECKER; verified candidates and startup discovery pulses stream outward.
       const motionPath =
-        item.anchor === "bottom"
+        item.anchor === "bottom" || (booting && item.standby)
           ? d
           : `M ${endX.toFixed(1)} ${endY.toFixed(1)} L ${startX.toFixed(1)} ${startY.toFixed(1)}`;
 
       const highlighted = item.selected || hoveredId === item.id;
       const liveActive = isLive && item.active;
-      const dotCount =
-        !isLive || dimmed
-          ? 0
-          : liveActive || highlighted
-            ? Math.max(1, Math.min(3, Math.round(spokeLen / 72)))
-            : 1;
-      const dotDur = Math.max(2.2, spokeLen / (liveActive || highlighted ? 42 : 22));
-      const dotRadius = liveActive || highlighted ? 2.1 : 1.5;
-      const dotOpacity = liveActive || highlighted ? 0.92 : 0.45;
+      const dotCount = !isLive
+        ? 0
+        : booting && item.standby
+          ? 1
+          : dimmed
+            ? 0
+            : liveActive || highlighted
+              ? Math.max(1, Math.min(3, Math.round(spokeLen / 72)))
+              : 1;
+      const dotDur = Math.max(2.2, spokeLen / (liveActive || highlighted ? 42 : 26));
+      const dotRadius = liveActive || highlighted ? 2.1 : booting && item.standby ? 1.8 : 1.5;
+      const dotOpacity = liveActive || highlighted ? 0.92 : booting && item.standby ? 0.6 : 0.45;
 
       nextSpokes.push({
         id: item.id,
@@ -614,7 +631,7 @@ export function FleetConstellation({
 
   useLayoutEffect(() => {
     recomputeOrbit.current();
-  }, [measureKey, hoveredId, selectedHypId, latestChecker?.id, isLive]);
+  }, [measureKey, hoveredId, selectedHypId, latestChecker?.id, isLive, booting]);
 
   useEffect(() => {
     const stageEl = stageRef.current;
@@ -645,6 +662,7 @@ export function FleetConstellation({
         data-kind={item.kind}
         data-active={isLive && item.active ? "true" : "false"}
         data-standby={item.standby ? "true" : "false"}
+        data-booting={booting && item.standby ? "true" : undefined}
         data-selected={item.selected ? "true" : "false"}
         onMouseEnter={() => setHoveredId(item.id)}
         onMouseLeave={() => setHoveredId("")}
@@ -658,7 +676,7 @@ export function FleetConstellation({
             <span
               className="auto-node-dot"
               data-tone={item.tone}
-              data-active={isLive && item.active ? "true" : "false"}
+              data-active={isLive && (item.active || (booting && item.standby)) ? "true" : "false"}
             />
             <span className="auto-node-name">{item.title}</span>
           </span>
@@ -691,7 +709,13 @@ export function FleetConstellation({
           aria-hidden="true"
         >
           {orbit.ringRadius > 0 && (
-            <circle cx={orbit.cx} cy={orbit.cy} r={orbit.ringRadius} className="auto-orbit-ring" />
+            <circle
+              cx={orbit.cx}
+              cy={orbit.cy}
+              r={orbit.ringRadius}
+              className="auto-orbit-ring"
+              data-live={isLive ? "true" : "false"}
+            />
           )}
 
           {orbit.spokes.map(spoke => (
@@ -776,13 +800,17 @@ export function FleetConstellation({
 
         <div className="auto-core-column">
           <div className="auto-core">
-            <div className="auto-core-orbit" data-active={isLive ? "true" : "false"}>
+            <div
+              className="auto-core-orbit"
+              data-active={isLive ? "true" : "false"}
+              data-booting={booting ? "true" : undefined}
+            >
               <div className="auto-core-ring" ref={coreRef} data-active={isLive ? "true" : "false"}>
                 <span className="auto-core-title">LAB</span>
                 <span className="auto-core-sub">CHECKER</span>
               </div>
             </div>
-            {latestChecker && (
+            {latestChecker ? (
               <button
                 ref={verdictRef}
                 type="button"
@@ -808,6 +836,21 @@ export function FleetConstellation({
                   latestChecker.seat}{" "}
                 · {formatCompactAge(latestChecker.timeMs)}
               </button>
+            ) : (
+              activeRunner && (
+                <button
+                  ref={verdictRef}
+                  type="button"
+                  className="auto-core-verdict auto-core-booting"
+                  onClick={onOpenRunnerLog}
+                  disabled={!onOpenRunnerLog}
+                >
+                  <span className="auto-live-dot" data-live="true" />
+                  <span>{activeRunner.name}</span>
+                  <span>·</span>
+                  <span className="auto-core-elapsed">{activeRunner.elapsed}</span>
+                </button>
+              )
             )}
           </div>
         </div>
