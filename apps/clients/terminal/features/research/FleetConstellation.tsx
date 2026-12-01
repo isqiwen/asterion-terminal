@@ -34,7 +34,6 @@ interface NodeItem {
 interface QuadrantSpec {
   role: RoleKey;
   code: string;
-  labelKey: string;
   defaultSeat: string;
   hypStage: string;
   anchor: "left" | "right";
@@ -48,8 +47,7 @@ const QUADRANTS: QuadrantSpec[] = [
   {
     role: "thinker",
     code: "THINKER",
-    labelKey: "提案",
-    defaultSeat: "thinker-1",
+    defaultSeat: "thinker",
     hypStage: "proposed",
     anchor: "left",
     slot: "tl",
@@ -58,8 +56,7 @@ const QUADRANTS: QuadrantSpec[] = [
   {
     role: "barrier",
     code: "BARRIER",
-    labelKey: "筛查",
-    defaultSeat: "barrier-1",
+    defaultSeat: "barrier",
     hypStage: "screening",
     anchor: "right",
     slot: "tr",
@@ -68,8 +65,7 @@ const QUADRANTS: QuadrantSpec[] = [
   {
     role: "builder",
     code: "BUILDER",
-    labelKey: "构建",
-    defaultSeat: "builder-1",
+    defaultSeat: "builder",
     hypStage: "building",
     anchor: "right",
     slot: "br",
@@ -78,8 +74,7 @@ const QUADRANTS: QuadrantSpec[] = [
   {
     role: "red_team",
     code: "RED TEAM",
-    labelKey: "红队",
-    defaultSeat: "redteam-1",
+    defaultSeat: "redteam",
     hypStage: "red_team",
     anchor: "left",
     slot: "bl",
@@ -127,32 +122,19 @@ const MAX_CANDIDATES = 8;
 const MAX_HANDOFFS = 5;
 const PULSE_FADE = [0.82, 0.5, 0.34, 0.22, 0.13];
 
-function formatRelative(ms: bigint): string {
+function formatCompactAge(ms: bigint): string {
   const n = Number(ms);
   if (!Number.isFinite(n) || n <= 0) return "";
   const sec = Math.max(0, Math.floor((Date.now() - n) / 1000));
-  if (sec < 60) return t("{n}s 前", { n: sec });
+  if (sec < 60) return `${sec}s`;
   const min = Math.floor(sec / 60);
-  if (min < 60) return t("{n}m 前", { n: min });
+  if (min < 60) return `${min}m`;
   const hr = Math.floor(min / 60);
-  return t("{n}h 前", { n: hr });
+  return `${hr}h`;
 }
 
-function stageShortLabel(stage: string): string {
-  switch (stage) {
-    case "proposed":
-      return t("提案");
-    case "screening":
-      return t("筛查");
-    case "building":
-      return t("构建");
-    case "red_team":
-      return t("红队");
-    case "candidate":
-      return t("候选");
-    default:
-      return stage;
-  }
+function displaySeatName(seat: string, singleInRole: boolean): string {
+  return singleInRole ? seat.replace(/-1$/, "") : seat;
 }
 
 function normalizeRole(role: string): RoleKey | null {
@@ -176,14 +158,6 @@ function seatNameToRole(seat: string, known: Map<string, RoleKey>): RoleKey | nu
   return null;
 }
 
-function seatStateLabel(state: string): string {
-  if (state === "working") return t("运行中");
-  if (state === "waiting") return t("等待中");
-  if (state === "blocked") return t("阻塞");
-  if (state === "idle") return t("待命");
-  return state;
-}
-
 function primaryMetricSummary(h: ResearchHypothesis): string {
   const m = h.metrics;
   const parts: string[] = [];
@@ -196,8 +170,7 @@ function primaryMetricSummary(h: ResearchHypothesis): string {
     parts.push(`RET ${(m.total_return * 100).toFixed(1)}%`);
   }
   if (parts.length > 0) return parts.slice(0, 2).join(" · ");
-  if (h.family) return h.family;
-  return stageShortLabel(h.stage);
+  return h.family || h.stage;
 }
 
 // Extract the last few cross-role handoffs from chronological session events and active seats, newest first.
@@ -318,11 +291,13 @@ export function FleetConstellation({
         const items: NodeItem[] = [];
 
         if (roleSeats.length > 0) {
+          const singleInRole = roleSeats.length === 1;
           for (const seat of roleSeats.slice(0, 2)) {
             const working = seat.state === "working";
             const taskText = seat.hypothesisId
               ? `${seat.hypothesisId}${seat.task ? ` · ${seat.task}` : ""}`
               : seat.task || "";
+            const label = displaySeatName(seat.seat, singleInRole);
             const nodeId = `seat:${seat.seat}`;
             if (!rolePrimary.has(spec.role)) rolePrimary.set(spec.role, nodeId);
             items.push({
@@ -331,14 +306,14 @@ export function FleetConstellation({
               role: spec.role,
               anchor: spec.anchor,
               tone: spec.role,
-              title: seat.seat,
-              subtitle: taskText || t("待命"),
-              badge: taskText ? seatStateLabel(seat.state) : "",
+              title: label,
+              subtitle: taskText || seat.state || "idle",
+              badge: seat.state === "blocked" ? "blocked" : "",
               active: working,
               phaseSec: spec.phaseSec,
               hypothesisId: seat.hypothesisId || undefined,
               selected: Boolean(seat.hypothesisId && seat.hypothesisId === selectedHypId),
-              tooltip: `${seat.seat} (${spec.code})${taskText ? ` — ${taskText}` : ""}`,
+              tooltip: `${label} (${spec.code})${taskText ? ` — ${taskText}` : ""}`,
             });
           }
         } else {
@@ -351,7 +326,7 @@ export function FleetConstellation({
             anchor: spec.anchor,
             tone: spec.role,
             title: spec.defaultSeat,
-            subtitle: t("待命"),
+            subtitle: "idle",
             badge: "",
             active: false,
             standby: true,
@@ -370,7 +345,7 @@ export function FleetConstellation({
             tone: spec.role,
             title: h.id,
             subtitle: primaryMetricSummary(h),
-            badge: stageShortLabel(h.stage),
+            badge: "",
             active: h.stage !== "proposed" || h.id === latestChecker?.hypothesisId,
             hypothesisId: h.id,
             selected: h.id === selectedHypId,
@@ -394,7 +369,7 @@ export function FleetConstellation({
         tone: "candidate",
         title: h.id,
         subtitle: primaryMetricSummary(h),
-        badge: stageShortLabel(h.stage),
+        badge: "",
         active: true,
         hypothesisId: h.id,
         selected: h.id === selectedHypId,
@@ -789,7 +764,6 @@ export function FleetConstellation({
               <span className="auto-zone-code" data-tone={q.spec.role}>
                 {q.spec.code}
               </span>
-              <span className="auto-zone-title">{t(q.spec.labelKey)}</span>
               {q.hypCount > 0 && <span className="auto-zone-count">{q.hypCount}</span>}
             </div>
             <div className="auto-side-stack">
@@ -827,16 +801,11 @@ export function FleetConstellation({
                   : latestChecker.accepted === false
                     ? "✕"
                     : "·"}{" "}
-                {latestChecker.accepted === true
-                  ? t("通过")
-                  : latestChecker.accepted === false
-                    ? t("驳回")
-                    : ""}{" "}
                 {latestChecker.hypothesisId ||
                   latestChecker.runId ||
                   latestChecker.factorId ||
                   latestChecker.seat}{" "}
-                · {formatRelative(latestChecker.timeMs)}
+                · {formatCompactAge(latestChecker.timeMs)}
               </button>
             )}
           </div>
@@ -855,7 +824,6 @@ export function FleetConstellation({
               <span className="auto-zone-code" data-tone="candidate">
                 CANDIDATES
               </span>
-              <span className="auto-zone-title">{t("候选策略")}</span>
               <span className="auto-zone-count">{candidateCount}</span>
             </button>
           </div>

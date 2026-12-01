@@ -313,8 +313,8 @@ setInterval(() => {}, 1000);
   expect(claudeRec.args).toContain("mcp__asterion-lab__*,Agent");
   expect(claudeRec.args).toContain("--model");
   expect(claudeRec.args).toContain("claude-opus-5-5");
-  expect(claudeRec.prompt).toContain("thinker-1");
-  expect(claudeRec.prompt).toContain("redteam-1");
+  expect(claudeRec.prompt).toContain("thinker");
+  expect(claudeRec.prompt).toContain("redteam");
   expect(claudeRec.mcpJson.mcpServers["asterion-lab"]).toEqual({
     command: "/opt/asterion/python3",
     args: ["-I", "-B", "-m", "asterion_lab.mcp", "--root", path.join(root, "data")],

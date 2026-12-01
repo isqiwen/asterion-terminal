@@ -325,7 +325,7 @@ test("topic list filters/deletes topics and opens live detail with fleet, gravey
   expect(screen.getByText("12 / 50")).toBeTruthy();
   expect(screen.getByText("d8574294")).toBeTruthy();
   expect(screen.getByText("≥ 2026-01-20")).toBeTruthy();
-  expect(screen.getAllByText("redteam-1").length).toBeGreaterThanOrEqual(2);
+  expect(within(constellation).getByText("redteam")).toBeTruthy();
 
   // Filter event feed to Checker runs only on the Live tab
   fireEvent.click(screen.getByRole("button", { name: "Checker 验收" }));

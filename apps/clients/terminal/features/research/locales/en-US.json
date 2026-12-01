@@ -686,7 +686,6 @@
   "视图切换": "Switch view",
   "课题视图": "Topic view",
   "实时协作": "Live",
-  "待命": "Standby",
   "死因筛选": "Filter by cause",
   "全部死因": "All causes",
   "按课题筛选": "Filter by topic",
@@ -741,7 +740,5 @@
   "日志": "Logs",
   "通过": "Passed",
   "驳回": "Rejected",
-  "等待中": "Waiting",
-  "阻塞": "Blocked",
   "本轮执行已结束": "Run finished"
 }

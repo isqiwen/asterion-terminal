@@ -68,7 +68,7 @@ function buildAiBrief(topic: ResearchSessionSummary): string {
         ? `Sealed holdout_begin: ${topic.holdoutBegin} (keep all exploration strictly before this date; use allow_holdout=true only for final lab_red_team_audit).`
         : "",
       `Trial budget: ${topic.trialsUsed}/${topic.trialBudget} used (${remaining} remaining).`,
-      `Workflow: spawn four independent role subagents (thinker-1, barrier-1, builder-1, redteam-1; never agent-lead) and run them as an overlapping pipeline whenever budget allows — call ledger_search_graveyard first, report live states via ledger_update_seat, advance Thinker -> Barrier (lab_barrier_check) -> Builder (lab_run_backtest / lab_run_sweep) -> Red Team (lab_red_team_audit), and send failures to Graveyard with failure_tags.`,
+      `Workflow: spawn four independent role subagents (thinker, barrier, builder, redteam; never agent-lead) and run them as an overlapping pipeline whenever budget allows — call ledger_search_graveyard first, report live states via ledger_update_seat, advance Thinker -> Barrier (lab_barrier_check) -> Builder (lab_run_backtest / lab_run_sweep) -> Red Team (lab_red_team_audit), and send failures to Graveyard with failure_tags.`,
     ]
       .filter(Boolean)
       .join("\n");
@@ -81,7 +81,7 @@ function buildAiBrief(topic: ResearchSessionSummary): string {
       ? `留出封存边界：${topic.holdoutBegin}（所有探索任务必须严格早于该日期，仅最终红队审计允许传 allow_holdout=true）。`
       : "",
     `试错预算：已用 ${topic.trialsUsed} / ${topic.trialBudget}（剩余 ${remaining} 次）。`,
-    `流程要求：拉起四个独立角色子代理（thinker-1、barrier-1、builder-1、redteam-1，不要注册 agent-lead）并以流水线并发推进；先查 ledger_search_graveyard 避开历史死路，通过 ledger_update_seat 实时上报席位，按 Thinker → Barrier（lab_barrier_check）→ Builder（lab_run_backtest / lab_run_sweep）→ Red Team（lab_red_team_audit）流转，所有证伪假设必须带 failure_tags 写入墓地。`,
+    `流程要求：拉起四个独立角色子代理（thinker、barrier、builder、redteam，不要注册 agent-lead）并以流水线并发推进；先查 ledger_search_graveyard 避开历史死路，通过 ledger_update_seat 实时上报席位，按 Thinker → Barrier（lab_barrier_check）→ Builder（lab_run_backtest / lab_run_sweep）→ Red Team（lab_red_team_audit）流转，所有证伪假设必须带 failure_tags 写入墓地。`,
   ]
     .filter(Boolean)
     .join("\n");

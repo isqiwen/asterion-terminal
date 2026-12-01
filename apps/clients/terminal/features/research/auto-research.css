@@ -801,12 +801,6 @@
   color: var(--tone-candidate);
 }
 
-.auto-zone-title {
-  color: var(--text);
-  font-size: var(--font-size-xs);
-  font-weight: 500;
-}
-
 .auto-zone-count {
   padding: 0 6px;
   border-radius: 999px;
