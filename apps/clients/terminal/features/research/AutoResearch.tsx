@@ -1185,97 +1185,97 @@ export function AutoResearch(context: TerminalContext) {
               </div>
             </div>
 
-            <div className="auto-kpis">
-              <div className="auto-budget">
-                <div className="auto-budget-row">
-                  <span>{t("试错预算")}</span>
-                  <strong>
-                    {topic.trialsUsed} / {topic.trialBudget}
-                  </strong>
+            <div className="auto-head-telemetry">
+              <div className="auto-kpis">
+                <div className="auto-budget">
+                  <div className="auto-budget-row">
+                    <span>{t("试错预算")}</span>
+                    <strong>
+                      {topic.trialsUsed} / {topic.trialBudget}
+                    </strong>
+                  </div>
+                  <div className="auto-budget-track">
+                    <div
+                      className="auto-budget-fill"
+                      data-tone={budgetToneFor(budgetRatio)}
+                      style={{ width: `${Math.round(budgetRatio * 100)}%` }}
+                    />
+                  </div>
                 </div>
-                <div className="auto-budget-track">
-                  <div
-                    className="auto-budget-fill"
-                    data-tone={budgetToneFor(budgetRatio)}
-                    style={{ width: `${Math.round(budgetRatio * 100)}%` }}
-                  />
+
+                <div className="auto-kpi">
+                  <span className="auto-kpi-value">
+                    {topic.seatsActive}
+                    <span className="auto-kpi-sub">/ {topic.seatsTotal}</span>
+                  </span>
+                  <span className="auto-kpi-label">{t("活跃席位")}</span>
+                </div>
+
+                <div className="auto-kpi">
+                  <span className="auto-kpi-value" data-tone="ok">
+                    {topic.stageCounts.candidate ?? 0}
+                  </span>
+                  <span className="auto-kpi-label">{t("候选策略")}</span>
+                </div>
+
+                <div className="auto-kpi">
+                  <span className="auto-kpi-value" data-tone="danger">
+                    {topic.stageCounts.rejected ?? 0}
+                  </span>
+                  <span className="auto-kpi-label">{t("证伪墓地")}</span>
+                </div>
+
+                <div className="auto-kpi">
+                  <span className="auto-kpi-value">
+                    {topic.checkerAccepted}
+                    <span className="auto-kpi-sub">/ {topic.checkerRejected}</span>
+                  </span>
+                  <span className="auto-kpi-label">{t("通过 / 驳回")}</span>
                 </div>
               </div>
 
-              <div className="auto-kpi">
-                <span className="auto-kpi-value">
-                  {topic.seatsActive}
-                  <span className="auto-kpi-sub">/ {topic.seatsTotal}</span>
-                </span>
-                <span className="auto-kpi-label">{t("活跃席位")}</span>
-              </div>
-
-              <div className="auto-kpi">
-                <span className="auto-kpi-value" data-tone="ok">
-                  {topic.stageCounts.candidate ?? 0}
-                </span>
-                <span className="auto-kpi-label">{t("候选策略")}</span>
-              </div>
-
-              <div className="auto-kpi">
-                <span className="auto-kpi-value" data-tone="danger">
-                  {topic.stageCounts.rejected ?? 0}
-                </span>
-                <span className="auto-kpi-label">{t("证伪墓地")}</span>
-              </div>
-
-              <div className="auto-kpi">
-                <span className="auto-kpi-value">
-                  {topic.checkerAccepted}
-                  <span className="auto-kpi-sub">/ {topic.checkerRejected}</span>
-                </span>
-                <span className="auto-kpi-label">{t("通过 / 驳回")}</span>
-              </div>
-            </div>
-          </header>
-
-          {topicRun && topicRun.state !== "stopped" && (
-            <div className="auto-runner-strip" data-state={topicRun.state} role="status">
-              <div className="auto-runner-strip-main">
-                {topicRun.state === "running" && (
-                  <span className="auto-live-dot" data-live="true" />
-                )}
-                <span
-                  className="auto-runner-strip-name"
-                  title={topicRun.pid ? `PID ${topicRun.pid}` : undefined}
-                >
-                  {topicRun.runnerName}
-                  {topicRun.model ? ` · ${topicRun.model}` : ""}
-                </span>
-                <span
-                  className="auto-runner-strip-text"
-                  title={topicRun.state === "failed" ? topicRun.error || undefined : undefined}
-                >
-                  {topicRun.state === "running"
-                    ? t("运行中")
-                    : topicRun.state === "failed"
-                      ? topicRun.error || t("失败")
-                      : t("本轮执行已结束")}
-                </span>
-              </div>
-              {topicRun.logPath && canOpenLogs && (
-                <button
-                  type="button"
-                  className="lab-link"
-                  onClick={() => {
-                    const bridge = desktop();
-                    const opener =
-                      typeof bridge.aiOpenLog === "function"
-                        ? () => bridge.aiOpenLog!(topicRun.topicId)
-                        : () => bridge.openLogs();
-                    void opener().catch(() => {});
-                  }}
-                >
-                  {t("日志")}
-                </button>
+              {topicRun && topicRun.state !== "stopped" && (
+                <div className="auto-runner-inline" data-state={topicRun.state} role="status">
+                  {topicRun.state === "running" && (
+                    <span className="auto-live-dot" data-live="true" />
+                  )}
+                  <span
+                    className="auto-runner-inline-name"
+                    title={topicRun.pid ? `PID ${topicRun.pid}` : undefined}
+                  >
+                    {topicRun.runnerName}
+                    {topicRun.model ? ` · ${topicRun.model}` : ""}
+                  </span>
+                  <span
+                    className="auto-runner-inline-state"
+                    title={topicRun.state === "failed" ? topicRun.error || undefined : undefined}
+                  >
+                    {topicRun.state === "running"
+                      ? t("运行中")
+                      : topicRun.state === "failed"
+                        ? topicRun.error || t("失败")
+                        : t("本轮执行已结束")}
+                  </span>
+                  {topicRun.logPath && canOpenLogs && (
+                    <button
+                      type="button"
+                      className="lab-link"
+                      onClick={() => {
+                        const bridge = desktop();
+                        const opener =
+                          typeof bridge.aiOpenLog === "function"
+                            ? () => bridge.aiOpenLog!(topicRun.topicId)
+                            : () => bridge.openLogs();
+                        void opener().catch(() => {});
+                      }}
+                    >
+                      {t("日志")}
+                    </button>
+                  )}
+                </div>
               )}
             </div>
-          )}
+          </header>
 
           {/* Live Fleet Constellation */}
           <div className="auto-stage-wrap">

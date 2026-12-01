@@ -218,48 +218,40 @@
   color: var(--danger);
 }
 
-.auto-runner-strip {
-  flex-shrink: 0;
-  display: flex;
+.auto-runner-inline {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  padding: 6px var(--space-page);
-  border-bottom: 1px solid var(--line);
-  background: var(--pane);
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--canvas);
   font-size: var(--font-size-xs);
-  min-width: 0;
 }
 
-.auto-runner-strip[data-state="failed"] {
-  background: color-mix(in oklab, var(--pane) 90%, var(--danger));
+.auto-runner-inline[data-state="failed"] {
+  border-color: color-mix(in oklab, var(--danger) 45%, transparent);
 }
 
-.auto-runner-strip-main {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-  flex: 1;
-}
-
-.auto-runner-strip-name {
+.auto-runner-inline-name {
   flex-shrink: 0;
-  color: var(--text-strong);
+  color: var(--text);
   font-family: var(--font-terminal);
   font-weight: 500;
 }
 
-.auto-runner-strip-text {
-  min-width: 0;
+.auto-runner-inline-state {
+  color: var(--muted);
+  font-size: var(--font-size-xs);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--muted);
-  font-family: var(--font-terminal);
+  max-width: 240px;
 }
 
-.auto-runner-strip[data-state="failed"] .auto-runner-strip-text {
+.auto-runner-inline[data-state="failed"] .auto-runner-inline-state {
   color: var(--danger);
 }
 
@@ -298,13 +290,22 @@
   min-width: 0;
 }
 
+.auto-head-telemetry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-top: var(--space-2);
+  border-top: 1px solid color-mix(in oklab, var(--line) 65%, transparent);
+  min-width: 0;
+}
+
 .auto-kpis {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-5);
-  padding-top: var(--space-2);
-  border-top: 1px solid color-mix(in oklab, var(--line) 65%, transparent);
   min-width: 0;
 }
 
@@ -444,22 +445,11 @@
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  gap: 34px;
+  gap: 36px;
   border: 1px solid var(--line);
   border-radius: 10px;
-  padding: var(--space-4) var(--space-5);
-  background:
-    radial-gradient(rgb(255 255 255 / 3.5%) 1px, transparent 1px),
-    radial-gradient(
-      ellipse 42% 55% at 50% 28%,
-      color-mix(in oklab, var(--accent) 8%, transparent),
-      transparent 72%
-    ),
-    var(--pane);
-  background-size:
-    20px 20px,
-    100% 100%,
-    100% 100%;
+  padding: 26px 32px;
+  background: var(--pane);
   --tone-thinker: #e8b349;
   --tone-barrier: #38d6f2;
   --tone-builder: #34d399;
@@ -701,7 +691,7 @@
   max-width: 244px;
 }
 
-/* Crisp opaque floating node cards so rays never bleed through */
+/* Flat, crisp opaque cards matching pequalnp.com/live restraint */
 .auto-node-card {
   --node-color: var(--accent);
   display: flex;
@@ -709,16 +699,13 @@
   align-items: stretch;
   gap: 4px;
   min-width: 0;
-  padding: 8px 11px;
-  border: 1px solid var(--line-strong);
-  border-radius: 7px;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
   background: var(--panel);
-  box-shadow: 0 3px 10px rgb(0 0 0 / 30%);
   text-align: left;
   cursor: pointer;
-  transition:
-    border-color 140ms ease,
-    box-shadow 140ms ease;
+  transition: border-color 140ms ease;
 }
 
 .auto-node-card[data-tone="thinker"] {
@@ -741,21 +728,16 @@
 }
 
 .auto-node-card[data-kind="seat"] {
-  box-shadow:
-    inset 2.5px 0 0 var(--node-color),
-    0 3px 10px rgb(0 0 0 / 32%);
+  border-left: 2.5px solid var(--node-color);
 }
 
 .auto-node-card[data-active="true"] {
-  border-color: color-mix(in oklab, var(--node-color) 52%, var(--line));
+  border-color: color-mix(in oklab, var(--node-color) 48%, var(--line));
 }
 
 .auto-node-card:hover,
 .auto-node-card[data-selected="true"] {
   border-color: var(--node-color);
-  box-shadow:
-    0 0 0 1px color-mix(in oklab, var(--node-color) 35%, transparent),
-    0 4px 14px rgb(0 0 0 / 38%);
 }
 
 .auto-node-head {
@@ -786,12 +768,12 @@
   height: 7px;
   border-radius: 50%;
   background: var(--node-color);
-  opacity: 0.5;
+  opacity: 0.35;
 }
 
 .auto-node-dot[data-active="true"] {
   opacity: 1;
-  box-shadow: 0 0 7px var(--node-color);
+  animation: auto-pulse 3s ease-in-out infinite;
 }
 
 .auto-node-badge {
@@ -957,7 +939,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .auto-ray-flow {
+  .auto-ray-flow,
+  .auto-node-dot[data-active="true"] {
     animation: none;
   }
 }
