@@ -522,6 +522,18 @@ class LedgerAndRedTeamTest(unittest.TestCase):
         self.assertEqual(grave_pb.entries[0].hypothesis.id, "H-dead-1")
         self.assertEqual(list(grave_pb.entries[0].hypothesis.failure_tags), ["cost_killed"])
 
+        # Reject legacy generic coordinator seat role; only the 4 adversarial roles are allowed
+        coord_err = self._call_error(
+            "ledger_update_seat",
+            {
+                "session_id": "rs-full",
+                "seat": "agent-lead",
+                "role": "coordinator",
+                "state": "working",
+            },
+        )
+        self.assertIn("invalid seat role", coord_err)
+
         filtered_grave = asyncio.run(
             self.service.reply(
                 Request(id=17, list_research_graveyard={"tag": "overfit_dsr", "limit": 50})

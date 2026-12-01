@@ -252,12 +252,10 @@ proc.wait(timeout=15)
     });
     await globalGraveyard.getByRole("button", { name: "螺纹趋势自动研究 →" }).click();
 
-    // Open topic: live constellation shows seats + accepted candidates without graveyard tombstones.
-    await expect(page.getByText("双均线短周期趋势")).toBeVisible({ timeout: 15000 });
+    // Open topic: lands on full-height Live tab (4-quadrant constellation + side-by-side feed).
+    await expect(page.getByText(/Red-Team ACCEPTED H-e2e-1/)).toBeVisible({ timeout: 15000 });
     await expect(page.getByLabel("代理席位").getByText("H-e2e-1", { exact: true })).toBeVisible();
     await expect(page.getByLabel("代理席位").getByText("H-e2e-2")).toHaveCount(0);
-    await expect(page.getByText(/Red-Team ACCEPTED H-e2e-1/)).toBeVisible({ timeout: 15000 });
-    await expect(page.getByText("cost_killed")).toBeVisible();
     await expect(page.getByText("1 / 10")).toBeVisible();
 
     for (const width of [1440, 800]) {
@@ -277,11 +275,11 @@ proc.wait(timeout=15)
       }
     }
 
-    // Per-topic Graveyard tab switches the pane to post-mortem cards with cause filter pills.
+    // Per-topic Graveyard tab renders full-width post-mortem cards with cause filter pills.
     await page.setViewportSize({ width: 1440, height: 900 });
     await page
-      .getByRole("group", { name: "假设筛选" })
-      .getByRole("button", { name: "墓地" })
+      .getByRole("group", { name: "课题视图" })
+      .getByRole("button", { name: /墓地/ })
       .click();
     await expect(
       page.getByRole("list", { name: "证伪墓地" }).getByText("Wiped out by 2-tick slippage"),
@@ -289,12 +287,17 @@ proc.wait(timeout=15)
     await page.screenshot({
       path: join(__dirname, "../test-results/research-lab-auto-topic-graveyard.png"),
     });
-    await page
-      .getByRole("group", { name: "假设筛选" })
-      .getByRole("button", { name: "全部" })
-      .click();
 
-    // Click through from Auto Research straight into the real backtest report in Runs.
+    // Hypotheses tab shows full-width table and links straight into the real backtest report.
+    await page
+      .getByRole("group", { name: "课题视图" })
+      .getByRole("button", { name: /假设/ })
+      .click();
+    await expect(page.getByText("双均线短周期趋势")).toBeVisible();
+    await expect(page.getByText("cost_killed")).toBeVisible();
+    await page.screenshot({
+      path: join(__dirname, "../test-results/research-lab-auto-hypotheses.png"),
+    });
     await page
       .locator(".auto-table tbody tr", { hasText: "双均线短周期趋势" })
       .getByRole("button", { name: "回测", exact: true })

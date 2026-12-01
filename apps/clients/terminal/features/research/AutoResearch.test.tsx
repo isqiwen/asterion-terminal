@@ -139,6 +139,14 @@ test("topic list filters/deletes topics and opens live detail with fleet, gravey
         session: activeTopic,
         seats: [
           {
+            seat: "agent-lead",
+            role: "coordinator",
+            state: "idle",
+            hypothesisId: "",
+            task: "Legacy coordinator row",
+            updatedMs: now,
+          },
+          {
             seat: "redteam-1",
             role: "red_team",
             state: "working",
@@ -305,16 +313,24 @@ test("topic list filters/deletes topics and opens live detail with fleet, gravey
   expect(within(globalList).getByText("高频反转因子")).toBeTruthy();
   fireEvent.click(within(globalList).getByRole("button", { name: "金属趋势研究 →" }));
 
-  // Inside topic detail: live constellation keeps candidates and seats, excluding dead graveyard cards
-  expect(await screen.findByText("跨品种展期动量")).toBeTruthy();
-  const constellation = screen.getByLabelText("代理席位");
-  expect(within(constellation).getByText("H-001")).toBeTruthy();
+  // Inside topic detail (Live tab): 4-quadrant constellation excludes coordinator & graveyard cards
+  const constellation = await screen.findByLabelText("代理席位");
+  await waitFor(() => expect(within(constellation).getByText("H-001")).toBeTruthy());
   expect(within(constellation).queryByText("H-002")).toBeNull();
+  expect(within(constellation).queryByText("agent-lead")).toBeNull();
+  expect(within(constellation).getByText("THINKER")).toBeTruthy();
+  expect(within(constellation).getByText("BARRIER")).toBeTruthy();
+  expect(within(constellation).getByText("BUILDER")).toBeTruthy();
+  expect(within(constellation).getByText("RED TEAM")).toBeTruthy();
   expect(screen.getByText("12 / 50")).toBeTruthy();
   expect(screen.getByText("d8574294")).toBeTruthy();
   expect(screen.getByText("≥ 2026-01-20")).toBeTruthy();
   expect(screen.getAllByText("redteam-1").length).toBeGreaterThanOrEqual(2);
-  expect(screen.getByText("cost_killed")).toBeTruthy();
+
+  // Filter event feed to Checker runs only on the Live tab
+  fireEvent.click(screen.getByRole("button", { name: "Checker 验收" }));
+  expect(screen.getByText("Red-Team ACCEPTED H-001 (5/5 checks)")).toBeTruthy();
+  expect(screen.queryByText("Parked H-002 in Graveyard after slippage stress")).toBeNull();
 
   // Copy AI brief includes topic ID, pinned dataset version, and sealed holdout boundary
   fireEvent.click(screen.getByRole("button", { name: "复制指令" }));
@@ -334,7 +350,13 @@ test("topic list filters/deletes topics and opens live detail with fleet, gravey
     }),
   );
 
-  // Click through to Lab factor report & sweep
+  // Switch to Hypotheses tab to inspect table and click through to Lab factor report & sweep
+  fireEvent.click(
+    within(screen.getByRole("group", { name: "课题视图" })).getByRole("button", { name: /假设/ }),
+  );
+  expect(screen.getByText("跨品种展期动量")).toBeTruthy();
+  expect(screen.getByText("cost_killed")).toBeTruthy();
+
   fireEvent.click(screen.getByRole("button", { name: "因子报告" }));
   expect(navigate).toHaveBeenCalledWith("workspace.lab-factors", {
     params: { factorResult: "fac-001" },
@@ -345,9 +367,9 @@ test("topic list filters/deletes topics and opens live detail with fleet, gravey
     params: { sweep: "sw-001" },
   });
 
-  // Switch to per-topic Graveyard post-mortem cards (verdict visible directly without expanding)
+  // Switch to full-width per-topic Graveyard post-mortem cards
   fireEvent.click(
-    within(screen.getByRole("group", { name: "假设筛选" })).getByRole("button", { name: "墓地" }),
+    within(screen.getByRole("group", { name: "课题视图" })).getByRole("button", { name: /墓地/ }),
   );
   expect(screen.queryByText("跨品种展期动量")).toBeNull();
   const topicGraves = screen.getByRole("list", { name: "证伪墓地" });
@@ -355,11 +377,6 @@ test("topic list filters/deletes topics and opens live detail with fleet, gravey
   expect(within(topicGraves).getByText("Short-term mean reversion.")).toBeTruthy();
   expect(within(topicGraves).getByText("Wiped out at 2-tick slippage")).toBeTruthy();
   expect(within(topicGraves).getByText("已归档，避免重复试错")).toBeTruthy();
-
-  // Filter event feed to Checker runs only
-  fireEvent.click(screen.getByRole("button", { name: "Checker 验收" }));
-  expect(screen.getByText("Red-Team ACCEPTED H-001 (5/5 checks)")).toBeTruthy();
-  expect(screen.queryByText("Parked H-002 in Graveyard after slippage stress")).toBeNull();
 });
 
 test("hides MCP setup prompts once at least one external AI client is configured", async () => {

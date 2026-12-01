@@ -19,7 +19,7 @@ import uuid
 
 STAGES = ("proposed", "screening", "building", "red_team", "candidate", "rejected")
 SESSION_STATUSES = ("active", "paused", "completed")
-SEAT_ROLES = ("thinker", "barrier", "builder", "red_team", "coordinator")
+SEAT_ROLES = ("thinker", "barrier", "builder", "red_team")
 SEAT_STATES = ("idle", "working", "waiting", "blocked")
 EVENT_KINDS = ("hub", "checker", "verdict", "note")
 
@@ -227,7 +227,8 @@ class ResearchLedger:
             (session_id,),
         ).fetchall()
         seat_rows = self.db.execute(
-            "select * from seats where session_id = ? order by role, seat",
+            "select * from seats where session_id = ? and role in ('thinker', 'barrier', 'builder', 'red_team') "
+            "order by role, seat",
             (session_id,),
         ).fetchall()
         event_rows = self.db.execute(
@@ -422,7 +423,7 @@ class ResearchLedger:
         stage: str,
         verdict_reason: str = "",
         failure_tags: list[str] | None = None,
-        seat: str = "coordinator",
+        seat: str = "thinker-1",
     ) -> dict:
         if stage not in STAGES:
             raise ValueError(f"invalid stage: {stage!r}; expected one of {STAGES}")
@@ -482,7 +483,7 @@ class ResearchLedger:
                 (
                     row["session_id"],
                     hypothesis_id,
-                    str(seat or "coordinator").strip(),
+                    str(seat or "thinker-1").strip(),
                     summary,
                     json.dumps({"stage": stage, "failure_tags": next_tags}, ensure_ascii=False),
                     row["run_id"],
@@ -677,7 +678,8 @@ class ResearchLedger:
             select
                 count(*) as total,
                 sum(case when state = 'working' then 1 else 0 end) as active
-            from seats where session_id = ?
+            from seats
+            where session_id = ? and role in ('thinker', 'barrier', 'builder', 'red_team')
             """,
             (sid,),
         ).fetchone()

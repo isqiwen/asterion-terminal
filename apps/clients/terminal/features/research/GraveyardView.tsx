@@ -86,7 +86,6 @@ function formatLifespan(createdMs: bigint, updatedMs: bigint): string {
 export function GraveyardView({
   items,
   mode,
-  searchQuery = "",
   selectedHypId = "",
   onOpenTopic,
   onSelectParent,
@@ -94,7 +93,6 @@ export function GraveyardView({
 }: {
   items: GraveyardItem[];
   mode: "global" | "topic";
-  searchQuery?: string;
   selectedHypId?: string;
   onOpenTopic?: (sessionId: string) => void;
   onSelectParent?: (parentId: string) => void;
@@ -102,9 +100,7 @@ export function GraveyardView({
 }) {
   const [causeTag, setCauseTag] = useState("");
   const [topicFilter, setTopicFilter] = useState("");
-  const [localSearch, setLocalSearch] = useState("");
-
-  const query = mode === "global" ? localSearch : searchQuery;
+  const [searchQuery, setSearchQuery] = useState("");
 
   const topicOptions = useMemo(() => {
     if (mode !== "global") return [];
@@ -135,7 +131,7 @@ export function GraveyardView({
   const activeCause = causeTag && tagCounts.some(([tag]) => tag === causeTag) ? causeTag : "";
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = searchQuery.trim().toLowerCase();
     return topicScoped.filter(item => {
       const h = item.hypothesis;
       if (activeCause && !h.failureTags.includes(activeCause)) return false;
@@ -154,7 +150,7 @@ export function GraveyardView({
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [topicScoped, activeCause, query]);
+  }, [topicScoped, activeCause, searchQuery]);
 
   const toggleCause = (tag: string) => {
     setCauseTag(prev => (prev === tag ? "" : tag));
@@ -205,16 +201,14 @@ export function GraveyardView({
               ))}
             </select>
           )}
-          {mode === "global" && (
-            <input
-              type="search"
-              className="auto-search"
-              aria-label={t("搜索假设与失败标签")}
-              placeholder={t("搜索假设 / 死因 / 标签...")}
-              value={localSearch}
-              onChange={e => setLocalSearch(e.target.value)}
-            />
-          )}
+          <input
+            type="search"
+            className="auto-search"
+            aria-label={t("搜索假设与失败标签")}
+            placeholder={t("搜索假设 / 死因 / 标签...")}
+            value={searchQuery}
+            onChange={e => setSearchQuery(e.target.value)}
+          />
           <span className="auto-grave-count">
             {filtered.length === items.length
               ? `${filtered.length}`

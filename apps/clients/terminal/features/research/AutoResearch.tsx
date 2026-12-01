@@ -53,6 +53,7 @@ type StageKey = "proposed" | "screening" | "building" | "red_team" | "candidate"
 type StageFilter = "all" | "active" | StageKey;
 type TopicStatusFilter = "all" | "active" | "paused" | "completed";
 type TopView = "topics" | "graveyard";
+type DetailTab = "live" | "hypotheses" | "graveyard";
 type FeedFilter = "all" | "checker" | "hub";
 
 function buildAiBrief(topic: ResearchSessionSummary): string {
@@ -357,6 +358,7 @@ export function AutoResearch(context: TerminalContext) {
   const [detail, setDetail] = useState<ResearchSessionDetail | null>(null);
   const [topicStatusFilter, setTopicStatusFilter] = useState<TopicStatusFilter>("all");
   const [topicSearch, setTopicSearch] = useState("");
+  const [detailTab, setDetailTab] = useState<DetailTab>("live");
   const [stageFilter, setStageFilter] = useState<StageFilter>("all");
   const [feedFilter, setFeedFilter] = useState<FeedFilter>("all");
   const [search, setSearch] = useState("");
@@ -375,7 +377,6 @@ export function AutoResearch(context: TerminalContext) {
   const [mcpConfigured, setMcpConfigured] = useState<boolean | null>(() =>
     typeof window.asterionDesktop?.mcpStatus === "function" ? null : false,
   );
-  const deckRef = useRef<HTMLDivElement>(null);
   const preferences = usePreferences();
   const workspaceActive = useWorkspaceActive();
   const acted = useActionError();
@@ -646,6 +647,7 @@ export function AutoResearch(context: TerminalContext) {
     setCreating(false);
     setTopics(prev => [created, ...(prev ?? []).filter(item => item.id !== created.id)]);
     setOpenedId(created.id);
+    setDetailTab("live");
     setSelectedHypId("");
     setStageFilter("all");
     setFeedFilter("all");
@@ -661,6 +663,7 @@ export function AutoResearch(context: TerminalContext) {
   const openTopic = (id: string) => {
     setOpenedId(id);
     setDetail(null);
+    setDetailTab("live");
     setSelectedHypId("");
     setStageFilter("all");
     setFeedFilter("all");
@@ -757,10 +760,6 @@ export function AutoResearch(context: TerminalContext) {
     } else if (item.factorId) {
       context.navigate("workspace.lab-factors", { params: { factorResult: item.factorId } });
     }
-  };
-
-  const toggleFunnelStage = (stage: StageFilter) => {
-    setStageFilter(prev => (prev === stage ? "all" : stage));
   };
 
   // 1. Empty state
@@ -1243,10 +1242,12 @@ export function AutoResearch(context: TerminalContext) {
                 <button
                   type="button"
                   className="auto-kpi auto-kpi-btn"
-                  aria-pressed={stageFilter === "candidate"}
+                  aria-pressed={detailTab === "hypotheses" && stageFilter === "candidate"}
                   onClick={() => {
-                    toggleFunnelStage("candidate");
-                    deckRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                    setDetailTab("hypotheses");
+                    setStageFilter(prev =>
+                      detailTab === "hypotheses" && prev === "candidate" ? "all" : "candidate",
+                    );
                   }}
                 >
                   <span className="auto-kpi-value" data-tone="ok">
@@ -1258,11 +1259,10 @@ export function AutoResearch(context: TerminalContext) {
                 <button
                   type="button"
                   className="auto-kpi auto-kpi-btn"
-                  aria-pressed={stageFilter === "rejected"}
-                  onClick={() => {
-                    toggleFunnelStage("rejected");
-                    deckRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-                  }}
+                  aria-pressed={detailTab === "graveyard"}
+                  onClick={() =>
+                    setDetailTab(prev => (prev === "graveyard" ? "live" : "graveyard"))
+                  }
                 >
                   <span className="auto-kpi-value" data-tone="danger">
                     {topic.stageCounts.rejected ?? 0}
@@ -1322,29 +1322,61 @@ export function AutoResearch(context: TerminalContext) {
             </div>
           </header>
 
-          {/* Live Fleet Constellation */}
-          <div className="auto-stage-wrap">
-            <FleetConstellation
-              topic={topic}
-              seats={detail?.seats ?? []}
-              hypotheses={detail?.hypotheses ?? []}
-              latestChecker={latestChecker}
-              isLive={isLive}
-              selectedHypId={selectedHypId}
-              stageFilter={stageFilter}
-              onSelectHypothesis={id => {
-                setStageFilter("all");
-                setSelectedHypId(prev => (prev === id ? "" : id));
-              }}
-              onSelectClusterStage={toggleFunnelStage}
-              onOpenCheckerArtifact={openArtifact}
-            />
-          </div>
+          {/* Topic detail sub-view bar: full-height Live Constellation | Hypotheses | Graveyard */}
+          <div className="auto-detail-bar">
+            <div className="auto-view-switch" role="group" aria-label={t("课题视图")}>
+              <button
+                type="button"
+                className="auto-tab"
+                aria-pressed={detailTab === "live"}
+                onClick={() => setDetailTab("live")}
+              >
+                {t("实时协作")}
+              </button>
+              <button
+                type="button"
+                className="auto-tab"
+                aria-pressed={detailTab === "hypotheses"}
+                onClick={() => setDetailTab("hypotheses")}
+              >
+                {detail ? `${t("假设")} (${detail.hypotheses.length})` : t("假设")}
+              </button>
+              <button
+                type="button"
+                className="auto-tab"
+                aria-pressed={detailTab === "graveyard"}
+                onClick={() => setDetailTab("graveyard")}
+              >
+                {(topic.stageCounts.rejected ?? 0) > 0
+                  ? `${t("墓地")} (${topic.stageCounts.rejected})`
+                  : t("墓地")}
+              </button>
+            </div>
 
-          {/* Lower split deck: Hypotheses / Graveyard post-mortem cards + Checker/Hub live stream */}
-          <div className="auto-deck" ref={deckRef}>
-            <div className="auto-pane">
-              <div className="auto-pane-bar">
+            {detailTab === "live" && (
+              <div className="auto-pane-tabs" role="group" aria-label={t("事件筛选")}>
+                {(
+                  [
+                    ["all", t("全部事件")],
+                    ["checker", t("Checker 验收")],
+                    ["hub", t("Hub 动态")],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    className="auto-tab"
+                    aria-pressed={feedFilter === key}
+                    onClick={() => setFeedFilter(key)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {detailTab === "hypotheses" && (
+              <div className="auto-list-controls">
                 <div className="auto-pane-tabs" role="group" aria-label={t("假设筛选")}>
                   {(
                     [
@@ -1359,7 +1391,10 @@ export function AutoResearch(context: TerminalContext) {
                       type="button"
                       className="auto-tab"
                       aria-pressed={stageFilter === key}
-                      onClick={() => setStageFilter(key)}
+                      onClick={() => {
+                        if (key === "rejected") setDetailTab("graveyard");
+                        else setStageFilter(key);
+                      }}
                     >
                       {label}
                     </button>
@@ -1374,21 +1409,81 @@ export function AutoResearch(context: TerminalContext) {
                   onChange={e => setSearch(e.target.value)}
                 />
               </div>
+            )}
+          </div>
 
+          {detailTab === "live" && (
+            <div className="auto-live-split">
+              <div className="auto-stage-wrap">
+                <FleetConstellation
+                  topic={topic}
+                  seats={detail?.seats ?? []}
+                  hypotheses={detail?.hypotheses ?? []}
+                  latestChecker={latestChecker}
+                  isLive={isLive}
+                  selectedHypId={selectedHypId}
+                  onSelectHypothesis={id => {
+                    setDetailTab("hypotheses");
+                    setStageFilter("all");
+                    setSelectedHypId(id);
+                  }}
+                  onOpenCandidates={() => {
+                    setDetailTab("hypotheses");
+                    setStageFilter("candidate");
+                  }}
+                  onOpenCheckerArtifact={openArtifact}
+                />
+              </div>
+
+              <div className="auto-pane auto-live-feed">
+                <div className="auto-pane-scroll">
+                  {filteredEvents.length > 0 ? (
+                    <ul className="auto-event-list">
+                      {filteredEvents.map(ev => {
+                        const hasLink = Boolean(ev.runId || ev.sweepId || ev.factorId);
+                        return (
+                          <li key={String(ev.id)} className="auto-event-item">
+                            <div className="auto-event-head">
+                              <div className="auto-event-meta">
+                                <span className="auto-event-time">{formatClock(ev.timeMs)}</span>
+                                <span className="auto-event-seat">{ev.seat}</span>
+                                {ev.hypothesisId && <Tag>{ev.hypothesisId}</Tag>}
+                                {hasLink && (
+                                  <button
+                                    type="button"
+                                    className="lab-link auto-event-link"
+                                    onClick={() => openArtifact(ev)}
+                                  >
+                                    {ev.sweepId || ev.runId || ev.factorId}
+                                  </button>
+                                )}
+                              </div>
+                              {ev.accepted !== undefined && (
+                                <span
+                                  className="auto-event-verdict"
+                                  data-accepted={ev.accepted ? "true" : "false"}
+                                >
+                                  {ev.accepted ? "accepted" : "rejected"}
+                                </span>
+                              )}
+                            </div>
+                            <div className="auto-event-summary">{ev.summary}</div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : (
+                    <div className="auto-pane-empty">{t("暂无审验与协作事件")}</div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {detailTab === "hypotheses" && (
+            <div className="auto-pane auto-detail-full">
               <div className="auto-pane-scroll">
-                {stageFilter === "rejected" ? (
-                  <GraveyardView
-                    items={topicGraveyardItems}
-                    mode="topic"
-                    searchQuery={search}
-                    selectedHypId={selectedHypId}
-                    onSelectParent={parentId => {
-                      setStageFilter("all");
-                      setSelectedHypId(parentId);
-                    }}
-                    onOpenArtifact={openArtifact}
-                  />
-                ) : filteredHypotheses.length > 0 ? (
+                {filteredHypotheses.length > 0 ? (
                   <table className="auto-table">
                     <thead>
                       <tr>
@@ -1527,72 +1622,25 @@ export function AutoResearch(context: TerminalContext) {
                 )}
               </div>
             </div>
+          )}
 
-            <div className="auto-pane">
-              <div className="auto-pane-bar">
-                <div className="auto-pane-tabs" role="group" aria-label={t("事件筛选")}>
-                  {(
-                    [
-                      ["all", t("全部事件")],
-                      ["checker", t("Checker 验收")],
-                      ["hub", t("Hub 动态")],
-                    ] as const
-                  ).map(([key, label]) => (
-                    <button
-                      key={key}
-                      type="button"
-                      className="auto-tab"
-                      aria-pressed={feedFilter === key}
-                      onClick={() => setFeedFilter(key)}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
+          {detailTab === "graveyard" && (
+            <div className="auto-pane auto-detail-full">
               <div className="auto-pane-scroll">
-                {filteredEvents.length > 0 ? (
-                  <ul className="auto-event-list">
-                    {filteredEvents.map(ev => {
-                      const hasLink = Boolean(ev.runId || ev.sweepId || ev.factorId);
-                      return (
-                        <li key={String(ev.id)} className="auto-event-item">
-                          <div className="auto-event-head">
-                            <div className="auto-event-meta">
-                              <span className="auto-event-time">{formatClock(ev.timeMs)}</span>
-                              <span className="auto-event-seat">{ev.seat}</span>
-                              {ev.hypothesisId && <Tag>{ev.hypothesisId}</Tag>}
-                              {hasLink && (
-                                <button
-                                  type="button"
-                                  className="lab-link auto-event-link"
-                                  onClick={() => openArtifact(ev)}
-                                >
-                                  {ev.sweepId || ev.runId || ev.factorId}
-                                </button>
-                              )}
-                            </div>
-                            {ev.accepted !== undefined && (
-                              <span
-                                className="auto-event-verdict"
-                                data-accepted={ev.accepted ? "true" : "false"}
-                              >
-                                {ev.accepted ? "accepted" : "rejected"}
-                              </span>
-                            )}
-                          </div>
-                          <div className="auto-event-summary">{ev.summary}</div>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                ) : (
-                  <div className="auto-pane-empty">{t("暂无审验与协作事件")}</div>
-                )}
+                <GraveyardView
+                  items={topicGraveyardItems}
+                  mode="topic"
+                  selectedHypId={selectedHypId}
+                  onSelectParent={parentId => {
+                    setDetailTab("hypotheses");
+                    setStageFilter("all");
+                    setSelectedHypId(parentId);
+                  }}
+                  onOpenArtifact={openArtifact}
+                />
               </div>
             </div>
-          </div>
+          )}
         </>
       )}
     </section>
