@@ -239,9 +239,23 @@ proc.wait(timeout=15)
       path: join(__dirname, "../test-results/research-lab-auto-list.png"),
     });
 
-    // Open the topic to inspect live seats, funnel, red-team audit, and graveyard.
-    await topicsTable.getByText("螺纹趋势自动研究").click();
+    // Cross-topic Global Graveyard view renders structured post-mortem cards and jumps into the topic.
+    await page
+      .getByRole("group", { name: "视图切换" })
+      .getByRole("button", { name: /墓地/ })
+      .click();
+    const globalGraveyard = page.getByRole("list", { name: "证伪墓地" });
+    await expect(globalGraveyard.getByText("超高频反转试探")).toBeVisible({ timeout: 15000 });
+    await expect(globalGraveyard.getByText("Wiped out by 2-tick slippage")).toBeVisible();
+    await page.screenshot({
+      path: join(__dirname, "../test-results/research-lab-auto-graveyard.png"),
+    });
+    await globalGraveyard.getByRole("button", { name: "螺纹趋势自动研究 →" }).click();
+
+    // Open topic: live constellation shows seats + accepted candidates without graveyard tombstones.
     await expect(page.getByText("双均线短周期趋势")).toBeVisible({ timeout: 15000 });
+    await expect(page.getByLabel("代理席位").getByText("H-e2e-1", { exact: true })).toBeVisible();
+    await expect(page.getByLabel("代理席位").getByText("H-e2e-2")).toHaveCount(0);
     await expect(page.getByText(/Red-Team ACCEPTED H-e2e-1/)).toBeVisible({ timeout: 15000 });
     await expect(page.getByText("cost_killed")).toBeVisible();
     await expect(page.getByText("1 / 10")).toBeVisible();
@@ -262,6 +276,23 @@ proc.wait(timeout=15)
         });
       }
     }
+
+    // Per-topic Graveyard tab switches the pane to post-mortem cards with cause filter pills.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page
+      .getByRole("group", { name: "假设筛选" })
+      .getByRole("button", { name: "墓地" })
+      .click();
+    await expect(
+      page.getByRole("list", { name: "证伪墓地" }).getByText("Wiped out by 2-tick slippage"),
+    ).toBeVisible();
+    await page.screenshot({
+      path: join(__dirname, "../test-results/research-lab-auto-topic-graveyard.png"),
+    });
+    await page
+      .getByRole("group", { name: "假设筛选" })
+      .getByRole("button", { name: "全部" })
+      .click();
 
     // Click through from Auto Research straight into the real backtest report in Runs.
     await page

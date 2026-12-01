@@ -54,5 +54,5 @@ flowchart LR
 | 固定数据版本 | `ledger_create_session` 强制绑定 `dataset_version`，整场研究对齐同一 Warehouse 快照 |
 | 试错预算（Trial Budget） | 关联 `session_id` 的每次因子评价、回测与参数扫描都会原子扣减 `trial_budget`；预算耗尽后拒绝新探索，且累计 `trials_used` 直接计入整场 Deflated Sharpe Ratio（Bailey & López de Prado, 2014） |
 | 密封 Holdout 边界 | 设置 `holdout_begin` 后，普通探索任务的 `last_day >= holdout_begin` 会被直接拦截；仅在最终 Red-Team 审查显式传 `allow_holdout=true` 时允许一次性检验样本外 |
-| 证伪墓地（Graveyard） | 将假设转为 `rejected` 必须同时给出 `verdict_reason` 与至少一个 `failure_tags`（如 `lookahead`、`overfit_dsr`、`overfit_pbo`、`cost_killed`、`redundant_factor`、`single_year_conc`、`single_symbol_conc`、`capacity_hit`、`holdout_decay`） |
+| 证伪墓地（Graveyard） | 将假设转为 `rejected` 必须同时给出 `verdict_reason` 与至少一个 `failure_tags`（如 `lookahead`、`overfit_dsr`、`overfit_pbo`、`cost_killed`、`redundant_factor`、`single_year_conc`、`single_symbol_conc`、`capacity_hit`、`holdout_decay`）；Terminal 将墓地与实时星图分离，在顶层「课题 / 墓地」与课题内「墓地」页签均以按死因标签筛选的尸检卡片独立归档，便于人工与 AI 复盘死路 |
 | 候选准入与人工闸门 | 未记录通过的 `lab_red_team_audit` 裁决前，禁止将假设标记为 `candidate`；即便成为 `candidate`，冻结策略版本、部署与实盘授权仍必须由人工在 Terminal 中完成 |

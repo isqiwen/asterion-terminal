@@ -48,6 +48,7 @@ message Request {
     CreateResearchSession create_research_session = 62;
     UpdateResearchSessionStatus update_research_session_status = 63;
     DeleteResearchSession delete_research_session = 64;
+    ListResearchGraveyard list_research_graveyard = 65;
   }
 }
 
@@ -93,6 +94,7 @@ message Response {
     ResearchSessionSummary create_research_session = 62;
     ResearchSessionSummary update_research_session_status = 63;
     common.Empty delete_research_session = 64;
+    ResearchGraveyard list_research_graveyard = 65;
   }
 }
 
@@ -743,6 +745,13 @@ message DeleteResearchSession {
   string session_id = 1;
 }
 
+message ListResearchGraveyard {
+  string session_id = 1;
+  string tag = 2;
+  string query = 3;
+  uint32 limit = 4;
+}
+
 message ResearchSessionSummary {
   string id = 1;
   string title = 2;
@@ -811,4 +820,15 @@ message ResearchSessionDetail {
   repeated ResearchSeat seats = 2;
   repeated ResearchHypothesis hypotheses = 3;
   repeated ResearchEvent events = 4;
+}
+
+message ResearchGraveyardEntry {
+  string session_id = 1;
+  string session_title = 2;
+  uint32 derived_count = 3;
+  ResearchHypothesis hypothesis = 4;
+}
+
+message ResearchGraveyard {
+  repeated ResearchGraveyardEntry entries = 1;
 }

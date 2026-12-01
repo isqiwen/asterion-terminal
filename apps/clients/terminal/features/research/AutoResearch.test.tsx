@@ -3,6 +3,7 @@ import { create } from "@bufbuild/protobuf";
 import { expect, test, vi } from "vitest";
 import { lab } from "../../src/bridge/lab";
 import {
+  ResearchGraveyardSchema,
   ResearchSessionDetailSchema,
   ResearchSessionSummarySchema,
   ResearchSessionsSchema,
@@ -229,6 +230,34 @@ test("topic list filters/deletes topics and opens live detail with fleet, gravey
       stored = stored.filter(item => item.id !== operation.value.sessionId);
       return {} as never;
     }
+    if (operation?.case === "listResearchGraveyard") {
+      return create(ResearchGraveyardSchema, {
+        entries: [
+          {
+            sessionId: "rs-trend-1",
+            sessionTitle: "金属趋势研究",
+            derivedCount: 2,
+            hypothesis: {
+              id: "H-002",
+              parentId: "H-001",
+              title: "高频反转因子",
+              thesis: "Short-term mean reversion.",
+              family: "reversion",
+              stage: "rejected",
+              verdictReason: "Wiped out at 2-tick slippage",
+              failureTags: ["cost_killed"],
+              moduleRef: "factors/rev_bad.py",
+              factorId: "",
+              runId: "bt-002",
+              sweepId: "",
+              metrics: { sharpe: -0.4 },
+              createdMs: now - 600_000n,
+              updatedMs: now,
+            },
+          },
+        ],
+      }) as never;
+    }
     throw new Error(`unexpected call: ${String(operation?.case)}`);
   });
 
@@ -262,9 +291,25 @@ test("topic list filters/deletes topics and opens live detail with fleet, gravey
     }),
   );
 
-  // Open the active topic detail dashboard
-  fireEvent.click(within(table).getByText("金属趋势研究"));
+  // Switch top-level view to cross-topic Global Graveyard, filter by cause, and jump into topic
+  fireEvent.click(
+    within(screen.getByRole("group", { name: "视图切换" })).getByRole("button", {
+      name: /墓地/,
+    }),
+  );
+  const globalList = await screen.findByRole("list", { name: "证伪墓地" });
+  expect(within(globalList).getByText("高频反转因子")).toBeTruthy();
+  expect(within(globalList).getByText("Wiped out at 2-tick slippage")).toBeTruthy();
+  expect(within(globalList).getByText("衍生 2 个后续假设")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "cost_killed (1)" }));
+  expect(within(globalList).getByText("高频反转因子")).toBeTruthy();
+  fireEvent.click(within(globalList).getByRole("button", { name: "金属趋势研究 →" }));
+
+  // Inside topic detail: live constellation keeps candidates and seats, excluding dead graveyard cards
   expect(await screen.findByText("跨品种展期动量")).toBeTruthy();
+  const constellation = screen.getByLabelText("代理席位");
+  expect(within(constellation).getByText("H-001")).toBeTruthy();
+  expect(within(constellation).queryByText("H-002")).toBeNull();
   expect(screen.getByText("12 / 50")).toBeTruthy();
   expect(screen.getByText("d8574294")).toBeTruthy();
   expect(screen.getByText("≥ 2026-01-20")).toBeTruthy();
@@ -300,13 +345,16 @@ test("topic list filters/deletes topics and opens live detail with fleet, gravey
     params: { sweep: "sw-001" },
   });
 
-  // Filter table to Graveyard only and expand verdict reason
+  // Switch to per-topic Graveyard post-mortem cards (verdict visible directly without expanding)
   fireEvent.click(
     within(screen.getByRole("group", { name: "假设筛选" })).getByRole("button", { name: "墓地" }),
   );
   expect(screen.queryByText("跨品种展期动量")).toBeNull();
-  fireEvent.click(screen.getByText("高频反转因子"));
-  expect(screen.getByText("Wiped out at 2-tick slippage")).toBeTruthy();
+  const topicGraves = screen.getByRole("list", { name: "证伪墓地" });
+  expect(within(topicGraves).getByText("高频反转因子")).toBeTruthy();
+  expect(within(topicGraves).getByText("Short-term mean reversion.")).toBeTruthy();
+  expect(within(topicGraves).getByText("Wiped out at 2-tick slippage")).toBeTruthy();
+  expect(within(topicGraves).getByText("已归档，避免重复试错")).toBeTruthy();
 
   // Filter event feed to Checker runs only
   fireEvent.click(screen.getByRole("button", { name: "Checker 验收" }));

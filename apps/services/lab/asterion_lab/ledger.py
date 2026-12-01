@@ -514,27 +514,35 @@ class ResearchLedger:
         session_id: str = "",
         limit: int = 30,
     ) -> list[dict]:
-        clauses = ["stage = 'rejected'"]
+        clauses = ["h.stage = 'rejected'"]
         params: list = []
         if session_id:
-            clauses.append("session_id = ?")
+            clauses.append("h.session_id = ?")
             params.append(session_id)
         if family:
-            clauses.append("lower(family) = lower(?)")
+            clauses.append("lower(h.family) = lower(?)")
             params.append(family.strip())
-        sql = f"select * from hypotheses where {' and '.join(clauses)} order by updated_ms desc"
+        sql = (
+            "select h.*, s.title as session_title, "
+            "(select count(*) from hypotheses c where c.parent_id = h.id) as derived_count "
+            "from hypotheses h join sessions s on s.id = h.session_id "
+            f"where {' and '.join(clauses)} order by h.updated_ms desc, h.id desc"
+        )
         rows = self.db.execute(sql, params).fetchall()
         q = str(query or "").strip().lower()
         t = str(tag or "").strip().lower()
         matches = []
         for row in rows:
             item = self._format_hypothesis(row)
+            item["session_title"] = row["session_title"]
+            item["derived_count"] = int(row["derived_count"])
             if t and not any(ft.lower() == t for ft in item["failure_tags"]):
                 continue
             if q:
                 haystack = " ".join(
                     [
                         item["id"],
+                        item["session_title"],
                         item["title"],
                         item["thesis"],
                         item["family"],

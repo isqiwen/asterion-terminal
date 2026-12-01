@@ -10,7 +10,7 @@ import { type MessageValues, translate } from "../../src/i18n";
 const t = (key: string, values?: MessageValues) =>
   translate("asterion.terminal.research", key, values);
 
-type RayTone = "thinker" | "barrier" | "builder" | "red_team" | "candidate" | "rejected";
+type RayTone = "thinker" | "barrier" | "builder" | "red_team" | "candidate";
 type ZoneSide = "left" | "right" | "bottom";
 
 interface NodeItem {
@@ -87,7 +87,6 @@ function stageToneKey(stage: string): RayTone {
   if (stage === "building") return "builder";
   if (stage === "red_team") return "red_team";
   if (stage === "candidate") return "candidate";
-  if (stage === "rejected") return "rejected";
   return "thinker";
 }
 
@@ -105,21 +104,6 @@ function primaryMetricSummary(h: ResearchHypothesis): string {
   if (parts.length > 0) return parts.slice(0, 2).join(" · ");
   if (h.family) return h.family;
   return stageShortLabel(h.stage);
-}
-
-function shelfSubtitle(h: ResearchHypothesis): string {
-  const m = h.metrics;
-  if (h.stage === "candidate") {
-    return primaryMetricSummary(h);
-  }
-  if (typeof m.sharpe === "number") {
-    return `SR ${m.sharpe.toFixed(2)}${typeof m.oos_sharpe === "number" ? ` · OOS ${m.oos_sharpe.toFixed(2)}` : ""}`;
-  }
-  if (typeof m.icir === "number") {
-    return `ICIR ${m.icir.toFixed(2)}`;
-  }
-  if (h.family) return h.family;
-  return t("墓地");
 }
 
 export function FleetConstellation({
@@ -142,7 +126,7 @@ export function FleetConstellation({
   selectedHypId: string;
   stageFilter: string;
   onSelectHypothesis: (id: string) => void;
-  onSelectClusterStage: (stage: "all" | "active" | "candidate" | "rejected") => void;
+  onSelectClusterStage: (stage: "all" | "active" | "candidate") => void;
   onOpenCheckerArtifact: (ev: ResearchEvent) => void;
 }) {
   const stageRef = useRef<HTMLDivElement>(null);
@@ -152,7 +136,7 @@ export function FleetConstellation({
   const [canvasSize, setCanvasSize] = useState({ width: 0, height: 0 });
   const [rays, setRays] = useState<RayGeometry[]>([]);
 
-  const { seatItems, inflightItems, shelfItems, shelfOverflow, candidateCount, rejectedCount } =
+  const { seatItems, inflightItems, candidateItems, candidateOverflow, candidateCount } =
     useMemo(() => {
       const nextSeats: NodeItem[] = seats.slice(0, MAX_SEATS).map(seat => {
         const working = seat.state === "working";
@@ -174,17 +158,14 @@ export function FleetConstellation({
         };
       });
 
+      // Keep the live fleet focused on active work and accepted winners; dead ends live in Graveyard.
       const activeHyps: ResearchHypothesis[] = [];
-      const settledHyps: ResearchHypothesis[] = [];
+      const candidateHyps: ResearchHypothesis[] = [];
       for (const h of hypotheses) {
-        if (h.stage === "candidate" || h.stage === "rejected") settledHyps.push(h);
+        if (h.stage === "rejected") continue;
+        if (h.stage === "candidate") candidateHyps.push(h);
         else activeHyps.push(h);
       }
-      // Show candidates before rejected items on the bottom shelf so winners lead visually.
-      settledHyps.sort((a, b) => {
-        if (a.stage === b.stage) return 0;
-        return a.stage === "candidate" ? -1 : 1;
-      });
 
       const nextInflight: NodeItem[] = activeHyps.slice(0, MAX_INFLIGHT).map(h => ({
         id: `hyp:${h.id}`,
@@ -200,15 +181,15 @@ export function FleetConstellation({
         tooltip: `${h.id}: ${h.title}`,
       }));
 
-      const nextShelf: NodeItem[] = settledHyps.slice(0, MAX_SHELF).map(h => ({
+      const nextCandidates: NodeItem[] = candidateHyps.slice(0, MAX_SHELF).map(h => ({
         id: `hyp:${h.id}`,
         kind: "hypothesis",
         zone: "bottom",
-        tone: stageToneKey(h.stage),
+        tone: "candidate",
         title: h.id,
-        subtitle: shelfSubtitle(h),
+        subtitle: primaryMetricSummary(h),
         badge: stageShortLabel(h.stage),
-        active: h.stage === "candidate" || h.id === latestChecker?.hypothesisId,
+        active: true,
         hypothesisId: h.id,
         selected: h.id === selectedHypId,
         tooltip: `${h.id}: ${h.title}${h.verdictReason ? ` — ${h.verdictReason}` : ""}`,
@@ -217,16 +198,15 @@ export function FleetConstellation({
       return {
         seatItems: nextSeats,
         inflightItems: nextInflight,
-        shelfItems: nextShelf,
-        shelfOverflow: Math.max(0, settledHyps.length - MAX_SHELF),
-        candidateCount: topic.stageCounts.candidate ?? 0,
-        rejectedCount: topic.stageCounts.rejected ?? 0,
+        candidateItems: nextCandidates,
+        candidateOverflow: Math.max(0, candidateHyps.length - MAX_SHELF),
+        candidateCount: topic.stageCounts.candidate ?? candidateHyps.length,
       };
     }, [seats, hypotheses, topic.stageCounts, latestChecker?.hypothesisId, selectedHypId]);
 
   const allItems = useMemo(
-    () => [...seatItems, ...inflightItems, ...shelfItems],
-    [seatItems, inflightItems, shelfItems],
+    () => [...seatItems, ...inflightItems, ...candidateItems],
+    [seatItems, inflightItems, candidateItems],
   );
   const hasAnyNodes = allItems.length > 0;
 
@@ -248,9 +228,9 @@ export function FleetConstellation({
     const cy = coreRect.top - stageRect.top + coreRect.height / 2;
     const coreRadius = coreRect.width / 2;
 
-    // Identify the topmost Y of bottom shelf cards so second-row rays soften cleanly behind row 1.
+    // Identify the topmost Y of bottom candidate cards so second-row rays soften cleanly behind row 1.
     let minShelfTop = Infinity;
-    for (const item of shelfItems) {
+    for (const item of candidateItems) {
       const el = nodeRefs.current.get(item.id);
       if (!el) continue;
       const top = el.getBoundingClientRect().top - stageRect.top;
@@ -478,42 +458,32 @@ export function FleetConstellation({
         </div>
       </div>
 
-      {/* Full-width bottom results library shelf (Candidates + Graveyard) */}
-      {shelfItems.length > 0 && (
+      {/* Bottom shelf: accepted Candidates only (Graveyard lives in its dedicated post-mortem view) */}
+      {candidateItems.length > 0 && (
         <div className="auto-shelf">
           <div className="auto-shelf-head">
-            <span className="auto-zone-code">RESULTS LIBRARY</span>
-            <span className="auto-zone-title">{t("研究结果库")}</span>
             <button
               type="button"
-              className="auto-shelf-pill"
-              data-tone="candidate"
+              className="auto-zone-label auto-zone-btn"
               aria-pressed={stageFilter === "candidate"}
               onClick={() =>
                 onSelectClusterStage(stageFilter === "candidate" ? "all" : "candidate")
               }
             >
-              {t("候选")} {candidateCount}
-            </button>
-            <button
-              type="button"
-              className="auto-shelf-pill"
-              data-tone="rejected"
-              aria-pressed={stageFilter === "rejected"}
-              onClick={() => onSelectClusterStage(stageFilter === "rejected" ? "all" : "rejected")}
-            >
-              {t("墓地")} {rejectedCount}
+              <span className="auto-zone-code">CANDIDATES</span>
+              <span className="auto-zone-title">{t("候选策略")}</span>
+              <span className="auto-zone-count">{candidateCount}</span>
             </button>
           </div>
           <div className="auto-shelf-grid">
-            {shelfItems.map(renderNode)}
-            {shelfOverflow > 0 && (
+            {candidateItems.map(renderNode)}
+            {candidateOverflow > 0 && (
               <button
                 type="button"
                 className="auto-cluster-more"
-                onClick={() => onSelectClusterStage("rejected")}
+                onClick={() => onSelectClusterStage("candidate")}
               >
-                +{shelfOverflow}
+                +{candidateOverflow}
               </button>
             )}
           </div>

@@ -19,6 +19,7 @@ import {
 import { lab } from "../../src/bridge/lab";
 import type {
   ResearchEvent,
+  ResearchGraveyardEntry,
   ResearchHypothesis,
   ResearchSessionDetail,
   ResearchSessionSummary,
@@ -32,6 +33,14 @@ import { savePreferences, usePreferences, type AiModelPreferences } from "../../
 import { StatusBadge, type Tone } from "../../src/ui/StatusBadge";
 import { Tag } from "../../src/ui/Tag";
 import { FleetConstellation } from "./FleetConstellation";
+import {
+  formatMetricBadge,
+  formatRelative,
+  GraveyardView,
+  metricChipTone,
+  orderedMetrics,
+  type GraveyardItem,
+} from "./GraveyardView";
 import { DeleteRecord } from "./LabParts";
 import "./auto-research.css";
 
@@ -43,18 +52,8 @@ const POLL_MS = 2500;
 type StageKey = "proposed" | "screening" | "building" | "red_team" | "candidate" | "rejected";
 type StageFilter = "all" | "active" | StageKey;
 type TopicStatusFilter = "all" | "active" | "paused" | "completed";
+type TopView = "topics" | "graveyard";
 type FeedFilter = "all" | "checker" | "hub";
-
-const METRIC_PRIORITY = [
-  "dsr",
-  "sharpe",
-  "oos_sharpe",
-  "pbo",
-  "icir",
-  "total_return",
-  "max_drawdown",
-  "calmar",
-] as const;
 
 function buildAiBrief(topic: ResearchSessionSummary): string {
   const remaining = Math.max(0, topic.trialBudget - topic.trialsUsed);
@@ -134,52 +133,6 @@ function formatClock(ms: bigint): string {
   const n = Number(ms);
   if (!Number.isFinite(n) || n <= 0) return "--:--:--";
   return new Date(n).toLocaleTimeString(undefined, { hour12: false });
-}
-
-function formatRelative(ms: bigint): string {
-  const n = Number(ms);
-  if (!Number.isFinite(n) || n <= 0) return "";
-  const sec = Math.max(0, Math.floor((Date.now() - n) / 1000));
-  if (sec < 60) return t("{n}s 前", { n: sec });
-  const min = Math.floor(sec / 60);
-  if (min < 60) return t("{n}m 前", { n: min });
-  const hr = Math.floor(min / 60);
-  return t("{n}h 前", { n: hr });
-}
-
-function orderedMetrics(metrics: Record<string, number>): [string, number][] {
-  const rank = (key: string) => {
-    const idx = METRIC_PRIORITY.indexOf(key as (typeof METRIC_PRIORITY)[number]);
-    return idx === -1 ? METRIC_PRIORITY.length : idx;
-  };
-  return Object.entries(metrics)
-    .sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b))
-    .slice(0, 4);
-}
-
-function formatMetricBadge(key: string, value: number): string {
-  if (key === "total_return" || key === "max_drawdown") {
-    return `${key === "total_return" ? "RET" : "DD"} ${(value * 100).toFixed(1)}%`;
-  }
-  const labels: Record<string, string> = {
-    dsr: "DSR",
-    sharpe: "SR",
-    oos_sharpe: "OOS",
-    pbo: "PBO",
-    icir: "ICIR",
-    calmar: "CAL",
-  };
-  return `${labels[key] ?? key.toUpperCase()} ${value.toFixed(2)}`;
-}
-
-function metricChipTone(key: string, value: number): "ok" | "danger" | undefined {
-  if (key === "dsr") return value >= 0.95 ? "ok" : value < 0.5 ? "danger" : undefined;
-  if (key === "pbo") return value <= 0.25 ? "ok" : value >= 0.5 ? "danger" : undefined;
-  if (key === "sharpe" || key === "oos_sharpe") {
-    return value >= 1 ? "ok" : value < 0 ? "danger" : undefined;
-  }
-  if (key === "total_return") return value > 0 ? "ok" : value < 0 ? "danger" : undefined;
-  return undefined;
 }
 
 function resolveDefaultRunner(
@@ -395,9 +348,11 @@ function NewTopicDialog({
   );
 }
 
-// Topic list <-> Topic detail observatory for external AI research running against Lab.
+// Topic list <-> Global Graveyard <-> Topic detail observatory for external AI research.
 export function AutoResearch(context: TerminalContext) {
   const [topics, setTopics] = useState<ResearchSessionSummary[] | null>(null);
+  const [topView, setTopView] = useState<TopView>("topics");
+  const [graveyardEntries, setGraveyardEntries] = useState<ResearchGraveyardEntry[] | null>(null);
   const [openedId, setOpenedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<ResearchSessionDetail | null>(null);
   const [topicStatusFilter, setTopicStatusFilter] = useState<TopicStatusFilter>("all");
@@ -420,6 +375,7 @@ export function AutoResearch(context: TerminalContext) {
   const [mcpConfigured, setMcpConfigured] = useState<boolean | null>(() =>
     typeof window.asterionDesktop?.mcpStatus === "function" ? null : false,
   );
+  const deckRef = useRef<HTMLDivElement>(null);
   const preferences = usePreferences();
   const workspaceActive = useWorkspaceActive();
   const acted = useActionError();
@@ -542,6 +498,14 @@ export function AutoResearch(context: TerminalContext) {
         acted.clear();
         if (!openedId) {
           setDetail(null);
+          if (topView === "graveyard") {
+            const graveyard = await lab({
+              case: "listResearchGraveyard",
+              value: { sessionId: "", tag: "", query: "", limit: 200 },
+            });
+            if (!isActive()) return false;
+            setGraveyardEntries(graveyard.entries);
+          }
           return true;
         }
         if (!listed.sessions.some(item => item.id === openedId)) {
@@ -562,10 +526,10 @@ export function AutoResearch(context: TerminalContext) {
         return true;
       }
     },
-    [openedId, acted, applyAiState],
+    [openedId, topView, acted, applyAiState],
   );
 
-  useSequentialPoll(refresh, POLL_MS, true, [openedId, reloadNonce]);
+  useSequentialPoll(refresh, POLL_MS, true, [openedId, topView, reloadNonce]);
 
   useEffect(() => {
     if (!copiedId) return;
@@ -745,6 +709,35 @@ export function AutoResearch(context: TerminalContext) {
     });
   }, [detail, stageFilter, search]);
 
+  const globalGraveyardItems = useMemo<GraveyardItem[]>(() => {
+    if (!graveyardEntries) return [];
+    const items: GraveyardItem[] = [];
+    for (const entry of graveyardEntries) {
+      if (!entry.hypothesis) continue;
+      items.push({
+        hypothesis: entry.hypothesis,
+        sessionId: entry.sessionId,
+        sessionTitle: entry.sessionTitle,
+        derivedCount: entry.derivedCount,
+      });
+    }
+    return items;
+  }, [graveyardEntries]);
+
+  const topicGraveyardItems = useMemo<GraveyardItem[]>(() => {
+    if (!detail) return [];
+    const derived = new Map<string, number>();
+    for (const h of detail.hypotheses) {
+      if (h.parentId) derived.set(h.parentId, (derived.get(h.parentId) ?? 0) + 1);
+    }
+    return detail.hypotheses
+      .filter(h => h.stage === "rejected")
+      .map(h => ({
+        hypothesis: h,
+        derivedCount: derived.get(h.id) ?? 0,
+      }));
+  }, [detail]);
+
   const filteredEvents = useMemo<ResearchEvent[]>(() => {
     if (!detail) return [];
     if (feedFilter === "checker") {
@@ -803,48 +796,75 @@ export function AutoResearch(context: TerminalContext) {
     );
   }
 
-  // 2. Topic list view
+  // 2. Top-level view: Topic list <-> Cross-topic Graveyard
   if (openedId === null) {
     const activeCount = (topics ?? []).filter(item => item.status === "active").length;
     const pausedCount = (topics ?? []).filter(item => item.status === "paused").length;
     const completedCount = (topics ?? []).filter(item => item.status === "completed").length;
+    const totalRejected = (topics ?? []).reduce(
+      (sum, item) => sum + (item.stageCounts.rejected ?? 0),
+      0,
+    );
 
     return (
       <section className="auto-research" aria-label={t("AI")}>
         <ActionError error={acted.error} />
         <header className="auto-list-bar">
           <div className="auto-list-controls">
-            <div className="auto-pane-tabs" role="group" aria-label={t("课题状态筛选")}>
-              {(
-                [
-                  ["all", `${t("全部")} (${topics?.length ?? 0})`],
-                  ["active", `${t("进行中")} (${activeCount})`],
-                  ["paused", `${t("已暂停")} (${pausedCount})`],
-                  ["completed", `${t("已完成")} (${completedCount})`],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  className="auto-tab"
-                  aria-pressed={topicStatusFilter === key}
-                  onClick={() => setTopicStatusFilter(key)}
-                >
-                  {label}
-                </button>
-              ))}
+            <div className="auto-view-switch" role="group" aria-label={t("视图切换")}>
+              <button
+                type="button"
+                className="auto-tab"
+                aria-pressed={topView === "topics"}
+                onClick={() => setTopView("topics")}
+              >
+                {t("课题")}
+              </button>
+              <button
+                type="button"
+                className="auto-tab"
+                aria-pressed={topView === "graveyard"}
+                onClick={() => setTopView("graveyard")}
+              >
+                {totalRejected > 0 ? `${t("墓地")} (${totalRejected})` : t("墓地")}
+              </button>
             </div>
-            <input
-              type="search"
-              className="auto-search"
-              aria-label={t("搜索课题")}
-              placeholder={t("搜索课题 / 目标...")}
-              value={topicSearch}
-              onChange={e => setTopicSearch(e.target.value)}
-            />
+            {topView === "topics" && (
+              <>
+                <span className="auto-bar-sep" aria-hidden="true" />
+                <div className="auto-pane-tabs" role="group" aria-label={t("课题状态筛选")}>
+                  {(
+                    [
+                      ["all", `${t("全部")} (${topics?.length ?? 0})`],
+                      ["active", `${t("进行中")} (${activeCount})`],
+                      ["paused", `${t("已暂停")} (${pausedCount})`],
+                      ["completed", `${t("已完成")} (${completedCount})`],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      className="auto-tab"
+                      aria-pressed={topicStatusFilter === key}
+                      onClick={() => setTopicStatusFilter(key)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="search"
+                  className="auto-search"
+                  aria-label={t("搜索课题")}
+                  placeholder={t("搜索课题 / 目标...")}
+                  value={topicSearch}
+                  onChange={e => setTopicSearch(e.target.value)}
+                />
+              </>
+            )}
           </div>
           <div className="auto-head-actions">
-            {canLaunchAi && activeRunner && (
+            {topView === "topics" && canLaunchAi && activeRunner && (
               <>
                 <select
                   className="auto-runner-select"
@@ -892,7 +912,14 @@ export function AutoResearch(context: TerminalContext) {
         </header>
 
         <div className="auto-pane-scroll">
-          {filteredTopics.length > 0 ? (
+          {topView === "graveyard" ? (
+            <GraveyardView
+              items={globalGraveyardItems}
+              mode="global"
+              onOpenTopic={openTopic}
+              onOpenArtifact={openArtifact}
+            />
+          ) : filteredTopics.length > 0 ? (
             <table className="auto-table auto-topics-table" aria-label={t("研究课题")}>
               <thead>
                 <tr>
@@ -1211,19 +1238,35 @@ export function AutoResearch(context: TerminalContext) {
                   <span className="auto-kpi-label">{t("活跃席位")}</span>
                 </div>
 
-                <div className="auto-kpi">
+                <button
+                  type="button"
+                  className="auto-kpi auto-kpi-btn"
+                  aria-pressed={stageFilter === "candidate"}
+                  onClick={() => {
+                    toggleFunnelStage("candidate");
+                    deckRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                  }}
+                >
                   <span className="auto-kpi-value" data-tone="ok">
                     {topic.stageCounts.candidate ?? 0}
                   </span>
                   <span className="auto-kpi-label">{t("候选策略")}</span>
-                </div>
+                </button>
 
-                <div className="auto-kpi">
+                <button
+                  type="button"
+                  className="auto-kpi auto-kpi-btn"
+                  aria-pressed={stageFilter === "rejected"}
+                  onClick={() => {
+                    toggleFunnelStage("rejected");
+                    deckRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                  }}
+                >
                   <span className="auto-kpi-value" data-tone="danger">
                     {topic.stageCounts.rejected ?? 0}
                   </span>
                   <span className="auto-kpi-label">{t("证伪墓地")}</span>
-                </div>
+                </button>
 
                 <div className="auto-kpi">
                   <span className="auto-kpi-value">
@@ -1296,8 +1339,8 @@ export function AutoResearch(context: TerminalContext) {
             />
           </div>
 
-          {/* Lower split deck: Hypotheses & Graveyard + Checker/Hub live stream */}
-          <div className="auto-deck">
+          {/* Lower split deck: Hypotheses / Graveyard post-mortem cards + Checker/Hub live stream */}
+          <div className="auto-deck" ref={deckRef}>
             <div className="auto-pane">
               <div className="auto-pane-bar">
                 <div className="auto-pane-tabs" role="group" aria-label={t("假设筛选")}>
@@ -1331,7 +1374,19 @@ export function AutoResearch(context: TerminalContext) {
               </div>
 
               <div className="auto-pane-scroll">
-                {filteredHypotheses.length > 0 ? (
+                {stageFilter === "rejected" ? (
+                  <GraveyardView
+                    items={topicGraveyardItems}
+                    mode="topic"
+                    searchQuery={search}
+                    selectedHypId={selectedHypId}
+                    onSelectParent={parentId => {
+                      setStageFilter("all");
+                      setSelectedHypId(parentId);
+                    }}
+                    onOpenArtifact={openArtifact}
+                  />
+                ) : filteredHypotheses.length > 0 ? (
                   <table className="auto-table">
                     <thead>
                       <tr>

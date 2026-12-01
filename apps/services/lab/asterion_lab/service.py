@@ -1589,6 +1589,26 @@ class Service:
         for item in await self.read(lambda: ledger.list_sessions(limit=limit)):
             self._fill_research_session(result.sessions.add(), item)
 
+    @staticmethod
+    def _fill_research_hypothesis(entry, hyp: dict):
+        entry.id = hyp["id"]
+        entry.parent_id = hyp["parent_id"] or ""
+        entry.title = hyp["title"]
+        entry.thesis = hyp["thesis"]
+        entry.family = hyp["family"]
+        entry.stage = hyp["stage"]
+        entry.verdict_reason = hyp["verdict_reason"]
+        entry.failure_tags.extend(hyp["failure_tags"])
+        entry.module_ref = hyp["module_ref"] or ""
+        entry.factor_id = hyp["factor_id"] or ""
+        entry.run_id = hyp["run_id"] or ""
+        entry.sweep_id = hyp["sweep_id"] or ""
+        for k, v in hyp["metrics"].items():
+            if isinstance(v, (int, float)) and math.isfinite(float(v)):
+                entry.metrics[k] = float(v)
+        entry.created_ms = hyp["created_ms"]
+        entry.updated_ms = hyp["updated_ms"]
+
     async def on_get_research_session(self, request, result):
         ledger = self._open_ledger()
         if ledger is None:
@@ -1610,24 +1630,7 @@ class Service:
             entry.task = seat["task"]
             entry.updated_ms = seat["updated_ms"]
         for hyp in detail["hypotheses"]:
-            entry = result.hypotheses.add()
-            entry.id = hyp["id"]
-            entry.parent_id = hyp["parent_id"] or ""
-            entry.title = hyp["title"]
-            entry.thesis = hyp["thesis"]
-            entry.family = hyp["family"]
-            entry.stage = hyp["stage"]
-            entry.verdict_reason = hyp["verdict_reason"]
-            entry.failure_tags.extend(hyp["failure_tags"])
-            entry.module_ref = hyp["module_ref"] or ""
-            entry.factor_id = hyp["factor_id"] or ""
-            entry.run_id = hyp["run_id"] or ""
-            entry.sweep_id = hyp["sweep_id"] or ""
-            for k, v in hyp["metrics"].items():
-                if isinstance(v, (int, float)) and math.isfinite(float(v)):
-                    entry.metrics[k] = float(v)
-            entry.created_ms = hyp["created_ms"]
-            entry.updated_ms = hyp["updated_ms"]
+            self._fill_research_hypothesis(result.hypotheses.add(), hyp)
         for ev in detail["events"]:
             entry = result.events.add()
             entry.id = ev["id"]
@@ -1681,3 +1684,23 @@ class Service:
             await self.read(ledger.delete_session, request.session_id)
         except KeyError as err:
             raise ValueError(str(err)) from None
+
+    async def on_list_research_graveyard(self, request, result):
+        ledger = self._open_ledger()
+        if ledger is None:
+            return
+        limit = request.limit or 200
+        matches = await self.read(
+            lambda: ledger.search_graveyard(
+                session_id=request.session_id,
+                tag=request.tag,
+                query=request.query,
+                limit=limit,
+            )
+        )
+        for item in matches:
+            entry = result.entries.add()
+            entry.session_id = item["session_id"]
+            entry.session_title = item["session_title"]
+            entry.derived_count = item["derived_count"]
+            self._fill_research_hypothesis(entry.hypothesis, item)

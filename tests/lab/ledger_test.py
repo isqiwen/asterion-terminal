@@ -481,6 +481,54 @@ class LedgerAndRedTeamTest(unittest.TestCase):
         ).list_research_sessions
         self.assertEqual([s.id for s in after_del.sessions], ["rs-full"])
 
+        # Cross-topic Graveyard RPC returns rejected hypotheses with session title & derived count
+        self._call(
+            "ledger_upsert_hypothesis",
+            {
+                "session_id": "rs-full",
+                "hypothesis_id": "H-dead-1",
+                "title": "Naive breakout",
+                "thesis": "Enter on 3-bar high breakout.",
+                "family": "breakout",
+            },
+        )
+        self._call(
+            "ledger_transition_hypothesis",
+            {
+                "hypothesis_id": "H-dead-1",
+                "stage": "rejected",
+                "verdict_reason": "Wiped out at 2-tick slippage",
+                "failure_tags": ["cost_killed"],
+                "seat": "barrier-1",
+            },
+        )
+        self._call(
+            "ledger_upsert_hypothesis",
+            {
+                "session_id": "rs-full",
+                "hypothesis_id": "H-child-1",
+                "parent_id": "H-dead-1",
+                "title": "Filtered breakout",
+                "family": "breakout",
+            },
+        )
+        grave_pb = asyncio.run(
+            self.service.reply(Request(id=16, list_research_graveyard={"limit": 50}))
+        ).list_research_graveyard
+        self.assertEqual(len(grave_pb.entries), 1)
+        self.assertEqual(grave_pb.entries[0].session_id, "rs-full")
+        self.assertEqual(grave_pb.entries[0].session_title, "MA Cross full loop")
+        self.assertEqual(grave_pb.entries[0].derived_count, 1)
+        self.assertEqual(grave_pb.entries[0].hypothesis.id, "H-dead-1")
+        self.assertEqual(list(grave_pb.entries[0].hypothesis.failure_tags), ["cost_killed"])
+
+        filtered_grave = asyncio.run(
+            self.service.reply(
+                Request(id=17, list_research_graveyard={"tag": "overfit_dsr", "limit": 50})
+            )
+        ).list_research_graveyard
+        self.assertEqual(len(filtered_grave.entries), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
