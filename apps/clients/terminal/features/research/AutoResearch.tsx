@@ -180,6 +180,16 @@ function formatMetricBadge(key: string, value: number): string {
   return `${labels[key] ?? key.toUpperCase()} ${value.toFixed(2)}`;
 }
 
+function metricChipTone(key: string, value: number): "ok" | "danger" | undefined {
+  if (key === "dsr") return value >= 0.95 ? "ok" : value < 0.5 ? "danger" : undefined;
+  if (key === "pbo") return value <= 0.25 ? "ok" : value >= 0.5 ? "danger" : undefined;
+  if (key === "sharpe" || key === "oos_sharpe") {
+    return value >= 1 ? "ok" : value < 0 ? "danger" : undefined;
+  }
+  if (key === "total_return") return value > 0 ? "ok" : value < 0 ? "danger" : undefined;
+  return undefined;
+}
+
 function resolveDefaultRunner(
   runners: AiRunnerInfo[],
   preferred: "" | AiRunnerId | undefined,
@@ -1064,34 +1074,30 @@ export function AutoResearch(context: TerminalContext) {
       {topic && (
         <>
           <header className="auto-head">
-            <div className="auto-head-left">
-              <button
-                type="button"
-                className="lab-link"
-                onClick={() => {
-                  setOpenedId(null);
-                  setSelectedHypId("");
-                }}
-              >
-                {t("← 课题列表")}
-              </button>
-              <span className="auto-topic-title">{topic.title}</span>
-              <span className="auto-topic-id">{topic.id}</span>
-              <StatusBadge tone={topicStatusTone(topic.status)}>
-                {topicStatusLabel(topic.status)}
-              </StatusBadge>
-              <span className="auto-meta-pill" title={topic.datasetVersion}>
-                {t("版本")} <strong>{topic.datasetVersion.slice(0, 8)}</strong>
-              </span>
-              {topic.holdoutBegin && (
-                <span className="auto-meta-pill">
-                  {t("留出封存")} <strong>≥ {topic.holdoutBegin}</strong>
+            <div className="auto-head-top">
+              <div className="auto-head-left">
+                <button
+                  type="button"
+                  className="lab-link"
+                  onClick={() => {
+                    setOpenedId(null);
+                    setSelectedHypId("");
+                  }}
+                >
+                  {t("← 课题列表")}
+                </button>
+                <span className="auto-topic-title" title={topic.goal || undefined}>
+                  {topic.title}
                 </span>
-              )}
-              <span className="auto-live-indicator">
-                <span className="auto-live-dot" data-live={isLive ? "true" : "false"} />
-                {isLive ? "LIVE" : formatRelative(topic.updatedMs)}
-              </span>
+                <StatusBadge tone={topicStatusTone(topic.status)}>
+                  {topicStatusLabel(topic.status)}
+                </StatusBadge>
+                <span className="auto-topic-meta" title={`${topic.id} · ${topic.datasetVersion}`}>
+                  <span>{topic.datasetVersion.slice(0, 8)}</span>
+                  {topic.holdoutBegin && <span>≥ {topic.holdoutBegin}</span>}
+                </span>
+              </div>
+
               <div className="auto-head-actions">
                 {topicRunnerRunning ? (
                   <button
@@ -1145,9 +1151,11 @@ export function AutoResearch(context: TerminalContext) {
                     </>
                   )
                 )}
-                <button type="button" onClick={() => void copyPrompt(topic)}>
-                  {copiedId === topic.id ? t("已复制") : t("复制指令")}
-                </button>
+                {!canLaunchAi && (
+                  <button type="button" onClick={() => void copyPrompt(topic)}>
+                    {copiedId === topic.id ? t("已复制") : t("复制指令")}
+                  </button>
+                )}
                 {topic.status === "active" && (
                   <button
                     type="button"
@@ -1243,10 +1251,12 @@ export function AutoResearch(context: TerminalContext) {
                 {topicRun.state === "running" && (
                   <span className="auto-live-dot" data-live="true" />
                 )}
-                <span className="auto-runner-strip-name">
+                <span
+                  className="auto-runner-strip-name"
+                  title={topicRun.pid ? `PID ${topicRun.pid}` : undefined}
+                >
                   {topicRun.runnerName}
                   {topicRun.model ? ` · ${topicRun.model}` : ""}
-                  {topicRun.state === "running" && topicRun.pid ? ` · PID ${topicRun.pid}` : ""}
                 </span>
                 <span
                   className="auto-runner-strip-text"
@@ -1349,6 +1359,7 @@ export function AutoResearch(context: TerminalContext) {
                     key={stage}
                     type="button"
                     className="auto-funnel-row"
+                    data-empty={count === 0 ? "true" : "false"}
                     aria-pressed={stageFilter === stage}
                     onClick={() => toggleFunnelStage(stage)}
                   >
@@ -1424,17 +1435,19 @@ export function AutoResearch(context: TerminalContext) {
                               data-selected={expanded ? "true" : "false"}
                               onClick={() => setSelectedHypId(expanded ? "" : h.id)}
                             >
-                              <td>
+                              <td className="auto-id-cell">
                                 <span className="auto-hyp-id">{h.id}</span>
                                 {h.parentId && (
                                   <span className="auto-hyp-parent">↳ {h.parentId}</span>
                                 )}
                               </td>
                               <td title={h.verdictReason || h.thesis || undefined}>
-                                <span className="auto-hyp-title">{h.title}</span>
-                                {h.family && <span className="auto-hyp-family">{h.family}</span>}
+                                <div className="auto-hyp-head">
+                                  <span className="auto-hyp-title">{h.title}</span>
+                                  {h.family && <span className="auto-hyp-family">{h.family}</span>}
+                                </div>
                               </td>
-                              <td>
+                              <td className="auto-stage-cell">
                                 <StatusBadge tone={stageTone(h.stage)}>
                                   {stageLabel(h.stage)}
                                 </StatusBadge>
@@ -1443,7 +1456,13 @@ export function AutoResearch(context: TerminalContext) {
                                 <div className="auto-metrics-cell">
                                   {metricEntries.length > 0
                                     ? metricEntries.map(([k, v]) => (
-                                        <span key={k}>{formatMetricBadge(k, v)}</span>
+                                        <span
+                                          key={k}
+                                          className="auto-metric-chip"
+                                          data-tone={metricChipTone(k, v)}
+                                        >
+                                          {formatMetricBadge(k, v)}
+                                        </span>
                                       ))
                                     : "—"}
                                 </div>
@@ -1564,29 +1583,31 @@ export function AutoResearch(context: TerminalContext) {
                       const hasLink = Boolean(ev.runId || ev.sweepId || ev.factorId);
                       return (
                         <li key={String(ev.id)} className="auto-event-item">
-                          <span className="auto-event-time">{formatClock(ev.timeMs)}</span>
-                          <div className="auto-event-body">
-                            <span className="auto-event-seat">{ev.seat}</span>
-                            {ev.hypothesisId && <Tag>{ev.hypothesisId}</Tag>}
-                            <span className="auto-event-summary">{ev.summary}</span>
-                            {hasLink && (
-                              <button
-                                type="button"
-                                className="lab-link"
-                                onClick={() => openArtifact(ev)}
+                          <div className="auto-event-head">
+                            <div className="auto-event-meta">
+                              <span className="auto-event-time">{formatClock(ev.timeMs)}</span>
+                              <span className="auto-event-seat">{ev.seat}</span>
+                              {ev.hypothesisId && <Tag>{ev.hypothesisId}</Tag>}
+                              {hasLink && (
+                                <button
+                                  type="button"
+                                  className="lab-link auto-event-link"
+                                  onClick={() => openArtifact(ev)}
+                                >
+                                  {ev.sweepId || ev.runId || ev.factorId}
+                                </button>
+                              )}
+                            </div>
+                            {ev.accepted !== undefined && (
+                              <span
+                                className="auto-event-verdict"
+                                data-accepted={ev.accepted ? "true" : "false"}
                               >
-                                {ev.sweepId || ev.runId || ev.factorId}
-                              </button>
+                                {ev.accepted ? "accepted" : "rejected"}
+                              </span>
                             )}
                           </div>
-                          {ev.accepted !== undefined && (
-                            <span
-                              className="auto-event-verdict"
-                              data-accepted={ev.accepted ? "true" : "false"}
-                            >
-                              {ev.accepted ? "accepted" : "rejected"}
-                            </span>
-                          )}
+                          <div className="auto-event-summary">{ev.summary}</div>
                         </li>
                       );
                     })}

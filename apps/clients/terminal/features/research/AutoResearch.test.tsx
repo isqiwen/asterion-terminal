@@ -484,9 +484,10 @@ test("starts and stops CLI runners with selected model and can restart completed
     // Row transitions to live Stop action while running
     expect(await screen.findByRole("button", { name: "停止" })).toBeTruthy();
 
-    // Open topic detail: shows live runner + model strip + Logs + Stop button
+    // Open topic detail: shows live runner + model strip + Logs + Stop button, hides redundant Copy brief
     fireEvent.click(screen.getByText("黑色系展期动量"));
-    expect(await screen.findByText(/Antigravity · gemini-4-neon-high · PID 4242/)).toBeTruthy();
+    expect(await screen.findByText("Antigravity · gemini-4-neon-high")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "复制指令" })).toBeNull();
     expect(screen.getByText("thinker-1 connected")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "日志" }));
     expect(aiOpenLog).toHaveBeenCalledWith("rs-launch-1");
