@@ -17,11 +17,12 @@ Lab 通过标准 MCP stdio 协议（`asterion_lab.mcp`）作为外部 AI 助手�
 }
 ```
 
-内置 Python 运行时已在 `site-packages` 中写入源码路径指针（`.pth`），无论安装版还是开发环境均无需手工配置 `PYTHONPATH`。在 Terminal 的 **「研究 → AI」** 中可直接新建并一键「启动 / 停止」课题：
+内置 Python 运行时已在 `site-packages` 中写入源码路径指针（`.pth`），无论安装版还是开发环境均无需手工配置 `PYTHONPATH`。在 Terminal 的 **「研究 → AI」** 中可直接选择本机 CLI 与具体模型，新建并一键「启动 / 停止」任意课题（暂停或已完成的课题点「启动」会自动恢复为进行中）：
 
-- **后台无头执行（Claude Code / Codex）**：由 Electron 主进程直接拉起本机已登录 CLI（Claude Code 以 `--restricted --strict-mcp-config --allowedTools mcp__asterion-lab__* --permission-mode dontAsk` 仅开放 `asterion-lab` MCP；Codex 以 `codex exec -s read-only --trust` 注入 `asterion-lab` MCP），日志写入本机日志目录，随时可一键「停止」，关闭 Terminal 时自动终止子进程。
-- **IDE 协同（Antigravity IDE）**：因 Antigravity IDE 为图形界面启动器，一键「打开 IDE」会直接用 Antigravity IDE 打开策略目录并把结构化课题指令写入剪贴板，在侧栏粘贴即可开始。
-- **默认启动器**：可在 **「设置 → 研究服务 → 外部 AI 接入（MCP）」** 选择默认启动器（自动优先已安装的后台无头 CLI），课题详情栏也可按课题临时切换，并保留「复制指令」作为其他客户端的兜底入口。删除课题仅清理账本记录，保留已生成的因子与回测报告。
+- **Antigravity CLI（`agy`）**：从 `~/.gemini/bin` 与 `PATH` 发现，以 `-p --mode auto --sandbox --disable-slash-commands --settings <临时权限配置>` 后台执行，仅放行 `mcp(asterion-lab/*)` 并禁止 shell 与外网抓取；可用模型通过 `agy models` 实时读取并传 `--model`。
+- **Claude Code（`claude`）**：以 `-p --restricted --strict-mcp-config --mcp-config <临时0600配置> --allowedTools mcp__asterion-lab__* --permission-mode dontAsk` 仅开放 `asterion-lab` MCP，传 `--model`。
+- **Codex（`codex`）**：以 `codex exec --skip-git-repo-check --trust -s read-only` 注入 `asterion-lab` MCP，从 `~/.codex/models_cache.json` 读取可用模型并传 `-m`。
+- **默认配置与清理**：可在 **「设置 → 研究服务 → 外部 AI 接入（MCP）」** 或「研究 → AI」顶栏直接切换 CLI 与按 CLI 记住的默认模型；日志写入本机日志目录，关闭 Terminal 时自动终止运行中的子进程并清理临时配置文件。删除课题仅清理账本记录，保留已生成的因子与回测报告。
 
 当 Terminal 处于运行状态时，`asterion_lab.mcp` 会自动经 `<根>/lab/endpoint.json`（权限 `0600`）复用同一活跃 Lab 进程，所有运行记录与进度实时显示在 Terminal 中；Terminal 关闭时自动回退为无头本地实例，仍共享同一 `<根>/lab/data/` 目录。
 

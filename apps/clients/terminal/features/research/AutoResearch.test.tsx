@@ -338,45 +338,44 @@ test("hides MCP setup prompts once at least one external AI client is configured
   }
 });
 
-test("starts and stops headless CLI runners and opens Antigravity IDE directly from AI topics", async () => {
+test("starts and stops CLI runners with selected model and can restart completed topics", async () => {
+  localStorage.clear();
   const now = BigInt(Date.now());
   const topic = create(ResearchSessionSummarySchema, {
     id: "rs-launch-1",
     title: "黑色系展期动量",
-    goal: "测试一键启动",
+    goal: "测试一键启动与模型选择",
     datasetVersion: "abcdef1234567890",
     holdoutBegin: "2026-01-20",
     trialBudget: 40,
     trialsUsed: 0,
-    status: "active",
+    status: "completed",
     createdMs: now,
     updatedMs: now,
   });
 
   const runners = [
     {
+      id: "antigravity" as const,
+      name: "Antigravity",
+      available: true,
+      mcpConfigured: true,
+      executable: "/home/test/.gemini/bin/agy",
+    },
+    {
       id: "claude" as const,
       name: "Claude Code",
-      mode: "headless" as const,
       available: true,
       mcpConfigured: true,
       executable: "/usr/local/bin/claude",
     },
-    {
-      id: "antigravity-ide" as const,
-      name: "Antigravity IDE",
-      mode: "ide" as const,
-      available: true,
-      mcpConfigured: true,
-      executable: "/usr/local/bin/antigravity-ide",
-    },
   ];
   let currentRuns: Array<{
     topicId: string;
-    runnerId: "claude" | "antigravity-ide";
+    runnerId: "antigravity" | "claude";
     runnerName: string;
-    mode: "headless" | "ide";
-    state: "running" | "stopped" | "opened";
+    model: string;
+    state: "running" | "stopped";
     pid: number;
     startedMs: number;
     finishedMs: number;
@@ -387,20 +386,27 @@ test("starts and stops headless CLI runners and opens Antigravity IDE directly f
   }> = [];
 
   const aiState = vi.fn().mockImplementation(async () => ({ runners, runs: currentRuns }));
+  const aiModels = vi
+    .fn()
+    .mockImplementation(async (id: string) =>
+      id === "antigravity"
+        ? [{ id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" }]
+        : [{ id: "claude-opus-5-5", label: "Claude Opus 5.5" }],
+    );
   const aiStart = vi.fn().mockImplementation(async params => {
     const picked = runners.find(r => r.id === params.runnerId) ?? runners[0];
     const started = {
       topicId: params.topic.id,
       runnerId: picked.id,
       runnerName: picked.name,
-      mode: picked.mode,
-      state: picked.mode === "ide" ? ("opened" as const) : ("running" as const),
+      model: params.model || "",
+      state: "running" as const,
       pid: 4242,
       startedMs: Date.now(),
       finishedMs: 0,
       exitCode: null,
-      logPath: picked.mode === "headless" ? "/tmp/ai.log" : "",
-      lastLine: picked.mode === "headless" ? "thinker-1 connected" : "",
+      logPath: "/tmp/ai.log",
+      lastLine: "thinker-1 connected",
       error: "",
     };
     currentRuns = [started];
@@ -420,6 +426,12 @@ test("starts and stops headless CLI runners and opens Antigravity IDE directly f
     if (operation?.case === "getResearchSession") {
       return create(ResearchSessionDetailSchema, { session: topic }) as never;
     }
+    if (operation?.case === "updateResearchSessionStatus") {
+      return create(ResearchSessionSummarySchema, {
+        ...topic,
+        status: operation.value.status ?? topic.status,
+      }) as never;
+    }
     throw new Error(`unexpected call: ${String(operation?.case)}`);
   });
 
@@ -435,6 +447,7 @@ test("starts and stops headless CLI runners and opens Antigravity IDE directly f
       },
     ]),
     aiState,
+    aiModels,
     aiStart,
     aiStop,
     openLogs,
@@ -443,13 +456,24 @@ test("starts and stops headless CLI runners and opens Antigravity IDE directly f
   try {
     render(<AutoResearch {...makeContext()} />);
 
-    // Topic list shows one-click Start instead of Copy
+    // Completed topic still exposes Start, and toolbar exposes CLI + live model selection
+    const modelSelect = await screen.findByLabelText("AI 模型");
+    await waitFor(() => expect(screen.getByText("Gemini 4 Neon (High)")).toBeTruthy());
+    fireEvent.change(modelSelect, { target: { value: "gemini-4-neon-high" } });
+
     const startBtn = await screen.findByRole("button", { name: "启动" });
     fireEvent.click(startBtn);
     await waitFor(() =>
+      expect(lab).toHaveBeenCalledWith({
+        case: "updateResearchSessionStatus",
+        value: { sessionId: "rs-launch-1", status: "active" },
+      }),
+    );
+    await waitFor(() =>
       expect(aiStart).toHaveBeenCalledWith(
         expect.objectContaining({
-          runnerId: "claude",
+          runnerId: "antigravity",
+          model: "gemini-4-neon-high",
           topic: expect.objectContaining({ id: "rs-launch-1" }),
         }),
       ),
@@ -458,9 +482,9 @@ test("starts and stops headless CLI runners and opens Antigravity IDE directly f
     // Row transitions to live Stop action while running
     expect(await screen.findByRole("button", { name: "停止" })).toBeTruthy();
 
-    // Open topic detail: shows live runner strip + Logs + Stop button
+    // Open topic detail: shows live runner + model strip + Logs + Stop button
     fireEvent.click(screen.getByText("黑色系展期动量"));
-    expect(await screen.findByText(/Claude Code · PID 4242/)).toBeTruthy();
+    expect(await screen.findByText(/Antigravity · gemini-4-neon-high · PID 4242/)).toBeTruthy();
     expect(screen.getByText("thinker-1 connected")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "日志" }));
     expect(openLogs).toHaveBeenCalledOnce();
@@ -468,16 +492,16 @@ test("starts and stops headless CLI runners and opens Antigravity IDE directly f
     fireEvent.click(screen.getByRole("button", { name: "停止" }));
     await waitFor(() => expect(aiStop).toHaveBeenCalledWith("rs-launch-1"));
 
-    // Switch launcher to Antigravity IDE and launch in one click
-    const launcherSelect = await screen.findByLabelText("AI 启动器");
-    fireEvent.change(launcherSelect, { target: { value: "antigravity-ide" } });
-    fireEvent.click(screen.getByRole("button", { name: "打开 IDE" }));
+    // Switch CLI to Claude Code and select its model
+    fireEvent.change(await screen.findByLabelText("AI 启动器"), { target: { value: "claude" } });
+    await waitFor(() => expect(screen.getByText("Claude Opus 5.5")).toBeTruthy());
+    fireEvent.change(screen.getByLabelText("AI 模型"), { target: { value: "claude-opus-5-5" } });
+    fireEvent.click(screen.getByRole("button", { name: "启动" }));
     await waitFor(() =>
       expect(aiStart).toHaveBeenLastCalledWith(
-        expect.objectContaining({ runnerId: "antigravity-ide" }),
+        expect.objectContaining({ runnerId: "claude", model: "claude-opus-5-5" }),
       ),
     );
-    expect(await screen.findByText("已打开 Antigravity IDE 并复制课题指令")).toBeTruthy();
   } finally {
     vi.unstubAllGlobals();
   }

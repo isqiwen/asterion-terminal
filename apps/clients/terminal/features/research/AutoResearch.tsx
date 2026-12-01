@@ -10,6 +10,7 @@ import {
 } from "react";
 import {
   desktop,
+  type AiModelOption,
   type AiRunnerId,
   type AiRunnerInfo,
   type AiRunnerState,
@@ -27,7 +28,7 @@ import type { TerminalContext } from "../../src/host/feature-registry";
 import { useSequentialPoll, useWorkspaceActive } from "../../src/host/polling";
 import { getLocale, type MessageValues, translate } from "../../src/i18n";
 import { backdropDismiss, useModalDialog } from "../../src/ui/dialog";
-import { usePreferences } from "../../src/ui/preferences";
+import { savePreferences, usePreferences, type AiModelPreferences } from "../../src/ui/preferences";
 import { StatusBadge, type Tone } from "../../src/ui/StatusBadge";
 import { Tag } from "../../src/ui/Tag";
 import { DeleteRecord } from "./LabParts";
@@ -187,27 +188,28 @@ function resolveDefaultRunner(
     const exact = runners.find(item => item.id === preferred && item.available);
     if (exact) return exact;
   }
-  return (
-    runners.find(item => item.available && item.mode === "headless") ??
-    runners.find(item => item.available) ??
-    null
-  );
-}
-
-function runnerOptionLabel(runner: AiRunnerInfo): string {
-  return `${runner.name} · ${runner.mode === "headless" ? t("后台运行") : t("打开 IDE")}`;
+  return runners.find(item => item.available) ?? null;
 }
 
 function NewTopicDialog({
   availableRunners,
   defaultRunnerId,
+  modelsByRunner,
+  defaultModels,
+  onEnsureModels,
   onClose,
   onCreated,
 }: {
   availableRunners: AiRunnerInfo[];
   defaultRunnerId: "" | AiRunnerId;
+  modelsByRunner: Partial<Record<AiRunnerId, AiModelOption[]>>;
+  defaultModels: AiModelPreferences;
+  onEnsureModels: (runnerId: AiRunnerId) => void;
   onClose: () => void;
-  onCreated: (topic: ResearchSessionSummary, launchRunnerId?: AiRunnerId) => void;
+  onCreated: (
+    topic: ResearchSessionSummary,
+    launch?: { runnerId: AiRunnerId; model: string },
+  ) => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [title, setTitle] = useState("");
@@ -217,6 +219,7 @@ function NewTopicDialog({
   const [runnerId, setRunnerId] = useState<"" | AiRunnerId>(
     defaultRunnerId || availableRunners[0]?.id || "",
   );
+  const [modelOverrides, setModelOverrides] = useState<AiModelPreferences>(defaultModels);
   const [saving, setSaving] = useState(false);
   const acted = useActionError();
 
@@ -224,6 +227,13 @@ function NewTopicDialog({
 
   const selectedRunner =
     availableRunners.find(item => item.id === runnerId) ?? availableRunners[0] ?? null;
+  const selectedRunnerId = selectedRunner?.id ?? null;
+  const selectedModels = selectedRunnerId ? (modelsByRunner[selectedRunnerId] ?? []) : [];
+  const selectedModel = selectedRunnerId ? (modelOverrides[selectedRunnerId] ?? "") : "";
+
+  useEffect(() => {
+    if (selectedRunnerId) onEnsureModels(selectedRunnerId);
+  }, [selectedRunnerId, onEnsureModels]);
 
   const submit = async (launch: boolean) => {
     const cleanTitle = title.trim();
@@ -253,7 +263,12 @@ function NewTopicDialog({
     });
     setSaving(false);
     if (ok && created) {
-      onCreated(created, launch && selectedRunner ? selectedRunner.id : undefined);
+      onCreated(
+        created,
+        launch && selectedRunner
+          ? { runnerId: selectedRunner.id, model: selectedModel }
+          : undefined,
+      );
     }
   };
 
@@ -315,21 +330,43 @@ function NewTopicDialog({
             />
           </label>
         </div>
-        {availableRunners.length > 0 && (
-          <label className="auto-dialog-field">
-            {t("AI 启动器")}
-            <select
-              aria-label={t("AI 启动器")}
-              value={selectedRunner?.id ?? ""}
-              onChange={e => setRunnerId(e.target.value as AiRunnerId)}
-            >
-              {availableRunners.map(runner => (
-                <option key={runner.id} value={runner.id}>
-                  {runnerOptionLabel(runner)}
-                </option>
-              ))}
-            </select>
-          </label>
+        {selectedRunnerId && (
+          <div className="auto-dialog-grid">
+            <label className="auto-dialog-field">
+              {t("AI 启动器")}
+              <select
+                aria-label={t("AI 启动器")}
+                value={selectedRunnerId}
+                onChange={e => setRunnerId(e.target.value as AiRunnerId)}
+              >
+                {availableRunners.map(runner => (
+                  <option key={runner.id} value={runner.id}>
+                    {runner.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="auto-dialog-field">
+              {t("AI 模型")}
+              <select
+                aria-label={t("AI 模型")}
+                value={selectedModel}
+                onChange={e =>
+                  setModelOverrides(prev => ({ ...prev, [selectedRunnerId]: e.target.value }))
+                }
+              >
+                <option value="">{t("默认模型")}</option>
+                {selectedModel && !selectedModels.some(m => m.id === selectedModel) && (
+                  <option value={selectedModel}>{selectedModel}</option>
+                )}
+                {selectedModels.map(model => (
+                  <option key={model.id} value={model.id}>
+                    {model.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
         )}
         <ActionError error={acted.error} />
         <div className="auto-dialog-actions">
@@ -342,7 +379,7 @@ function NewTopicDialog({
                 {t("仅创建")}
               </button>
               <button type="submit" className="primary" disabled={saving}>
-                {selectedRunner.mode === "ide" ? t("创建并打开 IDE") : t("创建并启动")}
+                {t("创建并启动")}
               </button>
             </>
           ) : (
@@ -372,7 +409,10 @@ export function AutoResearch(context: TerminalContext) {
   const [runnerBusyId, setRunnerBusyId] = useState<string>("");
   const [aiRunners, setAiRunners] = useState<AiRunnerInfo[]>([]);
   const [aiRuns, setAiRuns] = useState<Record<string, AiRunStatus>>({});
-  const [overrideRunnerId, setOverrideRunnerId] = useState<"" | AiRunnerId>("");
+  const [modelsByRunner, setModelsByRunner] = useState<
+    Partial<Record<AiRunnerId, AiModelOption[]>>
+  >({});
+  const modelsLoadedRef = useRef<Set<AiRunnerId>>(new Set());
   const [copiedId, setCopiedId] = useState<string>("");
   const [reloadNonce, setReloadNonce] = useState(0);
   const [mcpConfigured, setMcpConfigured] = useState<boolean | null>(() =>
@@ -440,17 +480,46 @@ export function AutoResearch(context: TerminalContext) {
   }, [anyRunnerActive]);
 
   const availableRunners = useMemo(() => aiRunners.filter(runner => runner.available), [aiRunners]);
-  const defaultRunner = useMemo(
+  const activeRunner = useMemo(
     () => resolveDefaultRunner(aiRunners, preferences.aiRunner),
     [aiRunners, preferences.aiRunner],
   );
-  const activeRunner = useMemo(
-    () => availableRunners.find(item => item.id === overrideRunnerId) ?? defaultRunner,
-    [availableRunners, overrideRunnerId, defaultRunner],
-  );
+  const activeRunnerId = activeRunner?.id ?? null;
+  const activeModels = activeRunnerId ? (modelsByRunner[activeRunnerId] ?? []) : [];
+  const activeModel = activeRunnerId ? (preferences.aiModels?.[activeRunnerId] ?? "") : "";
   const canLaunchAi =
     typeof window.asterionDesktop?.aiStart === "function" && availableRunners.length > 0;
   const canOpenLogs = typeof window.asterionDesktop?.openLogs === "function";
+
+  const ensureModels = useCallback((runnerId: AiRunnerId) => {
+    const readModels = window.asterionDesktop?.aiModels;
+    if (typeof readModels !== "function" || modelsLoadedRef.current.has(runnerId)) return;
+    modelsLoadedRef.current.add(runnerId);
+    void readModels(runnerId)
+      .then(models => {
+        setModelsByRunner(prev => ({ ...prev, [runnerId]: models }));
+      })
+      .catch(() => {
+        modelsLoadedRef.current.delete(runnerId);
+      });
+  }, []);
+
+  useEffect(() => {
+    if (activeRunnerId) ensureModels(activeRunnerId);
+  }, [activeRunnerId, ensureModels]);
+
+  const selectRunner = (runnerId: AiRunnerId) => {
+    savePreferences({ ...preferences, aiRunner: runnerId });
+    ensureModels(runnerId);
+  };
+
+  const selectModel = (runnerId: AiRunnerId, model: string) => {
+    const next = { ...(preferences.aiModels ?? {}) };
+    const clean = model.trim();
+    if (clean) next[runnerId] = clean;
+    else delete next[runnerId];
+    savePreferences({ ...preferences, aiModels: next });
+  };
 
   const needsMcpSetup = mcpConfigured === false;
 
@@ -512,12 +581,23 @@ export function AutoResearch(context: TerminalContext) {
     }
   };
 
-  const startTopicRunner = async (target: ResearchSessionSummary, runnerId?: AiRunnerId) => {
+  const startTopicRunner = async (
+    target: ResearchSessionSummary,
+    runnerId?: AiRunnerId,
+    model?: string,
+  ) => {
     const launch = window.asterionDesktop?.aiStart;
     if (typeof launch !== "function") return;
+    const resolvedRunnerId = runnerId ?? activeRunner?.id ?? "";
+    const resolvedModel =
+      model !== undefined
+        ? model
+        : resolvedRunnerId
+          ? (preferences.aiModels?.[resolvedRunnerId as AiRunnerId] ?? "")
+          : "";
     setRunnerBusyId(target.id);
     const ok = await acted.attempt(async () => {
-      if (target.status === "paused") {
+      if (target.status !== "active") {
         await lab({
           case: "updateResearchSessionStatus",
           value: { sessionId: target.id, status: "active" },
@@ -533,7 +613,8 @@ export function AutoResearch(context: TerminalContext) {
           trialBudget: target.trialBudget,
           trialsUsed: target.trialsUsed,
         },
-        runnerId: runnerId ?? activeRunner?.id ?? "",
+        runnerId: resolvedRunnerId,
+        model: resolvedModel,
         locale: getLocale(),
       });
       applyAiState(result);
@@ -590,7 +671,10 @@ export function AutoResearch(context: TerminalContext) {
     setReloadNonce(n => n + 1);
   };
 
-  const handleCreated = (created: ResearchSessionSummary, launchRunnerId?: AiRunnerId) => {
+  const handleCreated = (
+    created: ResearchSessionSummary,
+    launch?: { runnerId: AiRunnerId; model: string },
+  ) => {
     setCreating(false);
     setTopics(prev => [created, ...(prev ?? []).filter(item => item.id !== created.id)]);
     setOpenedId(created.id);
@@ -599,9 +683,10 @@ export function AutoResearch(context: TerminalContext) {
     setFeedFilter("all");
     setSearch("");
     setReloadNonce(n => n + 1);
-    if (launchRunnerId) {
-      setOverrideRunnerId(launchRunnerId);
-      void startTopicRunner(created, launchRunnerId);
+    if (launch) {
+      selectRunner(launch.runnerId);
+      selectModel(launch.runnerId, launch.model);
+      void startTopicRunner(created, launch.runnerId, launch.model);
     }
   };
 
@@ -703,6 +788,9 @@ export function AutoResearch(context: TerminalContext) {
           <NewTopicDialog
             availableRunners={canLaunchAi ? availableRunners : []}
             defaultRunnerId={activeRunner?.id ?? ""}
+            modelsByRunner={modelsByRunner}
+            defaultModels={preferences.aiModels ?? {}}
+            onEnsureModels={ensureModels}
             onClose={() => setCreating(false)}
             onCreated={handleCreated}
           />
@@ -752,6 +840,38 @@ export function AutoResearch(context: TerminalContext) {
             />
           </div>
           <div className="auto-head-actions">
+            {canLaunchAi && activeRunner && (
+              <>
+                <select
+                  className="auto-runner-select"
+                  aria-label={t("AI 启动器")}
+                  value={activeRunner.id}
+                  onChange={e => selectRunner(e.target.value as AiRunnerId)}
+                >
+                  {availableRunners.map(runner => (
+                    <option key={runner.id} value={runner.id}>
+                      {runner.name}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  className="auto-model-select"
+                  aria-label={t("AI 模型")}
+                  value={activeModel}
+                  onChange={e => selectModel(activeRunner.id, e.target.value)}
+                >
+                  <option value="">{t("默认模型")}</option>
+                  {activeModel && !activeModels.some(m => m.id === activeModel) && (
+                    <option value={activeModel}>{activeModel}</option>
+                  )}
+                  {activeModels.map(model => (
+                    <option key={model.id} value={model.id}>
+                      {model.label}
+                    </option>
+                  ))}
+                </select>
+              </>
+            )}
             {needsMcpSetup && (
               <button
                 type="button"
@@ -872,14 +992,16 @@ export function AutoResearch(context: TerminalContext) {
                             >
                               {t("停止")}
                             </button>
-                          ) : canLaunchAi && activeRunner && item.status !== "completed" ? (
+                          ) : canLaunchAi && activeRunner ? (
                             <button
                               type="button"
                               className="lab-link"
                               disabled={runnerBusyId === item.id}
-                              onClick={() => void startTopicRunner(item, activeRunner.id)}
+                              onClick={() =>
+                                void startTopicRunner(item, activeRunner.id, activeModel)
+                              }
                             >
-                              {activeRunner.mode === "ide" ? t("打开 IDE") : t("启动")}
+                              {t("启动")}
                             </button>
                           ) : (
                             <button
@@ -910,6 +1032,9 @@ export function AutoResearch(context: TerminalContext) {
           <NewTopicDialog
             availableRunners={canLaunchAi ? availableRunners : []}
             defaultRunnerId={activeRunner?.id ?? ""}
+            modelsByRunner={modelsByRunner}
+            defaultModels={preferences.aiModels ?? {}}
+            onEnsureModels={ensureModels}
             onClose={() => setCreating(false)}
             onCreated={handleCreated}
           />
@@ -977,30 +1102,43 @@ export function AutoResearch(context: TerminalContext) {
                   </button>
                 ) : (
                   canLaunchAi &&
-                  activeRunner &&
-                  topic.status !== "completed" && (
+                  activeRunner && (
                     <>
-                      {availableRunners.length > 1 && (
-                        <select
-                          className="auto-runner-select"
-                          aria-label={t("AI 启动器")}
-                          value={activeRunner.id}
-                          onChange={e => setOverrideRunnerId(e.target.value as AiRunnerId)}
-                        >
-                          {availableRunners.map(runner => (
-                            <option key={runner.id} value={runner.id}>
-                              {runner.name}
-                            </option>
-                          ))}
-                        </select>
-                      )}
+                      <select
+                        className="auto-runner-select"
+                        aria-label={t("AI 启动器")}
+                        value={activeRunner.id}
+                        onChange={e => selectRunner(e.target.value as AiRunnerId)}
+                      >
+                        {availableRunners.map(runner => (
+                          <option key={runner.id} value={runner.id}>
+                            {runner.name}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        className="auto-model-select"
+                        aria-label={t("AI 模型")}
+                        value={activeModel}
+                        onChange={e => selectModel(activeRunner.id, e.target.value)}
+                      >
+                        <option value="">{t("默认模型")}</option>
+                        {activeModel && !activeModels.some(m => m.id === activeModel) && (
+                          <option value={activeModel}>{activeModel}</option>
+                        )}
+                        {activeModels.map(model => (
+                          <option key={model.id} value={model.id}>
+                            {model.label}
+                          </option>
+                        ))}
+                      </select>
                       <button
                         type="button"
                         className="primary"
                         disabled={runnerBusyId === topic.id}
-                        onClick={() => void startTopicRunner(topic, activeRunner.id)}
+                        onClick={() => void startTopicRunner(topic, activeRunner.id, activeModel)}
                       >
-                        {activeRunner.mode === "ide" ? t("打开 IDE") : t("启动")}
+                        {t("启动")}
                       </button>
                     </>
                   )
@@ -1017,7 +1155,7 @@ export function AutoResearch(context: TerminalContext) {
                     {t("暂停")}
                   </button>
                 )}
-                {topic.status === "paused" && (
+                {topic.status !== "active" && (
                   <button
                     type="button"
                     disabled={updatingStatus}
@@ -1105,6 +1243,7 @@ export function AutoResearch(context: TerminalContext) {
                 )}
                 <span className="auto-runner-strip-name">
                   {topicRun.runnerName}
+                  {topicRun.model ? ` · ${topicRun.model}` : ""}
                   {topicRun.state === "running" && topicRun.pid ? ` · PID ${topicRun.pid}` : ""}
                 </span>
                 <span
@@ -1113,11 +1252,9 @@ export function AutoResearch(context: TerminalContext) {
                 >
                   {topicRun.state === "running"
                     ? topicRun.lastLine || t("正在连接 Lab MCP…")
-                    : topicRun.state === "opened"
-                      ? t("已打开 {name} 并复制课题指令", { name: topicRun.runnerName })
-                      : topicRun.state === "failed"
-                        ? topicRun.error || t("失败")
-                        : topicRun.lastLine || t("本轮执行已结束")}
+                    : topicRun.state === "failed"
+                      ? topicRun.error || t("失败")
+                      : topicRun.lastLine || t("本轮执行已结束")}
                 </span>
               </div>
               {topicRun.logPath && canOpenLogs && (

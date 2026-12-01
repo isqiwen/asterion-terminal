@@ -7,41 +7,41 @@ const path = require("node:path");
 const mcpClients = require("./mcp-clients.cjs");
 
 const TOPIC_ID_RE = /^[A-Za-z0-9._-]{1,80}$/;
+const MODEL_ID_RE = /^[A-Za-z0-9._:/-]{1,120}$/;
 // Matches CSI and OSC terminal escape sequences so status summaries stay plain text.
 const ANSI_RE =
   // eslint-disable-next-line no-control-regex
   /\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\)|[@-Z\\-_])/g;
 const MAX_LINE_LEN = 240;
 const KILL_GRACE_MS = 5000;
+const MODEL_CACHE_TTL_MS = 5 * 60 * 1000;
+const MODEL_QUERY_TIMEOUT_MS = 12_000;
 
 const RUNNER_DEFS = [
   {
+    id: "antigravity",
+    name: "Antigravity",
+    mcpClientId: "antigravity",
+    binaries: ["agy"],
+  },
+  {
     id: "claude",
     name: "Claude Code",
-    mode: "headless",
     mcpClientId: "claude",
     binaries: ["claude"],
-    macPaths: [],
   },
   {
     id: "codex",
     name: "Codex",
-    mode: "headless",
     mcpClientId: "codex",
     binaries: ["codex"],
-    macPaths: [],
   },
-  {
-    id: "antigravity-ide",
-    name: "Antigravity IDE",
-    mode: "ide",
-    mcpClientId: "antigravity",
-    binaries: ["antigravity-ide", "antigravity"],
-    macPaths: [
-      "/Applications/Antigravity.app/Contents/Resources/app/bin/antigravity",
-      "/Applications/Antigravity IDE.app/Contents/Resources/app/bin/antigravity-ide",
-    ],
-  },
+];
+
+const CLAUDE_DEFAULT_MODELS = [
+  { id: "opus", label: "Opus (Latest)" },
+  { id: "sonnet", label: "Sonnet (Latest)" },
+  { id: "haiku", label: "Haiku (Latest)" },
 ];
 
 function isExecutableFile(filePath) {
@@ -59,8 +59,9 @@ function searchDirectories(env = process.env, homeDir = os.homedir(), platform =
     .split(path.delimiter)
     .map(item => item.trim())
     .filter(Boolean);
-  // Desktop launchers on Linux/macOS often omit user-local and Homebrew binary directories.
+  // Desktop launchers often omit ~/.gemini/bin, ~/.local/bin, and Homebrew paths.
   const extras = [
+    path.join(homeDir, ".gemini", "bin"),
     path.join(homeDir, ".local", "bin"),
     ...(platform === "darwin" ? ["/opt/homebrew/bin"] : []),
     "/usr/local/bin",
@@ -76,15 +77,10 @@ function searchDirectories(env = process.env, homeDir = os.homedir(), platform =
   return out;
 }
 
-function findExecutable(def, dirs, platform) {
+function findExecutable(def, dirs) {
   for (const dir of dirs) {
     for (const bin of def.binaries) {
       const candidate = path.join(dir, bin);
-      if (isExecutableFile(candidate)) return candidate;
-    }
-  }
-  if (platform === "darwin") {
-    for (const candidate of def.macPaths) {
       if (isExecutableFile(candidate)) return candidate;
     }
   }
@@ -104,11 +100,10 @@ function detectRunners({
       .map(item => item.id),
   );
   return RUNNER_DEFS.map(def => {
-    const executable = findExecutable(def, dirs, platform);
+    const executable = findExecutable(def, dirs);
     return {
       id: def.id,
       name: def.name,
-      mode: def.mode,
       available: Boolean(executable),
       mcpConfigured: configured.has(def.mcpClientId),
       executable,
@@ -124,11 +119,18 @@ function pickRunner(runners, requestedId = "") {
     if (!matched.available) throw new Error(`${matched.name} is not installed`);
     return matched;
   }
-  const headless = runners.find(item => item.available && item.mode === "headless");
-  if (headless) return headless;
-  const ide = runners.find(item => item.available && item.mode === "ide");
-  if (ide) return ide;
-  throw new Error("No supported external AI launcher is installed");
+  const available = runners.find(item => item.available);
+  if (available) return available;
+  throw new Error("No supported external AI CLI is installed");
+}
+
+function validateModel(model) {
+  const clean = String(model || "").trim();
+  if (!clean) return "";
+  if (!MODEL_ID_RE.test(clean)) {
+    throw new Error("Invalid AI model identifier");
+  }
+  return clean;
 }
 
 function validateTopic(topic) {
@@ -211,12 +213,90 @@ function updateLastLine(buffer, chunk, onLine) {
   return remainder.slice(-1024);
 }
 
+function parseAgyModelsOutput(stdout) {
+  const out = [];
+  const seen = new Set();
+  for (const rawLine of String(stdout || "").split("\n")) {
+    const lastFrame = rawLine.split("\r").pop() || "";
+    const cleaned = lastFrame.replace(ANSI_RE, "").trim();
+    const match = cleaned.match(/^([A-Za-z0-9._:/-]+)(?:\t|\s{2,})(.+)$/);
+    if (!match) continue;
+    const id = match[1].trim();
+    const label = match[2].trim();
+    if (!MODEL_ID_RE.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id, label });
+  }
+  return out;
+}
+
+function readClaudeModels(homeDir) {
+  const out = [];
+  const seen = new Set();
+  const add = (id, label) => {
+    const clean = String(id || "").trim();
+    if (!clean || !MODEL_ID_RE.test(clean) || seen.has(clean)) return;
+    seen.add(clean);
+    out.push({ id: clean, label: label || clean });
+  };
+  try {
+    const settingsPath = path.join(homeDir, ".claude", "settings.json");
+    if (fs.existsSync(settingsPath)) {
+      const parsed = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+      if (typeof parsed?.model === "string") add(parsed.model, parsed.model);
+      if (parsed?.modelSettings && typeof parsed.modelSettings === "object") {
+        for (const key of Object.keys(parsed.modelSettings)) add(key, key);
+      }
+    }
+  } catch {
+    /* Fall back to standard Claude aliases if settings.json is unreadable. */
+  }
+  for (const item of CLAUDE_DEFAULT_MODELS) add(item.id, item.label);
+  return out;
+}
+
+function readCodexModels(homeDir) {
+  const out = [];
+  const seen = new Set();
+  const add = (id, label) => {
+    const clean = String(id || "").trim();
+    if (!clean || !MODEL_ID_RE.test(clean) || seen.has(clean)) return;
+    seen.add(clean);
+    out.push({ id: clean, label: label || clean });
+  };
+  try {
+    const cachePath = path.join(homeDir, ".codex", "models_cache.json");
+    if (fs.existsSync(cachePath)) {
+      const parsed = JSON.parse(fs.readFileSync(cachePath, "utf8"));
+      if (Array.isArray(parsed?.models)) {
+        for (const item of parsed.models) {
+          if (!item || typeof item !== "object" || item.visibility === "hide") continue;
+          add(item.slug, item.display_name || item.slug);
+        }
+      }
+    }
+  } catch {
+    /* Ignore unreadable codex models cache. */
+  }
+  try {
+    const configPath = path.join(homeDir, ".codex", "config.toml");
+    if (fs.existsSync(configPath)) {
+      const raw = fs.readFileSync(configPath, "utf8");
+      const m = raw.match(/^\s*model\s*=\s*"([^"]+)"/m);
+      if (m) add(m[1], m[1]);
+    }
+  } catch {
+    /* Ignore unreadable codex config. */
+  }
+  return out;
+}
+
 function serializeRun(entry) {
   return {
     topicId: entry.topicId,
     runnerId: entry.runnerId,
     runnerName: entry.runnerName,
-    mode: entry.mode,
+    model: entry.model,
     state: entry.state,
     pid: entry.pid,
     startedMs: entry.startedMs,
@@ -233,18 +313,19 @@ function unlinkQuiet(filePath) {
   try {
     fs.unlinkSync(filePath);
   } catch {
-    /* Temporary MCP config may already be gone. */
+    /* Temporary config file may already be gone. */
   }
 }
 
 function createAiRunnerManager({
   spawnFn = childProcess.spawn,
+  execFileFn = childProcess.execFile,
   env = process.env,
   homeDir = os.homedir(),
   platform = process.platform,
-  clipboardWrite = null,
 } = {}) {
   const runs = new Map();
+  const modelCache = new Map();
 
   function listRuns() {
     return Array.from(runs.values())
@@ -264,9 +345,50 @@ function createAiRunnerManager({
     return { ...env, PATH: dirs.join(path.delimiter) };
   }
 
+  async function listModels(runnerId, { force = false } = {}) {
+    const cleanId = String(runnerId || "").trim();
+    const runners = detectRunners({ env, homeDir, platform });
+    const runner = runners.find(item => item.id === cleanId);
+    if (!runner || !runner.available) return [];
+
+    const cached = modelCache.get(cleanId);
+    if (!force && cached && Date.now() - cached.fetchedMs < MODEL_CACHE_TTL_MS) {
+      return cached.models;
+    }
+
+    let models = [];
+    if (cleanId === "antigravity") {
+      models = await new Promise(resolve => {
+        execFileFn(
+          runner.executable,
+          ["models"],
+          {
+            env: buildChildEnv(),
+            timeout: MODEL_QUERY_TIMEOUT_MS,
+            maxBuffer: 2 * 1024 * 1024,
+          },
+          (error, stdout) => {
+            if (error) {
+              resolve(cached?.models ?? []);
+              return;
+            }
+            resolve(parseAgyModelsOutput(stdout));
+          },
+        );
+      });
+    } else if (cleanId === "claude") {
+      models = readClaudeModels(homeDir);
+    } else if (cleanId === "codex") {
+      models = readCodexModels(homeDir);
+    }
+    modelCache.set(cleanId, { models, fetchedMs: Date.now() });
+    return models;
+  }
+
   async function start({
     topic,
     runnerId = "",
+    model = "",
     pythonExecutable = "",
     asterionRoot = "",
     researchDirectory = "",
@@ -275,60 +397,21 @@ function createAiRunnerManager({
     mcpStatuses = [],
   }) {
     const cleanTopic = validateTopic(topic);
+    const cleanModel = validateModel(model);
     const runners = detectRunners({ env, homeDir, platform, mcpStatuses });
     const runner = pickRunner(runners, runnerId);
-    const workDir = String(researchDirectory || "").trim();
-    if (!workDir || !path.isAbsolute(workDir)) {
-      throw new Error("Research directory is unavailable");
-    }
-    fs.mkdirSync(workDir, { recursive: true });
-    const prompt = buildTopicPrompt(cleanTopic, locale);
-    const startedMs = Date.now();
-    const childEnv = buildChildEnv();
-
-    if (runner.mode === "ide") {
-      if (typeof clipboardWrite === "function") {
-        clipboardWrite(prompt);
-      }
-      const child = spawnFn(runner.executable, ["-r", workDir], {
-        cwd: workDir,
-        env: childEnv,
-        detached: true,
-        stdio: "ignore",
-        shell: false,
-      });
-      await new Promise((resolve, reject) => {
-        child.once("error", reject);
-        child.once("spawn", resolve);
-      });
-      child.unref?.();
-      const entry = {
-        topicId: cleanTopic.id,
-        runnerId: runner.id,
-        runnerName: runner.name,
-        mode: "ide",
-        state: "opened",
-        pid: child.pid || 0,
-        startedMs,
-        finishedMs: Date.now(),
-        exitCode: 0,
-        logPath: "",
-        lastLine: "",
-        error: "",
-        child: null,
-        mcpConfigPath: "",
-        logStream: null,
-        killTimer: null,
-        stopRequested: false,
-      };
-      runs.set(cleanTopic.id, entry);
-      return serializeRun(entry);
-    }
 
     const existing = runs.get(cleanTopic.id);
     if (existing && existing.state === "running") {
       throw new Error("An AI runner is already active for this topic");
     }
+
+    const workDir = String(researchDirectory || "").trim();
+    if (!workDir || !path.isAbsolute(workDir)) {
+      throw new Error("Research directory is unavailable");
+    }
+    fs.mkdirSync(workDir, { recursive: true });
+
     const spec = mcpClients.buildServerSpec({
       pythonExecutable,
       asterionRoot,
@@ -338,23 +421,70 @@ function createAiRunnerManager({
     if (!spec.command) {
       throw new Error("Lab Python runtime is not ready yet");
     }
+
     const logsDir = String(logDirectory || "").trim();
     if (!logsDir || !path.isAbsolute(logsDir)) {
       throw new Error("Log directory is unavailable");
     }
     fs.mkdirSync(logsDir, { recursive: true, mode: 0o700 });
+
+    const prompt = buildTopicPrompt(cleanTopic, locale);
+    const startedMs = Date.now();
+    const childEnv = buildChildEnv();
     const logPath = path.join(logsDir, `ai-${cleanTopic.id}-${startedMs}.log`);
     const logStream = fs.createWriteStream(logPath, { flags: "w", mode: 0o600 });
 
-    let mcpConfigPath = "";
+    let tempConfigPath = "";
     let args;
-    if (runner.id === "claude") {
-      mcpConfigPath = path.join(
+    let sendPromptOnStdin = true;
+
+    if (runner.id === "antigravity") {
+      // agy reads ~/.gemini/config/mcp_config.json; ensure asterion-lab matches the active Lab runtime.
+      if (!runner.mcpConfigured) {
+        mcpClients.configureClient("antigravity", "install", {
+          pythonExecutable,
+          asterionRoot,
+          homeDir,
+          platform,
+        });
+      }
+      tempConfigPath = path.join(
+        logsDir,
+        `ai-agy-settings-${cleanTopic.id}-${process.pid}-${startedMs}.json`,
+      );
+      fs.writeFileSync(
+        tempConfigPath,
+        `${JSON.stringify(
+          {
+            permissions: {
+              allow: [`mcp(${mcpClients.SERVER_NAME}/*)`],
+              deny: ["command(*)", "read_url(*)", "execute_url(*)", "download_url(*)"],
+            },
+          },
+          null,
+          2,
+        )}\n`,
+        { encoding: "utf8", mode: 0o600 },
+      );
+      args = [
+        "-p",
+        prompt,
+        "--mode",
+        "auto",
+        "--sandbox",
+        "--disable-slash-commands",
+        "--settings",
+        tempConfigPath,
+        ...(cleanModel ? ["--model", cleanModel] : []),
+      ];
+      sendPromptOnStdin = false;
+    } else if (runner.id === "claude") {
+      tempConfigPath = path.join(
         logsDir,
         `ai-mcp-${cleanTopic.id}-${process.pid}-${startedMs}.json`,
       );
       fs.writeFileSync(
-        mcpConfigPath,
+        tempConfigPath,
         `${JSON.stringify(
           { mcpServers: { [mcpClients.SERVER_NAME]: { command: spec.command, args: spec.args } } },
           null,
@@ -367,11 +497,12 @@ function createAiRunnerManager({
         "--restricted",
         "--strict-mcp-config",
         "--mcp-config",
-        mcpConfigPath,
+        tempConfigPath,
         "--allowedTools",
         `mcp__${mcpClients.SERVER_NAME}__*`,
         "--permission-mode",
         "dontAsk",
+        ...(cleanModel ? ["--model", cleanModel] : []),
       ];
     } else if (runner.id === "codex") {
       args = [
@@ -390,12 +521,12 @@ function createAiRunnerManager({
         `mcp_servers.${mcpClients.SERVER_NAME}.command=${JSON.stringify(spec.command)}`,
         "-c",
         `mcp_servers.${mcpClients.SERVER_NAME}.args=${JSON.stringify(spec.args)}`,
+        ...(cleanModel ? ["-m", cleanModel] : []),
         "-",
       ];
     } else {
-      unlinkQuiet(mcpConfigPath);
       logStream.end();
-      throw new Error(`Unsupported headless runner: ${runner.id}`);
+      throw new Error(`Unsupported AI runner: ${runner.id}`);
     }
 
     const child = spawnFn(runner.executable, args, {
@@ -409,7 +540,7 @@ function createAiRunnerManager({
       topicId: cleanTopic.id,
       runnerId: runner.id,
       runnerName: runner.name,
-      mode: "headless",
+      model: cleanModel,
       state: "running",
       pid: child.pid || 0,
       startedMs,
@@ -419,7 +550,7 @@ function createAiRunnerManager({
       lastLine: "",
       error: "",
       child,
-      mcpConfigPath,
+      tempConfigPath,
       logStream,
       killTimer: null,
       stopRequested: false,
@@ -441,8 +572,8 @@ function createAiRunnerManager({
       entry.finishedMs = Date.now();
       entry.exitCode = typeof code === "number" ? code : null;
       entry.child = null;
-      unlinkQuiet(entry.mcpConfigPath);
-      entry.mcpConfigPath = "";
+      unlinkQuiet(entry.tempConfigPath);
+      entry.tempConfigPath = "";
       try {
         entry.logStream?.end();
       } catch {
@@ -483,7 +614,11 @@ function createAiRunnerManager({
     child.stdin?.on("error", () => {
       /* Child may close stdin early on fast failure; close/error handlers record the outcome. */
     });
-    child.stdin?.end(`${prompt}\n`);
+    if (sendPromptOnStdin) {
+      child.stdin?.end(`${prompt}\n`);
+    } else {
+      child.stdin?.end();
+    }
 
     return serializeRun(entry);
   }
@@ -534,8 +669,8 @@ function createAiRunnerManager({
         entry.finishedMs = Date.now();
         entry.child = null;
       }
-      unlinkQuiet(entry.mcpConfigPath);
-      entry.mcpConfigPath = "";
+      unlinkQuiet(entry.tempConfigPath);
+      entry.tempConfigPath = "";
       try {
         entry.logStream?.end();
       } catch {
@@ -545,12 +680,13 @@ function createAiRunnerManager({
     }
   }
 
-  return { state, start, stop, stopAll };
+  return { state, listModels, start, stop, stopAll };
 }
 
 module.exports = {
   RUNNER_DEFS,
   buildTopicPrompt,
   detectRunners,
+  parseAgyModelsOutput,
   createAiRunnerManager,
 };

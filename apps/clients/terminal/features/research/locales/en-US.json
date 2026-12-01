@@ -712,14 +712,12 @@
   "结束": "Complete",
   "启动": "Start",
   "停止": "Stop",
-  "打开 IDE": "Open IDE",
-  "AI 启动器": "AI launcher",
-  "后台运行": "Background",
+  "AI 启动器": "AI CLI",
+  "AI 模型": "AI model",
+  "默认模型": "Default model",
   "仅创建": "Create only",
   "创建并启动": "Create & start",
-  "创建并打开 IDE": "Create & open IDE",
   "日志": "Logs",
   "正在连接 Lab MCP…": "Connecting to Lab MCP…",
-  "本轮执行已结束": "Run finished",
-  "已打开 {name} 并复制课题指令": "Opened {name} and copied topic brief"
+  "本轮执行已结束": "Run finished"
 }

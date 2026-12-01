@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { AiRunnerId } from "../bridge/desktop";
 
 export type AiRunnerPreference = "" | AiRunnerId;
+export type AiModelPreferences = Partial<Record<AiRunnerId, string>>;
 
 export type Preferences = {
   density: "compact" | "comfortable";
@@ -11,10 +12,12 @@ export type Preferences = {
   // 0 means automatic (CPU threads - 1).
   labProcesses: number;
   preventSleepOnLab: boolean;
-  // "" means automatic (prefer installed headless runner, else IDE launcher).
+  // "" means automatic (first installed AI CLI).
   aiRunner?: AiRunnerPreference;
+  // Per-runner preferred model ID; "" or omitted uses the CLI's default model.
+  aiModels?: AiModelPreferences;
 };
-const VALID_AI_RUNNERS = new Set<string>(["claude", "codex", "antigravity-ide"]);
+const VALID_AI_RUNNERS = new Set<string>(["antigravity", "claude", "codex"]);
 const key = "asterion.preferences";
 const layoutResetEvent = "asterion-layout-reset";
 const layoutResetChannel = "asterion.layout-reset";
@@ -40,6 +43,14 @@ export function readPreferences(): Preferences {
       typeof p.aiRunner === "string" && VALID_AI_RUNNERS.has(p.aiRunner)
         ? (p.aiRunner as AiRunnerId)
         : "";
+    const aiModels: AiModelPreferences = {};
+    if (p.aiModels && typeof p.aiModels === "object" && !Array.isArray(p.aiModels)) {
+      for (const [runner, value] of Object.entries(p.aiModels as Record<string, unknown>)) {
+        if (VALID_AI_RUNNERS.has(runner) && typeof value === "string" && value.trim()) {
+          aiModels[runner as AiRunnerId] = value.trim();
+        }
+      }
+    }
     return {
       density: p.density === "comfortable" ? "comfortable" : "compact",
       colors: p.colors === "international" ? "international" : "china",
@@ -48,6 +59,7 @@ export function readPreferences(): Preferences {
       labProcesses: processes,
       preventSleepOnLab: p.preventSleepOnLab !== false,
       aiRunner,
+      aiModels,
     };
   } catch {
     return {
@@ -58,6 +70,7 @@ export function readPreferences(): Preferences {
       labProcesses: 0,
       preventSleepOnLab: true,
       aiRunner: "",
+      aiModels: {},
     };
   }
 }

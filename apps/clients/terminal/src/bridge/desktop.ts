@@ -11,21 +11,24 @@ export interface McpClientStatus {
   state: "configured" | "outdated" | "unconfigured" | "error";
   error: string;
 }
-export type AiRunnerId = "claude" | "codex" | "antigravity-ide";
+export type AiRunnerId = "antigravity" | "claude" | "codex";
 export interface AiRunnerInfo {
   id: AiRunnerId;
   name: string;
-  mode: "headless" | "ide";
   available: boolean;
   mcpConfigured: boolean;
   executable: string;
+}
+export interface AiModelOption {
+  id: string;
+  label: string;
 }
 export interface AiRunStatus {
   topicId: string;
   runnerId: AiRunnerId;
   runnerName: string;
-  mode: "headless" | "ide";
-  state: "running" | "succeeded" | "failed" | "stopped" | "opened";
+  model: string;
+  state: "running" | "succeeded" | "failed" | "stopped";
   pid: number;
   startedMs: number;
   finishedMs: number;
@@ -50,6 +53,7 @@ export interface AiTopicLaunchInput {
 export interface AiStartRequest {
   topic: AiTopicLaunchInput;
   runnerId?: "" | AiRunnerId;
+  model?: string;
   locale?: string;
 }
 export interface AiStartResult extends AiRunnerState {
@@ -72,6 +76,7 @@ export interface DesktopBridge {
     action: "install" | "uninstall",
   ): Promise<McpClientStatus[]>;
   aiState?(): Promise<AiRunnerState>;
+  aiModels?(runnerId: AiRunnerId, force?: boolean): Promise<AiModelOption[]>;
   aiStart?(params: AiStartRequest): Promise<AiStartResult>;
   aiStop?(topicId: string): Promise<AiRunnerState>;
   setTitle(title: string): Promise<void>;

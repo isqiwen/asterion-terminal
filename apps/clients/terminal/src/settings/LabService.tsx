@@ -3,6 +3,7 @@ import { call, type LabInfo, type Snapshot } from "../bridge/client";
 import type { CommandHandler } from "../bridge/commands";
 import {
   desktop,
+  type AiModelOption,
   type AiRunnerId,
   type AiRunnerInfo,
   type McpClientStatus,
@@ -63,6 +64,9 @@ export function LabService({
   const [working, setWorking] = useState(false);
   const [mcpClients, setMcpClients] = useState<McpClientStatus[] | null>(null);
   const [aiRunners, setAiRunners] = useState<AiRunnerInfo[] | null>(null);
+  const [aiModelsByRunner, setAiModelsByRunner] = useState<
+    Partial<Record<AiRunnerId, AiModelOption[]>>
+  >({});
   const [mcpBusy, setMcpBusy] = useState(false);
   const { error, attempt } = useActionError();
   const { error: openError, attempt: attemptOpen } = useActionError();
@@ -166,10 +170,32 @@ export function LabService({
 
   const status = labStatusView(snapshot);
   const actionsDisabled = busy || working;
-  const autoRunner =
-    aiRunners?.find(item => item.available && item.mode === "headless") ??
-    aiRunners?.find(item => item.available) ??
-    null;
+  const autoRunner = aiRunners?.find(item => item.available) ?? null;
+  const effectiveRunner =
+    (preferences.aiRunner
+      ? aiRunners?.find(item => item.id === preferences.aiRunner && item.available)
+      : null) ?? autoRunner;
+  const effectiveRunnerId = effectiveRunner?.id ?? null;
+
+  useEffect(() => {
+    if (!effectiveRunnerId) return;
+    const readModels = window.asterionDesktop?.aiModels;
+    if (typeof readModels !== "function") return;
+    let active = true;
+    void readModels(effectiveRunnerId)
+      .then(models => {
+        if (active) {
+          setAiModelsByRunner(prev => ({ ...prev, [effectiveRunnerId]: models }));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [effectiveRunnerId]);
+
+  const effectiveModels = effectiveRunnerId ? (aiModelsByRunner[effectiveRunnerId] ?? []) : [];
+  const selectedModel = effectiveRunnerId ? (preferences.aiModels?.[effectiveRunnerId] ?? "") : "";
 
   return (
     <>
@@ -317,13 +343,37 @@ export function LabService({
                   </option>
                   {aiRunners.map(runner => (
                     <option key={runner.id} value={runner.id} disabled={!runner.available}>
-                      {runner.available
-                        ? `${runner.name} · ${runner.mode === "headless" ? t("后台运行") : t("打开 IDE")}`
-                        : `${runner.name} · ${t("未安装")}`}
+                      {runner.available ? runner.name : `${runner.name} · ${t("未安装")}`}
                     </option>
                   ))}
                 </select>
               </label>
+              {effectiveRunnerId && (
+                <label className="settings-field">
+                  {t("默认模型")}
+                  <select
+                    aria-label={t("默认模型")}
+                    value={selectedModel}
+                    onChange={event => {
+                      const next = { ...(preferences.aiModels ?? {}) };
+                      const value = event.target.value.trim();
+                      if (value) next[effectiveRunnerId] = value;
+                      else delete next[effectiveRunnerId];
+                      savePreferences({ ...preferences, aiModels: next });
+                    }}
+                  >
+                    <option value="">{t("默认（跟随 CLI）")}</option>
+                    {selectedModel && !effectiveModels.some(m => m.id === selectedModel) && (
+                      <option value={selectedModel}>{selectedModel}</option>
+                    )}
+                    {effectiveModels.map(model => (
+                      <option key={model.id} value={model.id}>
+                        {model.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
             </div>
           )}
           <div className="settings-list">

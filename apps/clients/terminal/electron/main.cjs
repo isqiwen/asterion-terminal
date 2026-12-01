@@ -1,6 +1,5 @@
 const {
   app,
-  clipboard,
   crashReporter,
   BrowserWindow,
   dialog,
@@ -442,9 +441,7 @@ app
       }
       return mcpClients.configureClient(clientId, action, await mcpRuntimeOptions());
     });
-    aiRunner = createAiRunnerManager({
-      clipboardWrite: text => clipboard.writeText(text),
-    });
+    aiRunner = createAiRunnerManager();
     const readMcpStatusesSafe = async () => {
       try {
         return mcpClients.listClientStatuses(await mcpRuntimeOptions());
@@ -455,6 +452,13 @@ app
     ipcMain.handle("asterion:ai-state", async event => {
       authorized(event);
       return aiRunner.state(await readMcpStatusesSafe());
+    });
+    ipcMain.handle("asterion:ai-models", async (event, runnerId, force) => {
+      authorized(event);
+      if (typeof runnerId !== "string" || !runnerId.trim()) {
+        throw new Error("Invalid AI model list request");
+      }
+      return aiRunner.listModels(runnerId, { force: Boolean(force) });
     });
     ipcMain.handle("asterion:ai-start", async (event, params) => {
       authorized(event);
@@ -474,6 +478,7 @@ app
       const started = await aiRunner.start({
         topic: params.topic,
         runnerId: typeof params.runnerId === "string" ? params.runnerId : "",
+        model: typeof params.model === "string" ? params.model : "",
         pythonExecutable: runtime.pythonExecutable,
         asterionRoot: runtime.asterionRoot,
         researchDirectory,
@@ -481,7 +486,7 @@ app
         locale: typeof params.locale === "string" ? params.locale : app.getLocale(),
         mcpStatuses,
       });
-      return { ...aiRunner.state(mcpStatuses), started };
+      return { ...aiRunner.state(mcpClients.listClientStatuses(runtime)), started };
     });
     ipcMain.handle("asterion:ai-stop", async (event, topicId) => {
       authorized(event);

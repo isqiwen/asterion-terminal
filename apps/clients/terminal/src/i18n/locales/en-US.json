@@ -303,10 +303,10 @@
   "未接入": "Not configured",
   "接入": "Connect",
   "更新": "Update",
-  "默认 AI 启动器": "Default AI launcher",
+  "默认 AI 启动器": "Default AI CLI",
+  "默认模型": "Default model",
+  "默认（跟随 CLI）": "Default (CLI)",
   "自动": "Auto",
   "自动（{name}）": "Auto ({name})",
-  "后台运行": "Background",
-  "打开 IDE": "Open IDE",
   "未安装": "Not installed"
 }

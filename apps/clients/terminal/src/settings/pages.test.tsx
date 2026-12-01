@@ -181,24 +181,25 @@ test("lab settings page shows runtime, strategy/cache paths, concurrency setting
   const aiState = vi.fn().mockResolvedValue({
     runners: [
       {
+        id: "antigravity",
+        name: "Antigravity",
+        available: true,
+        mcpConfigured: false,
+        executable: "/home/test/.gemini/bin/agy",
+      },
+      {
         id: "claude",
         name: "Claude Code",
-        mode: "headless",
         available: true,
         mcpConfigured: true,
         executable: "/usr/local/bin/claude",
       },
-      {
-        id: "antigravity-ide",
-        name: "Antigravity IDE",
-        mode: "ide",
-        available: true,
-        mcpConfigured: false,
-        executable: "/usr/local/bin/antigravity-ide",
-      },
     ],
     runs: [],
   });
+  const aiModels = vi
+    .fn()
+    .mockResolvedValue([{ id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" }]);
   vi.stubGlobal("asterionDesktop", {
     platform: "linux",
     request: vi.fn(),
@@ -209,6 +210,7 @@ test("lab settings page shows runtime, strategy/cache paths, concurrency setting
     mcpStatus,
     mcpConfigure,
     aiState,
+    aiModels,
     setTitle: vi.fn(),
     close: vi.fn(),
   });
@@ -252,11 +254,15 @@ test("lab settings page shows runtime, strategy/cache paths, concurrency setting
   fireEvent.click(screen.getByRole("button", { name: "重启 Lab" }));
   await waitFor(() => expect(trade).toHaveBeenCalledWith("lab.restart"));
 
-  // External AI MCP integration & default launcher preference
-  expect(await screen.findByText("Antigravity")).toBeTruthy();
+  // External AI MCP integration & default CLI/model preferences
+  expect(await screen.findByRole("heading", { name: "Antigravity" })).toBeTruthy();
   const launcherSelect = await screen.findByLabelText("默认 AI 启动器");
-  fireEvent.change(launcherSelect, { target: { value: "antigravity-ide" } });
-  expect(readPreferences().aiRunner).toBe("antigravity-ide");
+  fireEvent.change(launcherSelect, { target: { value: "antigravity" } });
+  expect(readPreferences().aiRunner).toBe("antigravity");
+  const modelSelect = await screen.findByLabelText("默认模型");
+  await waitFor(() => expect(screen.getByText("Gemini 4 Neon (High)")).toBeTruthy());
+  fireEvent.change(modelSelect, { target: { value: "gemini-4-neon-high" } });
+  expect(readPreferences().aiModels?.antigravity).toBe("gemini-4-neon-high");
   fireEvent.click(screen.getByRole("button", { name: "接入" }));
   await waitFor(() => expect(mcpConfigure).toHaveBeenCalledWith("antigravity", "install"));
 });

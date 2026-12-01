@@ -203,7 +203,13 @@
 }
 
 .auto-runner-select {
-  max-width: 156px;
+  max-width: 132px;
+  min-height: 26px;
+  font-size: var(--font-size-xs);
+}
+
+.auto-model-select {
+  max-width: 184px;
   min-height: 26px;
   font-size: var(--font-size-xs);
 }
@@ -255,10 +261,6 @@
 
 .auto-runner-strip[data-state="failed"] .auto-runner-strip-text {
   color: var(--danger);
-}
-
-.auto-runner-strip[data-state="opened"] .auto-runner-strip-text {
-  color: var(--text);
 }
 
 .auto-dialog-actions {

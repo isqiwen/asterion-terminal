@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld(
     mcpConfigure: (clientId, action) =>
       ipcRenderer.invoke("asterion:mcp-configure", clientId, action),
     aiState: () => ipcRenderer.invoke("asterion:ai-state"),
+    aiModels: (runnerId, force) => ipcRenderer.invoke("asterion:ai-models", runnerId, force),
     aiStart: params => ipcRenderer.invoke("asterion:ai-start", params),
     aiStop: topicId => ipcRenderer.invoke("asterion:ai-stop", topicId),
     setTitle: title => ipcRenderer.invoke("asterion:title", title),
