@@ -1481,6 +1481,7 @@ export function AutoResearch(context: TerminalContext) {
                   topic={topic}
                   seats={detail?.seats ?? []}
                   hypotheses={detail?.hypotheses ?? []}
+                  events={detail?.events ?? []}
                   latestChecker={latestChecker}
                   isLive={isLive}
                   selectedHypId={selectedHypId}

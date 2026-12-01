@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type {
   ResearchEvent,
   ResearchHypothesis,
@@ -17,6 +17,7 @@ type AnchorSide = "left" | "right" | "bottom";
 interface NodeItem {
   id: string;
   kind: "seat" | "hypothesis";
+  role?: RoleKey;
   anchor: AnchorSide;
   tone: RayTone;
   title: string;
@@ -24,6 +25,7 @@ interface NodeItem {
   badge: string;
   active: boolean;
   standby?: boolean;
+  phaseSec?: number;
   hypothesisId?: string;
   selected: boolean;
   tooltip: string;
@@ -36,9 +38,12 @@ interface QuadrantSpec {
   defaultSeat: string;
   hypStage: string;
   anchor: "left" | "right";
-  slot: "tl" | "tr" | "bl" | "br";
+  slot: "tl" | "tr" | "br" | "bl";
+  phaseSec: number;
 }
 
+// Clockwise four-stage adversarial orbit around central LAB CHECKER:
+// Thinker (TL) -> Barrier (TR) -> Builder (BR) -> Red Team (BL) -> Candidates (bottom).
 const QUADRANTS: QuadrantSpec[] = [
   {
     role: "thinker",
@@ -48,6 +53,7 @@ const QUADRANTS: QuadrantSpec[] = [
     hypStage: "proposed",
     anchor: "left",
     slot: "tl",
+    phaseSec: 0,
   },
   {
     role: "barrier",
@@ -57,6 +63,7 @@ const QUADRANTS: QuadrantSpec[] = [
     hypStage: "screening",
     anchor: "right",
     slot: "tr",
+    phaseSec: -0.75,
   },
   {
     role: "builder",
@@ -64,8 +71,9 @@ const QUADRANTS: QuadrantSpec[] = [
     labelKey: "构建",
     defaultSeat: "builder-1",
     hypStage: "building",
-    anchor: "left",
-    slot: "bl",
+    anchor: "right",
+    slot: "br",
+    phaseSec: -1.5,
   },
   {
     role: "red_team",
@@ -73,26 +81,51 @@ const QUADRANTS: QuadrantSpec[] = [
     labelKey: "红队",
     defaultSeat: "redteam-1",
     hypStage: "red_team",
-    anchor: "right",
-    slot: "br",
+    anchor: "left",
+    slot: "bl",
+    phaseSec: -2.25,
   },
 ];
 
-interface RayGeometry {
+interface SpokeGeometry {
   id: string;
+  role?: RoleKey;
   tone: RayTone;
   d: string;
-  beadX: number;
-  beadY: number;
+  motionPath: string;
   endX: number;
   endY: number;
+  dotCount: number;
+  dotDur: number;
+  dotRadius: number;
+  dotOpacity: number;
   active: boolean;
   highlighted: boolean;
   dimmed: boolean;
 }
 
+interface HandoffPulse {
+  key: string;
+  from: RoleKey;
+  to: RoleKey;
+  d: string;
+  opacity: number;
+  newest: boolean;
+  highlighted: boolean;
+}
+
+interface OrbitGeometry {
+  cx: number;
+  cy: number;
+  ringRadius: number;
+  spokes: SpokeGeometry[];
+  pulses: HandoffPulse[];
+}
+
 const MAX_HYPS_PER_ROLE = 2;
 const MAX_CANDIDATES = 8;
+const MAX_HANDOFFS = 5;
+const PULSE_FADE = [0.82, 0.5, 0.34, 0.22, 0.13];
 
 function formatRelative(ms: bigint): string {
   const n = Number(ms);
@@ -131,6 +164,24 @@ function normalizeRole(role: string): RoleKey | null {
   return null;
 }
 
+function seatNameToRole(seat: string, known: Map<string, RoleKey>): RoleKey | null {
+  const direct = known.get(seat);
+  if (direct) return direct;
+  const lower = seat.trim().toLowerCase();
+  if (!lower) return null;
+  if (lower.startsWith("thinker")) return "thinker";
+  if (lower.startsWith("barrier")) return "barrier";
+  if (lower.startsWith("builder")) return "builder";
+  if (lower.startsWith("red")) return "red_team";
+  return null;
+}
+
+function seatStateLabel(state: string): string {
+  if (state === "working") return t("运行中");
+  if (state === "idle") return t("待命");
+  return state;
+}
+
 function primaryMetricSummary(h: ResearchHypothesis): string {
   const m = h.metrics;
   const parts: string[] = [];
@@ -147,10 +198,43 @@ function primaryMetricSummary(h: ResearchHypothesis): string {
   return stageShortLabel(h.stage);
 }
 
+// Extract the last few cross-role handoffs from chronological session events, newest first.
+function extractHandoffs(
+  events: ResearchEvent[],
+  seatRoles: Map<string, RoleKey>,
+): Array<{ from: RoleKey; to: RoleKey }> {
+  const chronological = [...events].sort((a, b) => Number(a.timeMs - b.timeMs));
+  const lastByHyp = new Map<string, RoleKey>();
+  let lastOverall: RoleKey | null = null;
+  const raw: Array<{ from: RoleKey; to: RoleKey }> = [];
+
+  for (const ev of chronological) {
+    const role = seatNameToRole(ev.seat, seatRoles);
+    if (!role) continue;
+    const prev: RoleKey | null =
+      (ev.hypothesisId ? lastByHyp.get(ev.hypothesisId) : undefined) ?? lastOverall;
+    if (prev && prev !== role) raw.push({ from: prev, to: role });
+    if (ev.hypothesisId) lastByHyp.set(ev.hypothesisId, role);
+    lastOverall = role;
+  }
+
+  const recent: Array<{ from: RoleKey; to: RoleKey }> = [];
+  const seen = new Set<string>();
+  for (let i = raw.length - 1; i >= 0 && recent.length < MAX_HANDOFFS; i -= 1) {
+    const pair = raw[i]!;
+    const key = `${pair.from}->${pair.to}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    recent.push(pair);
+  }
+  return recent;
+}
+
 export function FleetConstellation({
   topic,
   seats,
   hypotheses,
+  events = [],
   latestChecker,
   isLive,
   selectedHypId,
@@ -161,6 +245,7 @@ export function FleetConstellation({
   topic: ResearchSessionSummary;
   seats: ResearchSeat[];
   hypotheses: ResearchHypothesis[];
+  events?: ResearchEvent[];
   latestChecker: ResearchEvent | null;
   isLive: boolean;
   selectedHypId: string;
@@ -170,137 +255,167 @@ export function FleetConstellation({
 }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const coreRef = useRef<HTMLDivElement>(null);
+  const verdictRef = useRef<HTMLButtonElement>(null);
   const nodeRefs = useRef<Map<string, HTMLElement>>(new Map());
   const [hoveredId, setHoveredId] = useState<string>("");
   const [canvasSize, setCanvasSize] = useState({ width: 0, height: 0 });
-  const [rays, setRays] = useState<RayGeometry[]>([]);
+  const [orbit, setOrbit] = useState<OrbitGeometry>({
+    cx: 0,
+    cy: 0,
+    ringRadius: 0,
+    spokes: [],
+    pulses: [],
+  });
 
-  const { quadrants, candidateItems, candidateOverflow, candidateCount } = useMemo(() => {
-    const seatsByRole = new Map<RoleKey, ResearchSeat[]>();
-    for (const seat of seats) {
-      const role = normalizeRole(seat.role);
-      if (!role) continue;
-      const list = seatsByRole.get(role) ?? [];
-      list.push(seat);
-      seatsByRole.set(role, list);
-    }
-
-    const hypsByStage = new Map<string, ResearchHypothesis[]>();
-    const candidateHyps: ResearchHypothesis[] = [];
-    for (const h of hypotheses) {
-      if (h.stage === "rejected") continue;
-      if (h.stage === "candidate") {
-        candidateHyps.push(h);
-        continue;
+  const { quadrants, candidateItems, candidateOverflow, candidateCount, handoffs, primarySeatIds } =
+    useMemo(() => {
+      const seatsByRole = new Map<RoleKey, ResearchSeat[]>();
+      const seatRoleMap = new Map<string, RoleKey>();
+      for (const seat of seats) {
+        const role = normalizeRole(seat.role);
+        if (!role) continue;
+        seatRoleMap.set(seat.seat, role);
+        const list = seatsByRole.get(role) ?? [];
+        list.push(seat);
+        seatsByRole.set(role, list);
       }
-      const list = hypsByStage.get(h.stage) ?? [];
-      list.push(h);
-      hypsByStage.set(h.stage, list);
-    }
 
-    const nextQuadrants = QUADRANTS.map(spec => {
-      const roleSeats = seatsByRole.get(spec.role) ?? [];
-      const roleHyps = hypsByStage.get(spec.hypStage) ?? [];
-      const items: NodeItem[] = [];
+      const hypsByStage = new Map<string, ResearchHypothesis[]>();
+      const candidateHyps: ResearchHypothesis[] = [];
+      for (const h of hypotheses) {
+        if (h.stage === "rejected") continue;
+        if (h.stage === "candidate") {
+          candidateHyps.push(h);
+          continue;
+        }
+        const list = hypsByStage.get(h.stage) ?? [];
+        list.push(h);
+        hypsByStage.set(h.stage, list);
+      }
 
-      if (roleSeats.length > 0) {
-        for (const seat of roleSeats.slice(0, 2)) {
-          const working = seat.state === "working";
-          const sub = seat.hypothesisId
-            ? `${seat.hypothesisId} · ${seat.task || seat.state}`
-            : seat.task || seat.state;
+      const rolePrimary = new Map<RoleKey, string>();
+      const nextQuadrants = QUADRANTS.map(spec => {
+        const roleSeats = seatsByRole.get(spec.role) ?? [];
+        const roleHyps = hypsByStage.get(spec.hypStage) ?? [];
+        const items: NodeItem[] = [];
+
+        if (roleSeats.length > 0) {
+          for (const seat of roleSeats.slice(0, 2)) {
+            const working = seat.state === "working";
+            const taskText = seat.hypothesisId
+              ? `${seat.hypothesisId}${seat.task ? ` · ${seat.task}` : ""}`
+              : seat.task || "";
+            const nodeId = `seat:${seat.seat}`;
+            if (!rolePrimary.has(spec.role)) rolePrimary.set(spec.role, nodeId);
+            items.push({
+              id: nodeId,
+              kind: "seat",
+              role: spec.role,
+              anchor: spec.anchor,
+              tone: spec.role,
+              title: seat.seat,
+              subtitle: taskText || t("待命"),
+              badge: taskText ? seatStateLabel(seat.state) : "",
+              active: working,
+              phaseSec: spec.phaseSec,
+              hypothesisId: seat.hypothesisId || undefined,
+              selected: Boolean(seat.hypothesisId && seat.hypothesisId === selectedHypId),
+              tooltip: `${seat.seat} (${spec.code})${taskText ? ` — ${taskText}` : ""}`,
+            });
+          }
+        } else {
+          const standbyId = `standby:${spec.role}`;
+          rolePrimary.set(spec.role, standbyId);
           items.push({
-            id: `seat:${seat.seat}`,
+            id: standbyId,
             kind: "seat",
+            role: spec.role,
             anchor: spec.anchor,
             tone: spec.role,
-            title: seat.seat,
-            subtitle: sub,
-            badge: working ? t("运行中") : seat.state,
-            active: working,
-            hypothesisId: seat.hypothesisId || undefined,
-            selected: Boolean(seat.hypothesisId && seat.hypothesisId === selectedHypId),
-            tooltip: `${seat.seat} (${spec.code}) — ${sub}`,
+            title: spec.defaultSeat,
+            subtitle: t("待命"),
+            badge: "",
+            active: false,
+            standby: true,
+            phaseSec: spec.phaseSec,
+            selected: false,
+            tooltip: `${spec.defaultSeat} (${spec.code})`,
           });
         }
-      } else {
-        items.push({
-          id: `standby:${spec.role}`,
-          kind: "seat",
-          anchor: spec.anchor,
-          tone: spec.role,
-          title: spec.defaultSeat,
-          subtitle: t("待命"),
-          badge: "idle",
-          active: false,
-          standby: true,
-          selected: false,
-          tooltip: `${spec.defaultSeat} (${spec.code})`,
-        });
-      }
 
-      for (const h of roleHyps.slice(0, MAX_HYPS_PER_ROLE)) {
-        items.push({
-          id: `hyp:${h.id}`,
-          kind: "hypothesis",
-          anchor: spec.anchor,
-          tone: spec.role,
-          title: h.id,
-          subtitle: primaryMetricSummary(h),
-          badge: stageShortLabel(h.stage),
-          active: h.stage !== "proposed" || h.id === latestChecker?.hypothesisId,
-          hypothesisId: h.id,
-          selected: h.id === selectedHypId,
-          tooltip: `${h.id}: ${h.title}`,
-        });
-      }
+        for (const h of roleHyps.slice(0, MAX_HYPS_PER_ROLE)) {
+          items.push({
+            id: `hyp:${h.id}`,
+            kind: "hypothesis",
+            role: spec.role,
+            anchor: spec.anchor,
+            tone: spec.role,
+            title: h.id,
+            subtitle: primaryMetricSummary(h),
+            badge: stageShortLabel(h.stage),
+            active: h.stage !== "proposed" || h.id === latestChecker?.hypothesisId,
+            hypothesisId: h.id,
+            selected: h.id === selectedHypId,
+            tooltip: `${h.id}: ${h.title}`,
+          });
+        }
+
+        return {
+          spec,
+          items,
+          activeCount: roleSeats.filter(s => s.state === "working").length,
+          hypCount: roleHyps.length,
+          hypOverflow: Math.max(0, roleHyps.length - MAX_HYPS_PER_ROLE),
+        };
+      });
+
+      const nextCandidates: NodeItem[] = candidateHyps.slice(0, MAX_CANDIDATES).map(h => ({
+        id: `hyp:${h.id}`,
+        kind: "hypothesis",
+        anchor: "bottom",
+        tone: "candidate",
+        title: h.id,
+        subtitle: primaryMetricSummary(h),
+        badge: stageShortLabel(h.stage),
+        active: true,
+        hypothesisId: h.id,
+        selected: h.id === selectedHypId,
+        tooltip: `${h.id}: ${h.title}${h.verdictReason ? ` — ${h.verdictReason}` : ""}`,
+      }));
 
       return {
-        spec,
-        items,
-        activeCount: roleSeats.filter(s => s.state === "working").length,
-        hypCount: roleHyps.length,
-        hypOverflow: Math.max(0, roleHyps.length - MAX_HYPS_PER_ROLE),
+        quadrants: nextQuadrants,
+        candidateItems: nextCandidates,
+        candidateOverflow: Math.max(0, candidateHyps.length - MAX_CANDIDATES),
+        candidateCount: topic.stageCounts.candidate ?? candidateHyps.length,
+        handoffs: extractHandoffs(events, seatRoleMap),
+        primarySeatIds: rolePrimary,
       };
-    });
-
-    const nextCandidates: NodeItem[] = candidateHyps.slice(0, MAX_CANDIDATES).map(h => ({
-      id: `hyp:${h.id}`,
-      kind: "hypothesis",
-      anchor: "bottom",
-      tone: "candidate",
-      title: h.id,
-      subtitle: primaryMetricSummary(h),
-      badge: stageShortLabel(h.stage),
-      active: true,
-      hypothesisId: h.id,
-      selected: h.id === selectedHypId,
-      tooltip: `${h.id}: ${h.title}${h.verdictReason ? ` — ${h.verdictReason}` : ""}`,
-    }));
-
-    return {
-      quadrants: nextQuadrants,
-      candidateItems: nextCandidates,
-      candidateOverflow: Math.max(0, candidateHyps.length - MAX_CANDIDATES),
-      candidateCount: topic.stageCounts.candidate ?? candidateHyps.length,
-    };
-  }, [seats, hypotheses, topic.stageCounts, latestChecker?.hypothesisId, selectedHypId]);
+    }, [seats, hypotheses, events, topic.stageCounts, latestChecker?.hypothesisId, selectedHypId]);
 
   const allItems = useMemo(
     () => [...quadrants.flatMap(q => q.items), ...candidateItems],
     [quadrants, candidateItems],
   );
 
+  const hoveredRole = useMemo(() => {
+    if (!hoveredId) return null;
+    return allItems.find(item => item.id === hoveredId)?.role ?? null;
+  }, [allItems, hoveredId]);
+
   const measureKey = useMemo(
     () =>
-      allItems
-        .map(item => `${item.id}:${item.anchor}:${item.active ? 1 : 0}:${item.standby ? 1 : 0}`)
-        .join("|"),
-    [allItems],
+      [
+        allItems
+          .map(item => `${item.id}:${item.anchor}:${item.active ? 1 : 0}:${item.standby ? 1 : 0}`)
+          .join("|"),
+        handoffs.map(h => `${h.from}>${h.to}`).join(","),
+      ].join("#"),
+    [allItems, handoffs],
   );
 
-  const recomputeRays = useRef<() => void>(() => {});
-  recomputeRays.current = () => {
+  const recomputeOrbit = useRef<() => void>(() => {});
+  recomputeOrbit.current = () => {
     const stageEl = stageRef.current;
     const coreEl = coreRef.current;
     if (!stageEl || !coreEl) return;
@@ -320,7 +435,40 @@ export function FleetConstellation({
       if (top < minShelfTop) minShelfTop = top;
     }
 
-    const nextRays: RayGeometry[] = [];
+    const nextSpokes: SpokeGeometry[] = [];
+    const blocks: Array<{
+      id: string;
+      l: number;
+      t: number;
+      r: number;
+      b: number;
+      isCore?: boolean;
+    }> = [
+      {
+        id: "__core__",
+        l: cx - coreRadius - 22,
+        t: cy - coreRadius - 22,
+        r: cx + coreRadius + 22,
+        b: cy + coreRadius + 22,
+        isCore: true,
+      },
+    ];
+    const verdictEl = verdictRef.current;
+    if (verdictEl) {
+      const vr = verdictEl.getBoundingClientRect();
+      blocks.push({
+        id: "__verdict__",
+        l: vr.left - stageRect.left - 8,
+        t: vr.top - stageRect.top - 8,
+        r: vr.right - stageRect.left + 8,
+        b: vr.bottom - stageRect.top + 8,
+        isCore: true,
+      });
+    }
+    const centers = new Map<string, [number, number]>();
+    let seatDistSum = 0;
+    let seatDistCount = 0;
+
     for (const item of allItems) {
       const el = nodeRefs.current.get(item.id);
       if (!el) continue;
@@ -329,18 +477,22 @@ export function FleetConstellation({
       const right = rect.right - stageRect.left;
       const top = rect.top - stageRect.top;
       const bottom = rect.bottom - stageRect.top;
+      const midX = (left + right) / 2;
+      const midY = (top + bottom) / 2;
+      centers.set(item.id, [midX, midY]);
+      blocks.push({ id: item.id, l: left - 6, t: top - 6, r: right + 6, b: bottom + 6 });
 
       let endX: number;
       let endY: number;
       let dimmed = Boolean(item.standby);
       if (item.anchor === "left") {
         endX = right;
-        endY = (top + bottom) / 2;
+        endY = midY;
       } else if (item.anchor === "right") {
         endX = left;
-        endY = (top + bottom) / 2;
+        endY = midY;
       } else {
-        endX = (left + right) / 2;
+        endX = midX;
         endY = top;
         dimmed = top > minShelfTop + 24;
       }
@@ -350,39 +502,129 @@ export function FleetConstellation({
       const dist = Math.hypot(dx, dy);
       if (dist < coreRadius + 8) continue;
 
+      if (item.kind === "seat") {
+        seatDistSum += dist;
+        seatDistCount += 1;
+      }
+
       const startX = cx + (dx / dist) * coreRadius;
       const startY = cy + (dy / dist) * coreRadius;
-      const beadT = item.anchor === "bottom" ? 0.62 : 0.52;
-      const beadX = startX + (endX - startX) * beadT;
-      const beadY = startY + (endY - startY) * beadT;
+      const spokeLen = Math.hypot(endX - startX, endY - startY);
       const d = `M ${startX.toFixed(1)} ${startY.toFixed(1)} L ${endX.toFixed(1)} ${endY.toFixed(1)}`;
+      // Role seats stream work toward central LAB CHECKER; verified candidates stream outward.
+      const motionPath =
+        item.anchor === "bottom"
+          ? d
+          : `M ${endX.toFixed(1)} ${endY.toFixed(1)} L ${startX.toFixed(1)} ${startY.toFixed(1)}`;
 
-      nextRays.push({
+      const highlighted = item.selected || hoveredId === item.id;
+      const dotCount = dimmed
+        ? 0
+        : item.active || highlighted
+          ? Math.max(1, Math.min(3, Math.round(spokeLen / 72)))
+          : 1;
+      const dotDur = Math.max(2.2, spokeLen / (item.active || highlighted ? 42 : 22));
+      const dotRadius = item.active || highlighted ? 2.1 : 1.5;
+      const dotOpacity = item.active || highlighted ? 0.92 : 0.45;
+
+      nextSpokes.push({
         id: item.id,
+        role: item.role,
         tone: item.tone,
         d,
-        beadX,
-        beadY,
+        motionPath,
         endX,
         endY,
+        dotCount,
+        dotDur,
+        dotRadius,
+        dotOpacity,
         active: item.active,
-        highlighted: item.selected || hoveredId === item.id,
+        highlighted,
         dimmed,
       });
     }
 
+    // Curved fading pulses between roles, modeled on pequalnp.com/live's hub.js:
+    // bend gently toward or around the checker, picking the arc with fewest card/core crossings.
+    const crossings = (
+      x1: number,
+      y1: number,
+      qx: number,
+      qy: number,
+      x2: number,
+      y2: number,
+      aId: string,
+      bId: string,
+    ) => {
+      let hits = 0;
+      for (let u = 0.06; u < 0.96; u += 0.05) {
+        const inv = 1 - u;
+        const x = inv * inv * x1 + 2 * inv * u * qx + u * u * x2;
+        const y = inv * inv * y1 + 2 * inv * u * qy + u * u * y2;
+        if (x < 6 || y < 6 || x > stageRect.width - 6 || y > stageRect.height - 6) hits += 3;
+        for (const box of blocks) {
+          if (box.id === aId || box.id === bId) continue;
+          if (x > box.l && x < box.r && y > box.t && y < box.b) hits += box.isCore ? 4 : 2;
+        }
+      }
+      return hits;
+    };
+
+    const nextPulses: HandoffPulse[] = [];
+    handoffs.forEach((h, idx) => {
+      const aId = primarySeatIds.get(h.from);
+      const bId = primarySeatIds.get(h.to);
+      if (!aId || !bId || aId === bId) return;
+      const fromPt = centers.get(aId);
+      const toPt = centers.get(bId);
+      if (!fromPt || !toPt) return;
+
+      const [x1, y1] = fromPt;
+      const [x2, y2] = toPt;
+      const len = Math.hypot(x2 - x1, y2 - y1);
+      if (len < 20) return;
+
+      const mx = (x1 + x2) / 2;
+      const my = (y1 + y2) / 2;
+      const nx = -(y2 - y1) / len;
+      const ny = (x2 - x1) / len;
+      const towardCenter = (cx - mx) * nx + (cy - my) * ny >= 0 ? 1 : -1;
+      const best = [0.22, -0.22, 0.38, -0.38, 0.1, 0.52, -0.52]
+        .map(k => {
+          const qx = mx + nx * len * k * towardCenter;
+          const qy = my + ny * len * k * towardCenter;
+          return { qx, qy, hits: crossings(x1, y1, qx, qy, x2, y2, aId, bId) };
+        })
+        .reduce((p, q) => (q.hits < p.hits ? q : p));
+
+      const d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} Q ${best.qx.toFixed(1)} ${best.qy.toFixed(1)} ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+      nextPulses.push({
+        key: `${h.from}->${h.to}`,
+        from: h.from,
+        to: h.to,
+        d,
+        opacity: PULSE_FADE[idx] ?? 0.13,
+        newest: idx === 0,
+        highlighted: hoveredRole !== null && (hoveredRole === h.from || hoveredRole === h.to),
+      });
+    });
+
+    const ringRadius =
+      seatDistCount > 0 ? Math.max(coreRadius + 28, (seatDistSum / seatDistCount) * 0.72) : 0;
+
     setCanvasSize({ width: stageRect.width, height: stageRect.height });
-    setRays(nextRays);
+    setOrbit({ cx, cy, ringRadius, spokes: nextSpokes, pulses: nextPulses });
   };
 
   useLayoutEffect(() => {
-    recomputeRays.current();
-  }, [measureKey, hoveredId, selectedHypId]);
+    recomputeOrbit.current();
+  }, [measureKey, hoveredId, selectedHypId, latestChecker?.id]);
 
   useEffect(() => {
     const stageEl = stageRef.current;
     if (!stageEl || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => recomputeRays.current());
+    const observer = new ResizeObserver(() => recomputeOrbit.current());
     observer.observe(stageEl);
     return () => observer.disconnect();
   }, []);
@@ -392,44 +634,60 @@ export function FleetConstellation({
     else nodeRefs.current.delete(id);
   };
 
-  const renderNode = (item: NodeItem) => (
-    <button
-      key={item.id}
-      ref={setNodeRef(item.id)}
-      type="button"
-      className="auto-node-card"
-      data-tone={item.tone}
-      data-kind={item.kind}
-      data-active={item.active ? "true" : "false"}
-      data-standby={item.standby ? "true" : "false"}
-      data-selected={item.selected ? "true" : "false"}
-      onMouseEnter={() => setHoveredId(item.id)}
-      onMouseLeave={() => setHoveredId("")}
-      onClick={() => {
-        if (item.hypothesisId) onSelectHypothesis(item.hypothesisId);
-      }}
-      title={item.tooltip}
-    >
-      <div className="auto-node-head">
-        <span className="auto-node-title">
-          <span
-            className="auto-node-dot"
-            data-tone={item.tone}
-            data-active={item.active ? "true" : "false"}
-          />
-          {item.title}
-        </span>
-        <span className="auto-node-badge" data-tone={item.tone}>
-          {item.badge}
-        </span>
-      </div>
-      <span className="auto-node-sub">{item.subtitle}</span>
-    </button>
-  );
+  const renderNode = (item: NodeItem) => {
+    const breathStyle =
+      item.phaseSec !== undefined
+        ? ({ "--breath": `${item.phaseSec}s` } as CSSProperties)
+        : undefined;
+    return (
+      <button
+        key={item.id}
+        ref={setNodeRef(item.id)}
+        type="button"
+        className="auto-node-card"
+        style={breathStyle}
+        data-tone={item.tone}
+        data-kind={item.kind}
+        data-active={item.active ? "true" : "false"}
+        data-standby={item.standby ? "true" : "false"}
+        data-selected={item.selected ? "true" : "false"}
+        onMouseEnter={() => setHoveredId(item.id)}
+        onMouseLeave={() => setHoveredId("")}
+        onClick={() => {
+          if (item.hypothesisId) onSelectHypothesis(item.hypothesisId);
+        }}
+        title={item.tooltip}
+      >
+        <div className="auto-node-head">
+          <span className="auto-node-title">
+            <span
+              className="auto-node-dot"
+              data-tone={item.tone}
+              data-active={item.active ? "true" : "false"}
+            />
+            <span className="auto-node-name">{item.title}</span>
+          </span>
+          {item.badge && (
+            <span className="auto-node-badge" data-tone={item.tone}>
+              {item.badge}
+            </span>
+          )}
+        </div>
+        <span className="auto-node-sub">{item.subtitle}</span>
+      </button>
+    );
+  };
+
+  const hasFocus = Boolean(hoveredId);
 
   return (
-    <div className="auto-constellation" ref={stageRef} aria-label={t("代理席位")}>
-      {canvasSize.width > 0 && canvasSize.height > 0 && rays.length > 0 && (
+    <div
+      className="auto-constellation"
+      ref={stageRef}
+      data-focus={hasFocus ? "true" : undefined}
+      aria-label={t("代理席位")}
+    >
+      {canvasSize.width > 0 && canvasSize.height > 0 && orbit.spokes.length > 0 && (
         <svg
           className="auto-constellation-svg"
           width={canvasSize.width}
@@ -437,37 +695,78 @@ export function FleetConstellation({
           viewBox={`0 0 ${canvasSize.width} ${canvasSize.height}`}
           aria-hidden="true"
         >
-          {rays.map(ray => (
+          {orbit.ringRadius > 0 && (
+            <circle cx={orbit.cx} cy={orbit.cy} r={orbit.ringRadius} className="auto-orbit-ring" />
+          )}
+
+          {orbit.spokes.map(spoke => (
             <g
-              key={ray.id}
+              key={spoke.id}
               className="auto-ray-group"
-              data-tone={ray.tone}
-              data-active={ray.active ? "true" : "false"}
-              data-highlighted={ray.highlighted ? "true" : "false"}
-              data-dimmed={ray.dimmed ? "true" : "false"}
+              data-tone={spoke.tone}
+              data-active={spoke.active ? "true" : "false"}
+              data-highlighted={spoke.highlighted ? "true" : "false"}
+              data-dimmed={spoke.dimmed ? "true" : "false"}
             >
-              <path d={ray.d} className="auto-ray-line" />
-              {(ray.active || ray.highlighted) && !ray.dimmed && (
-                <path d={ray.d} className="auto-ray-flow" />
-              )}
-              <circle cx={ray.endX} cy={ray.endY} r={2.2} className="auto-ray-anchor" />
-              {(ray.active || ray.highlighted) && !ray.dimmed && (
-                <circle cx={ray.beadX} cy={ray.beadY} r={2.8} className="auto-ray-bead" />
+              <path d={spoke.d} className="auto-ray-line" />
+              <circle cx={spoke.endX} cy={spoke.endY} r={2} className="auto-ray-anchor" />
+              {Array.from({ length: spoke.dotCount }, (_, idx) => {
+                const offset = -((idx + 0.5) / spoke.dotCount) * spoke.dotDur;
+                return (
+                  <circle
+                    key={idx}
+                    cx={0}
+                    cy={0}
+                    r={spoke.dotRadius}
+                    fillOpacity={spoke.dotOpacity}
+                    className="auto-ray-flow-dot"
+                  >
+                    <animateMotion
+                      dur={`${spoke.dotDur.toFixed(2)}s`}
+                      begin={`${offset.toFixed(2)}s`}
+                      repeatCount="indefinite"
+                      path={spoke.motionPath}
+                    />
+                  </circle>
+                );
+              })}
+            </g>
+          ))}
+
+          {orbit.pulses.map(pulse => (
+            <g
+              key={pulse.key}
+              className="auto-pulse-group"
+              data-tone={pulse.from}
+              data-newest={pulse.newest ? "true" : "false"}
+              data-highlighted={pulse.highlighted ? "true" : "false"}
+            >
+              <path
+                d={pulse.d}
+                className={pulse.newest ? "auto-handoff-pulse" : "auto-handoff-pulse is-old"}
+                strokeOpacity={pulse.opacity}
+              />
+              {pulse.newest && (
+                <circle cx={0} cy={0} r={4} className="auto-handoff-run">
+                  <animateMotion dur="2.6s" repeatCount="indefinite" path={pulse.d} />
+                </circle>
               )}
             </g>
           ))}
         </svg>
       )}
 
-      {/* 4 adversarial role quadrants orbiting the central LAB CHECKER core */}
+      {/* Clockwise 4-stage adversarial orbit around central LAB CHECKER */}
       <div className="auto-stage-orbit">
         {quadrants.map(q => (
           <div
             key={q.spec.role}
             className="auto-quadrant"
             data-slot={q.spec.slot}
+            data-tone={q.spec.role}
             data-side={q.spec.anchor}
           >
+            <i className="auto-quadrant-wash" aria-hidden="true" />
             <div className="auto-zone-label">
               <span className="auto-zone-code" data-tone={q.spec.role}>
                 {q.spec.code}
@@ -492,6 +791,7 @@ export function FleetConstellation({
             </div>
             {latestChecker && (
               <button
+                ref={verdictRef}
                 type="button"
                 className="auto-core-verdict"
                 data-accepted={
