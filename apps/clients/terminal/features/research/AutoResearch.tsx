@@ -31,6 +31,7 @@ import { backdropDismiss, useModalDialog } from "../../src/ui/dialog";
 import { savePreferences, usePreferences, type AiModelPreferences } from "../../src/ui/preferences";
 import { StatusBadge, type Tone } from "../../src/ui/StatusBadge";
 import { Tag } from "../../src/ui/Tag";
+import { FleetConstellation } from "./FleetConstellation";
 import { DeleteRecord } from "./LabParts";
 import "./auto-research.css";
 
@@ -39,16 +40,7 @@ const t = (key: string, values?: MessageValues) =>
 
 const POLL_MS = 2500;
 
-const FUNNEL_STAGES = [
-  "proposed",
-  "screening",
-  "building",
-  "red_team",
-  "candidate",
-  "rejected",
-] as const;
-
-type StageKey = (typeof FUNNEL_STAGES)[number];
+type StageKey = "proposed" | "screening" | "building" | "red_team" | "candidate" | "rejected";
 type StageFilter = "all" | "active" | StageKey;
 type TopicStatusFilter = "all" | "active" | "paused" | "completed";
 type FeedFilter = "all" | "checker" | "hub";
@@ -1058,9 +1050,6 @@ export function AutoResearch(context: TerminalContext) {
   // 3. Topic detail view
   const budgetRatio =
     topic && topic.trialBudget > 0 ? Math.min(1, topic.trialsUsed / topic.trialBudget) : 0;
-  const maxStageCount = topic
-    ? Math.max(1, ...FUNNEL_STAGES.map(stage => topic.stageCounts[stage] ?? 0))
-    : 1;
   const topicRun = topic ? (aiRuns[topic.id] ?? null) : null;
   const topicRunnerRunning = topicRun?.state === "running";
   const isLive = Boolean(
@@ -1288,94 +1277,23 @@ export function AutoResearch(context: TerminalContext) {
             </div>
           )}
 
-          {/* Live Fleet & Hypothesis Funnel */}
-          <div className="auto-fleet">
-            <div className="auto-seats-grid" aria-label={t("代理席位")}>
-              {detail && detail.seats.length > 0 ? (
-                detail.seats.map(seat => (
-                  <div
-                    key={seat.seat}
-                    className="auto-seat-card"
-                    data-state={seat.state}
-                    title={seat.task || undefined}
-                  >
-                    <div className="auto-seat-head">
-                      <span className="auto-seat-name">
-                        <span className="auto-seat-dot" data-state={seat.state} />
-                        {seat.seat}
-                      </span>
-                      <span className="auto-seat-role">{seat.role.replace("_", " ")}</span>
-                    </div>
-                    <span className="auto-seat-task">
-                      {seat.hypothesisId ? `${seat.hypothesisId} · ` : ""}
-                      {seat.task || seat.state}
-                    </span>
-                  </div>
-                ))
-              ) : (
-                <div className="auto-seat-empty">{t("暂无在线席位")}</div>
-              )}
-            </div>
-
-            <div className="auto-core">
-              <div className="auto-core-ring" data-active={isLive ? "true" : "false"}>
-                <span className="auto-core-title">LAB</span>
-                <span className="auto-core-sub">CHECKER</span>
-              </div>
-              {latestChecker && (
-                <button
-                  type="button"
-                  className="auto-core-verdict"
-                  data-accepted={
-                    latestChecker.accepted === undefined
-                      ? undefined
-                      : latestChecker.accepted
-                        ? "true"
-                        : "false"
-                  }
-                  onClick={() => openArtifact(latestChecker)}
-                  title={latestChecker.summary}
-                >
-                  {latestChecker.accepted === true
-                    ? "✓"
-                    : latestChecker.accepted === false
-                      ? "✕"
-                      : "·"}{" "}
-                  {latestChecker.hypothesisId ||
-                    latestChecker.runId ||
-                    latestChecker.factorId ||
-                    latestChecker.seat}{" "}
-                  · {formatRelative(latestChecker.timeMs)}
-                </button>
-              )}
-            </div>
-
-            <div className="auto-funnel" aria-label={t("假设漏斗")}>
-              {FUNNEL_STAGES.map(stage => {
-                const count = topic.stageCounts[stage] ?? 0;
-                const pct = count > 0 ? Math.max(8, Math.round((count / maxStageCount) * 100)) : 0;
-                return (
-                  <button
-                    key={stage}
-                    type="button"
-                    className="auto-funnel-row"
-                    data-empty={count === 0 ? "true" : "false"}
-                    aria-pressed={stageFilter === stage}
-                    onClick={() => toggleFunnelStage(stage)}
-                  >
-                    <span className="auto-funnel-label">{stageLabel(stage)}</span>
-                    <span className="auto-funnel-bar">
-                      <span
-                        className="auto-funnel-fill"
-                        data-stage={stage}
-                        style={{ width: `${pct}%` }}
-                      />
-                    </span>
-                    <span className="auto-funnel-count">{count}</span>
-                  </button>
-                );
-              })}
-            </div>
+          {/* Live Fleet Constellation */}
+          <div className="auto-stage-wrap">
+            <FleetConstellation
+              topic={topic}
+              seats={detail?.seats ?? []}
+              hypotheses={detail?.hypotheses ?? []}
+              latestChecker={latestChecker}
+              isLive={isLive}
+              selectedHypId={selectedHypId}
+              stageFilter={stageFilter}
+              onSelectHypothesis={id => {
+                setStageFilter("all");
+                setSelectedHypId(prev => (prev === id ? "" : id));
+              }}
+              onSelectClusterStage={toggleFunnelStage}
+              onOpenCheckerArtifact={openArtifact}
+            />
           </div>
 
           {/* Lower split deck: Hypotheses & Graveyard + Checker/Hub live stream */}
