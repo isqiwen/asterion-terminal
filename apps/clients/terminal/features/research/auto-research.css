@@ -196,9 +196,69 @@
   min-width: 0;
 }
 
-.auto-dialog-field input {
+.auto-dialog-field input,
+.auto-dialog-field select {
   width: 100%;
   box-sizing: border-box;
+}
+
+.auto-runner-select {
+  max-width: 156px;
+  min-height: 26px;
+  font-size: var(--font-size-xs);
+}
+
+.auto-link-danger {
+  color: var(--danger);
+}
+
+.auto-runner-strip {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 6px var(--space-page);
+  border-bottom: 1px solid var(--line);
+  background: var(--pane);
+  font-size: var(--font-size-xs);
+  min-width: 0;
+}
+
+.auto-runner-strip[data-state="failed"] {
+  background: color-mix(in oklab, var(--pane) 90%, var(--danger));
+}
+
+.auto-runner-strip-main {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  flex: 1;
+}
+
+.auto-runner-strip-name {
+  flex-shrink: 0;
+  color: var(--text-strong);
+  font-family: var(--font-terminal);
+  font-weight: 500;
+}
+
+.auto-runner-strip-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-family: var(--font-terminal);
+}
+
+.auto-runner-strip[data-state="failed"] .auto-runner-strip-text {
+  color: var(--danger);
+}
+
+.auto-runner-strip[data-state="opened"] .auto-runner-strip-text {
+  color: var(--text);
 }
 
 .auto-dialog-actions {

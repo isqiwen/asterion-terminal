@@ -1,7 +1,12 @@
 import { useEffect, useState } from "react";
 import { call, type LabInfo, type Snapshot } from "../bridge/client";
 import type { CommandHandler } from "../bridge/commands";
-import { desktop, type McpClientStatus } from "../bridge/desktop";
+import {
+  desktop,
+  type AiRunnerId,
+  type AiRunnerInfo,
+  type McpClientStatus,
+} from "../bridge/desktop";
 import { ActionError, useActionError } from "../host/action-error";
 import { getLocale, translate, type MessageValues } from "../i18n";
 import { maxLabCores, savePreferences, usePreferences } from "../ui/preferences";
@@ -57,6 +62,7 @@ export function LabService({
   const [notice, setNotice] = useState("");
   const [working, setWorking] = useState(false);
   const [mcpClients, setMcpClients] = useState<McpClientStatus[] | null>(null);
+  const [aiRunners, setAiRunners] = useState<AiRunnerInfo[] | null>(null);
   const [mcpBusy, setMcpBusy] = useState(false);
   const { error, attempt } = useActionError();
   const { error: openError, attempt: attemptOpen } = useActionError();
@@ -68,6 +74,7 @@ export function LabService({
   const canManageMcp =
     typeof window.asterionDesktop?.mcpStatus === "function" &&
     typeof window.asterionDesktop?.mcpConfigure === "function";
+  const canReadAiState = typeof window.asterionDesktop?.aiState === "function";
 
   useEffect(() => {
     let active = true;
@@ -84,9 +91,10 @@ export function LabService({
   }, [snapshot?.lab?.state, snapshot?.lab?.pid]);
 
   useEffect(() => {
-    if (!canManageMcp) return;
+    const readMcp = window.asterionDesktop?.mcpStatus;
+    if (typeof readMcp !== "function") return;
     let active = true;
-    void desktop().mcpStatus!()
+    void readMcp()
       .then(list => {
         if (active) setMcpClients(list);
       })
@@ -95,6 +103,20 @@ export function LabService({
       active = false;
     };
   }, [canManageMcp, labInfo?.python_executable, labInfo?.asterion_root]);
+
+  useEffect(() => {
+    const readAi = window.asterionDesktop?.aiState;
+    if (typeof readAi !== "function") return;
+    let active = true;
+    void readAi()
+      .then(state => {
+        if (active) setAiRunners(state.runners);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [canReadAiState, mcpClients]);
 
   const configureMcpClient = async (
     clientId: McpClientStatus["id"],
@@ -144,6 +166,10 @@ export function LabService({
 
   const status = labStatusView(snapshot);
   const actionsDisabled = busy || working;
+  const autoRunner =
+    aiRunners?.find(item => item.available && item.mode === "headless") ??
+    aiRunners?.find(item => item.available) ??
+    null;
 
   return (
     <>
@@ -272,6 +298,34 @@ export function LabService({
 
       {canManageMcp && mcpClients && (
         <SettingsSection title={t("外部 AI 接入（MCP）")}>
+          {aiRunners && (
+            <div className="settings-fields">
+              <label className="settings-field">
+                {t("默认 AI 启动器")}
+                <select
+                  aria-label={t("默认 AI 启动器")}
+                  value={preferences.aiRunner ?? ""}
+                  onChange={event =>
+                    savePreferences({
+                      ...preferences,
+                      aiRunner: event.target.value as "" | AiRunnerId,
+                    })
+                  }
+                >
+                  <option value="">
+                    {autoRunner ? t("自动（{name}）", { name: autoRunner.name }) : t("自动")}
+                  </option>
+                  {aiRunners.map(runner => (
+                    <option key={runner.id} value={runner.id} disabled={!runner.available}>
+                      {runner.available
+                        ? `${runner.name} · ${runner.mode === "headless" ? t("后台运行") : t("打开 IDE")}`
+                        : `${runner.name} · ${t("未安装")}`}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          )}
           <div className="settings-list">
             {mcpClients.map(client => {
               const view = mcpStateView(client.state);

@@ -17,7 +17,11 @@ Lab 通过标准 MCP stdio 协议（`asterion_lab.mcp`）作为外部 AI 助手�
 }
 ```
 
-内置 Python 运行时已在 `site-packages` 中写入源码路径指针（`.pth`），无论安装版还是开发环境均无需手工配置 `PYTHONPATH`。在 Terminal 的 **「研究 → AI」** 课题列表中可先由人工新建课题（锁定当前固定数据版本、留出封存起始日与试错预算），再点「复制给 AI」把课题边界和流程指令粘贴到外部 AI 助手启动执行，也可随时暂停、结束或删除课题（删除仅清理账本记录，保留已生成的因子与回测报告）。
+内置 Python 运行时已在 `site-packages` 中写入源码路径指针（`.pth`），无论安装版还是开发环境均无需手工配置 `PYTHONPATH`。在 Terminal 的 **「研究 → AI」** 中可直接新建并一键「启动 / 停止」课题：
+
+- **后台无头执行（Claude Code / Codex）**：由 Electron 主进程直接拉起本机已登录 CLI（Claude Code 以 `--restricted --strict-mcp-config --allowedTools mcp__asterion-lab__* --permission-mode dontAsk` 仅开放 `asterion-lab` MCP；Codex 以 `codex exec -s read-only --trust` 注入 `asterion-lab` MCP），日志写入本机日志目录，随时可一键「停止」，关闭 Terminal 时自动终止子进程。
+- **IDE 协同（Antigravity IDE）**：因 Antigravity IDE 为图形界面启动器，一键「打开 IDE」会直接用 Antigravity IDE 打开策略目录并把结构化课题指令写入剪贴板，在侧栏粘贴即可开始。
+- **默认启动器**：可在 **「设置 → 研究服务 → 外部 AI 接入（MCP）」** 选择默认启动器（自动优先已安装的后台无头 CLI），课题详情栏也可按课题临时切换，并保留「复制指令」作为其他客户端的兜底入口。删除课题仅清理账本记录，保留已生成的因子与回测报告。
 
 当 Terminal 处于运行状态时，`asterion_lab.mcp` 会自动经 `<根>/lab/endpoint.json`（权限 `0600`）复用同一活跃 Lab 进程，所有运行记录与进度实时显示在 Terminal 中；Terminal 关闭时自动回退为无头本地实例，仍共享同一 `<根>/lab/data/` 目录。
 

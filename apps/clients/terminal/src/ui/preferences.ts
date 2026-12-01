@@ -1,4 +1,8 @@
 import { useEffect, useState } from "react";
+import type { AiRunnerId } from "../bridge/desktop";
+
+export type AiRunnerPreference = "" | AiRunnerId;
+
 export type Preferences = {
   density: "compact" | "comfortable";
   colors: "china" | "international";
@@ -7,7 +11,10 @@ export type Preferences = {
   // 0 means automatic (CPU threads - 1).
   labProcesses: number;
   preventSleepOnLab: boolean;
+  // "" means automatic (prefer installed headless runner, else IDE launcher).
+  aiRunner?: AiRunnerPreference;
 };
+const VALID_AI_RUNNERS = new Set<string>(["claude", "codex", "antigravity-ide"]);
 const key = "asterion.preferences";
 const layoutResetEvent = "asterion-layout-reset";
 const layoutResetChannel = "asterion.layout-reset";
@@ -29,6 +36,10 @@ export function readPreferences(): Preferences {
       typeof p.labProcesses === "number" && Number.isInteger(p.labProcesses) && p.labProcesses > 0
         ? Math.min(maxLabCores(), p.labProcesses)
         : 0;
+    const aiRunner =
+      typeof p.aiRunner === "string" && VALID_AI_RUNNERS.has(p.aiRunner)
+        ? (p.aiRunner as AiRunnerId)
+        : "";
     return {
       density: p.density === "comfortable" ? "comfortable" : "compact",
       colors: p.colors === "international" ? "international" : "china",
@@ -36,6 +47,7 @@ export function readPreferences(): Preferences {
       alertSound: p.alertSound === true,
       labProcesses: processes,
       preventSleepOnLab: p.preventSleepOnLab !== false,
+      aiRunner,
     };
   } catch {
     return {
@@ -45,6 +57,7 @@ export function readPreferences(): Preferences {
       alertSound: false,
       labProcesses: 0,
       preventSleepOnLab: true,
+      aiRunner: "",
     };
   }
 }

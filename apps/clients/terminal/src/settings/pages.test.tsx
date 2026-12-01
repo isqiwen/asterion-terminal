@@ -178,6 +178,27 @@ test("lab settings page shows runtime, strategy/cache paths, concurrency setting
       error: "",
     },
   ]);
+  const aiState = vi.fn().mockResolvedValue({
+    runners: [
+      {
+        id: "claude",
+        name: "Claude Code",
+        mode: "headless",
+        available: true,
+        mcpConfigured: true,
+        executable: "/usr/local/bin/claude",
+      },
+      {
+        id: "antigravity-ide",
+        name: "Antigravity IDE",
+        mode: "ide",
+        available: true,
+        mcpConfigured: false,
+        executable: "/usr/local/bin/antigravity-ide",
+      },
+    ],
+    runs: [],
+  });
   vi.stubGlobal("asterionDesktop", {
     platform: "linux",
     request: vi.fn(),
@@ -187,6 +208,7 @@ test("lab settings page shows runtime, strategy/cache paths, concurrency setting
     openResearch,
     mcpStatus,
     mcpConfigure,
+    aiState,
     setTitle: vi.fn(),
     close: vi.fn(),
   });
@@ -230,8 +252,11 @@ test("lab settings page shows runtime, strategy/cache paths, concurrency setting
   fireEvent.click(screen.getByRole("button", { name: "重启 Lab" }));
   await waitFor(() => expect(trade).toHaveBeenCalledWith("lab.restart"));
 
-  // External AI MCP integration section installs client config cleanly
+  // External AI MCP integration & default launcher preference
   expect(await screen.findByText("Antigravity")).toBeTruthy();
+  const launcherSelect = await screen.findByLabelText("默认 AI 启动器");
+  fireEvent.change(launcherSelect, { target: { value: "antigravity-ide" } });
+  expect(readPreferences().aiRunner).toBe("antigravity-ide");
   fireEvent.click(screen.getByRole("button", { name: "接入" }));
   await waitFor(() => expect(mcpConfigure).toHaveBeenCalledWith("antigravity", "install"));
 });

@@ -1,4 +1,20 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
+import {
+  desktop,
+  type AiRunnerId,
+  type AiRunnerInfo,
+  type AiRunnerState,
+  type AiRunStatus,
+} from "../../src/bridge/desktop";
 import { lab } from "../../src/bridge/lab";
 import type {
   ResearchEvent,
@@ -11,6 +27,7 @@ import type { TerminalContext } from "../../src/host/feature-registry";
 import { useSequentialPoll, useWorkspaceActive } from "../../src/host/polling";
 import { getLocale, type MessageValues, translate } from "../../src/i18n";
 import { backdropDismiss, useModalDialog } from "../../src/ui/dialog";
+import { usePreferences } from "../../src/ui/preferences";
 import { StatusBadge, type Tone } from "../../src/ui/StatusBadge";
 import { Tag } from "../../src/ui/Tag";
 import { DeleteRecord } from "./LabParts";
@@ -162,25 +179,53 @@ function formatMetricBadge(key: string, value: number): string {
   return `${labels[key] ?? key.toUpperCase()} ${value.toFixed(2)}`;
 }
 
+function resolveDefaultRunner(
+  runners: AiRunnerInfo[],
+  preferred: "" | AiRunnerId | undefined,
+): AiRunnerInfo | null {
+  if (preferred) {
+    const exact = runners.find(item => item.id === preferred && item.available);
+    if (exact) return exact;
+  }
+  return (
+    runners.find(item => item.available && item.mode === "headless") ??
+    runners.find(item => item.available) ??
+    null
+  );
+}
+
+function runnerOptionLabel(runner: AiRunnerInfo): string {
+  return `${runner.name} · ${runner.mode === "headless" ? t("后台运行") : t("打开 IDE")}`;
+}
+
 function NewTopicDialog({
+  availableRunners,
+  defaultRunnerId,
   onClose,
   onCreated,
 }: {
+  availableRunners: AiRunnerInfo[];
+  defaultRunnerId: "" | AiRunnerId;
   onClose: () => void;
-  onCreated: (topic: ResearchSessionSummary) => void;
+  onCreated: (topic: ResearchSessionSummary, launchRunnerId?: AiRunnerId) => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [title, setTitle] = useState("");
   const [goal, setGoal] = useState("");
   const [holdoutBegin, setHoldoutBegin] = useState("");
   const [trialBudget, setTrialBudget] = useState("50");
+  const [runnerId, setRunnerId] = useState<"" | AiRunnerId>(
+    defaultRunnerId || availableRunners[0]?.id || "",
+  );
   const [saving, setSaving] = useState(false);
   const acted = useActionError();
 
   useModalDialog(ref, true);
 
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
+  const selectedRunner =
+    availableRunners.find(item => item.id === runnerId) ?? availableRunners[0] ?? null;
+
+  const submit = async (launch: boolean) => {
     const cleanTitle = title.trim();
     if (!cleanTitle) {
       acted.fail(new Error(t("请填写课题主题")));
@@ -207,7 +252,14 @@ function NewTopicDialog({
       });
     });
     setSaving(false);
-    if (ok && created) onCreated(created);
+    if (ok && created) {
+      onCreated(created, launch && selectedRunner ? selectedRunner.id : undefined);
+    }
+  };
+
+  const onFormSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    void submit(Boolean(selectedRunner));
   };
 
   return (
@@ -222,7 +274,7 @@ function NewTopicDialog({
       onClick={backdropDismiss(onClose, saving)}
     >
       <h2 id="auto-new-topic-title">{t("新建课题")}</h2>
-      <form className="auto-dialog-form" onSubmit={event => void submit(event)}>
+      <form className="auto-dialog-form" onSubmit={onFormSubmit}>
         <label className="auto-dialog-field">
           {t("课题主题")}
           <input
@@ -263,14 +315,41 @@ function NewTopicDialog({
             />
           </label>
         </div>
+        {availableRunners.length > 0 && (
+          <label className="auto-dialog-field">
+            {t("AI 启动器")}
+            <select
+              aria-label={t("AI 启动器")}
+              value={selectedRunner?.id ?? ""}
+              onChange={e => setRunnerId(e.target.value as AiRunnerId)}
+            >
+              {availableRunners.map(runner => (
+                <option key={runner.id} value={runner.id}>
+                  {runnerOptionLabel(runner)}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <ActionError error={acted.error} />
         <div className="auto-dialog-actions">
           <button type="button" disabled={saving} onClick={onClose}>
             {t("取消")}
           </button>
-          <button type="submit" className="primary" disabled={saving}>
-            {t("创建课题")}
-          </button>
+          {selectedRunner ? (
+            <>
+              <button type="button" disabled={saving} onClick={() => void submit(false)}>
+                {t("仅创建")}
+              </button>
+              <button type="submit" className="primary" disabled={saving}>
+                {selectedRunner.mode === "ide" ? t("创建并打开 IDE") : t("创建并启动")}
+              </button>
+            </>
+          ) : (
+            <button type="submit" className="primary" disabled={saving}>
+              {t("创建课题")}
+            </button>
+          )}
         </div>
       </form>
     </dialog>
@@ -290,30 +369,53 @@ export function AutoResearch(context: TerminalContext) {
   const [selectedHypId, setSelectedHypId] = useState<string>("");
   const [creating, setCreating] = useState(false);
   const [updatingStatus, setUpdatingStatus] = useState(false);
+  const [runnerBusyId, setRunnerBusyId] = useState<string>("");
+  const [aiRunners, setAiRunners] = useState<AiRunnerInfo[]>([]);
+  const [aiRuns, setAiRuns] = useState<Record<string, AiRunStatus>>({});
+  const [overrideRunnerId, setOverrideRunnerId] = useState<"" | AiRunnerId>("");
   const [copiedId, setCopiedId] = useState<string>("");
   const [reloadNonce, setReloadNonce] = useState(0);
   const [mcpConfigured, setMcpConfigured] = useState<boolean | null>(() =>
     typeof window.asterionDesktop?.mcpStatus === "function" ? null : false,
   );
+  const preferences = usePreferences();
   const workspaceActive = useWorkspaceActive();
   const acted = useActionError();
 
+  const applyAiState = useCallback((state: AiRunnerState) => {
+    setAiRunners(state.runners);
+    const next: Record<string, AiRunStatus> = {};
+    for (const run of state.runs) next[run.topicId] = run;
+    setAiRuns(next);
+  }, []);
+
   useEffect(() => {
     const readStatus = window.asterionDesktop?.mcpStatus;
+    const readAi = window.asterionDesktop?.aiState;
     if (typeof readStatus !== "function") {
       setMcpConfigured(false);
+    }
+    if (!workspaceActive || (typeof readStatus !== "function" && typeof readAi !== "function")) {
       return;
     }
-    if (!workspaceActive) return;
     let active = true;
     const check = () => {
-      void readStatus()
-        .then(clients => {
-          if (active) setMcpConfigured(clients.some(client => client.state === "configured"));
-        })
-        .catch(() => {
-          if (active) setMcpConfigured(false);
-        });
+      if (typeof readStatus === "function") {
+        void readStatus()
+          .then(clients => {
+            if (active) setMcpConfigured(clients.some(client => client.state === "configured"));
+          })
+          .catch(() => {
+            if (active) setMcpConfigured(false);
+          });
+      }
+      if (typeof readAi === "function") {
+        void readAi()
+          .then(state => {
+            if (active) applyAiState(state);
+          })
+          .catch(() => {});
+      }
     };
     check();
     window.addEventListener("focus", check);
@@ -321,16 +423,49 @@ export function AutoResearch(context: TerminalContext) {
       active = false;
       window.removeEventListener("focus", check);
     };
-  }, [workspaceActive]);
+  }, [workspaceActive, applyAiState]);
+
+  const anyRunnerActive = useMemo(
+    () => Object.values(aiRuns).some(run => run.state === "running"),
+    [aiRuns],
+  );
+  useLayoutEffect(() => {
+    if (!anyRunnerActive) return;
+    const guard = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", guard);
+    return () => window.removeEventListener("beforeunload", guard);
+  }, [anyRunnerActive]);
+
+  const availableRunners = useMemo(() => aiRunners.filter(runner => runner.available), [aiRunners]);
+  const defaultRunner = useMemo(
+    () => resolveDefaultRunner(aiRunners, preferences.aiRunner),
+    [aiRunners, preferences.aiRunner],
+  );
+  const activeRunner = useMemo(
+    () => availableRunners.find(item => item.id === overrideRunnerId) ?? defaultRunner,
+    [availableRunners, overrideRunnerId, defaultRunner],
+  );
+  const canLaunchAi =
+    typeof window.asterionDesktop?.aiStart === "function" && availableRunners.length > 0;
+  const canOpenLogs = typeof window.asterionDesktop?.openLogs === "function";
 
   const needsMcpSetup = mcpConfigured === false;
 
   const refresh = useCallback(
     async (isActive: () => boolean) => {
       try {
-        const listed = await lab({ case: "listResearchSessions", value: { limit: 100 } });
+        const [listed, runnerState] = await Promise.all([
+          lab({ case: "listResearchSessions", value: { limit: 100 } }),
+          typeof window.asterionDesktop?.aiState === "function"
+            ? window.asterionDesktop.aiState().catch(() => null)
+            : Promise.resolve(null),
+        ]);
         if (!isActive()) return false;
         setTopics(listed.sessions);
+        if (runnerState) applyAiState(runnerState);
         acted.clear();
         if (!openedId) {
           setDetail(null);
@@ -354,7 +489,7 @@ export function AutoResearch(context: TerminalContext) {
         return true;
       }
     },
-    [openedId, acted],
+    [openedId, acted, applyAiState],
   );
 
   useSequentialPoll(refresh, POLL_MS, true, [openedId, reloadNonce]);
@@ -377,10 +512,58 @@ export function AutoResearch(context: TerminalContext) {
     }
   };
 
+  const startTopicRunner = async (target: ResearchSessionSummary, runnerId?: AiRunnerId) => {
+    const launch = window.asterionDesktop?.aiStart;
+    if (typeof launch !== "function") return;
+    setRunnerBusyId(target.id);
+    const ok = await acted.attempt(async () => {
+      if (target.status === "paused") {
+        await lab({
+          case: "updateResearchSessionStatus",
+          value: { sessionId: target.id, status: "active" },
+        });
+      }
+      const result = await launch({
+        topic: {
+          id: target.id,
+          title: target.title,
+          goal: target.goal,
+          datasetVersion: target.datasetVersion,
+          holdoutBegin: target.holdoutBegin,
+          trialBudget: target.trialBudget,
+          trialsUsed: target.trialsUsed,
+        },
+        runnerId: runnerId ?? activeRunner?.id ?? "",
+        locale: getLocale(),
+      });
+      applyAiState(result);
+    });
+    setRunnerBusyId("");
+    if (ok) setReloadNonce(n => n + 1);
+  };
+
+  const stopTopicRunner = async (topicId: string) => {
+    const stop = window.asterionDesktop?.aiStop;
+    if (typeof stop !== "function") return;
+    setRunnerBusyId(topicId);
+    const ok = await acted.attempt(async () => {
+      applyAiState(await stop(topicId));
+    });
+    setRunnerBusyId("");
+    if (ok) setReloadNonce(n => n + 1);
+  };
+
   const changeStatus = async (status: "active" | "paused" | "completed") => {
     if (!topic) return;
     setUpdatingStatus(true);
     const ok = await acted.attempt(async () => {
+      if (
+        (status === "paused" || status === "completed") &&
+        aiRuns[topic.id]?.state === "running" &&
+        typeof window.asterionDesktop?.aiStop === "function"
+      ) {
+        applyAiState(await window.asterionDesktop.aiStop(topic.id));
+      }
       await lab({
         case: "updateResearchSessionStatus",
         value: { sessionId: topic.id, status },
@@ -392,6 +575,9 @@ export function AutoResearch(context: TerminalContext) {
 
   const deleteTopic = async (id: string) => {
     const ok = await acted.attempt(async () => {
+      if (aiRuns[id]?.state === "running" && typeof window.asterionDesktop?.aiStop === "function") {
+        applyAiState(await window.asterionDesktop.aiStop(id));
+      }
       await lab({ case: "deleteResearchSession", value: { sessionId: id } });
     });
     if (!ok) return;
@@ -404,7 +590,7 @@ export function AutoResearch(context: TerminalContext) {
     setReloadNonce(n => n + 1);
   };
 
-  const handleCreated = (created: ResearchSessionSummary) => {
+  const handleCreated = (created: ResearchSessionSummary, launchRunnerId?: AiRunnerId) => {
     setCreating(false);
     setTopics(prev => [created, ...(prev ?? []).filter(item => item.id !== created.id)]);
     setOpenedId(created.id);
@@ -413,6 +599,10 @@ export function AutoResearch(context: TerminalContext) {
     setFeedFilter("all");
     setSearch("");
     setReloadNonce(n => n + 1);
+    if (launchRunnerId) {
+      setOverrideRunnerId(launchRunnerId);
+      void startTopicRunner(created, launchRunnerId);
+    }
   };
 
   const openTopic = (id: string) => {
@@ -510,7 +700,12 @@ export function AutoResearch(context: TerminalContext) {
           </div>
         </div>
         {creating && (
-          <NewTopicDialog onClose={() => setCreating(false)} onCreated={handleCreated} />
+          <NewTopicDialog
+            availableRunners={canLaunchAi ? availableRunners : []}
+            defaultRunnerId={activeRunner?.id ?? ""}
+            onClose={() => setCreating(false)}
+            onCreated={handleCreated}
+          />
         )}
       </section>
     );
@@ -591,7 +786,9 @@ export function AutoResearch(context: TerminalContext) {
                 {filteredTopics.map(item => {
                   const ratio =
                     item.trialBudget > 0 ? Math.min(1, item.trialsUsed / item.trialBudget) : 0;
-                  const live = item.status === "active" && item.seatsActive > 0;
+                  const run = aiRuns[item.id];
+                  const runnerRunning = run?.state === "running";
+                  const live = runnerRunning || (item.status === "active" && item.seatsActive > 0);
                   const candidates = item.stageCounts.candidate ?? 0;
                   const rejected = item.stageCounts.rejected ?? 0;
                   return (
@@ -617,7 +814,7 @@ export function AutoResearch(context: TerminalContext) {
                           {live && (
                             <span className="auto-live-indicator">
                               <span className="auto-live-dot" data-live="true" />
-                              LIVE
+                              {runnerRunning ? run.runnerName : "LIVE"}
                             </span>
                           )}
                         </span>
@@ -666,13 +863,33 @@ export function AutoResearch(context: TerminalContext) {
                       </td>
                       <td onClick={e => e.stopPropagation()}>
                         <div className="auto-row-actions">
-                          <button
-                            type="button"
-                            className="lab-link"
-                            onClick={() => void copyPrompt(item)}
-                          >
-                            {copiedId === item.id ? t("已复制") : t("复制给 AI")}
-                          </button>
+                          {runnerRunning ? (
+                            <button
+                              type="button"
+                              className="lab-link auto-link-danger"
+                              disabled={runnerBusyId === item.id}
+                              onClick={() => void stopTopicRunner(item.id)}
+                            >
+                              {t("停止")}
+                            </button>
+                          ) : canLaunchAi && activeRunner && item.status !== "completed" ? (
+                            <button
+                              type="button"
+                              className="lab-link"
+                              disabled={runnerBusyId === item.id}
+                              onClick={() => void startTopicRunner(item, activeRunner.id)}
+                            >
+                              {activeRunner.mode === "ide" ? t("打开 IDE") : t("启动")}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="lab-link"
+                              onClick={() => void copyPrompt(item)}
+                            >
+                              {copiedId === item.id ? t("已复制") : t("复制指令")}
+                            </button>
+                          )}
                           <DeleteRecord
                             name={item.title}
                             remove={() => void deleteTopic(item.id)}
@@ -690,7 +907,12 @@ export function AutoResearch(context: TerminalContext) {
         </div>
 
         {creating && (
-          <NewTopicDialog onClose={() => setCreating(false)} onCreated={handleCreated} />
+          <NewTopicDialog
+            availableRunners={canLaunchAi ? availableRunners : []}
+            defaultRunnerId={activeRunner?.id ?? ""}
+            onClose={() => setCreating(false)}
+            onCreated={handleCreated}
+          />
         )}
       </section>
     );
@@ -702,7 +924,11 @@ export function AutoResearch(context: TerminalContext) {
   const maxStageCount = topic
     ? Math.max(1, ...FUNNEL_STAGES.map(stage => topic.stageCounts[stage] ?? 0))
     : 1;
-  const isLive = Boolean(topic && topic.status === "active" && topic.seatsActive > 0);
+  const topicRun = topic ? (aiRuns[topic.id] ?? null) : null;
+  const topicRunnerRunning = topicRun?.state === "running";
+  const isLive = Boolean(
+    topicRunnerRunning || (topic && topic.status === "active" && topic.seatsActive > 0),
+  );
 
   return (
     <section className="auto-research" aria-label={t("AI")}>
@@ -740,8 +966,47 @@ export function AutoResearch(context: TerminalContext) {
                 {isLive ? "LIVE" : formatRelative(topic.updatedMs)}
               </span>
               <div className="auto-head-actions">
+                {topicRunnerRunning ? (
+                  <button
+                    type="button"
+                    className="danger-quiet"
+                    disabled={runnerBusyId === topic.id}
+                    onClick={() => void stopTopicRunner(topic.id)}
+                  >
+                    {t("停止")}
+                  </button>
+                ) : (
+                  canLaunchAi &&
+                  activeRunner &&
+                  topic.status !== "completed" && (
+                    <>
+                      {availableRunners.length > 1 && (
+                        <select
+                          className="auto-runner-select"
+                          aria-label={t("AI 启动器")}
+                          value={activeRunner.id}
+                          onChange={e => setOverrideRunnerId(e.target.value as AiRunnerId)}
+                        >
+                          {availableRunners.map(runner => (
+                            <option key={runner.id} value={runner.id}>
+                              {runner.name}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                      <button
+                        type="button"
+                        className="primary"
+                        disabled={runnerBusyId === topic.id}
+                        onClick={() => void startTopicRunner(topic, activeRunner.id)}
+                      >
+                        {activeRunner.mode === "ide" ? t("打开 IDE") : t("启动")}
+                      </button>
+                    </>
+                  )
+                )}
                 <button type="button" onClick={() => void copyPrompt(topic)}>
-                  {copiedId === topic.id ? t("已复制") : t("复制给 AI")}
+                  {copiedId === topic.id ? t("已复制") : t("复制指令")}
                 </button>
                 {topic.status === "active" && (
                   <button
@@ -831,6 +1096,45 @@ export function AutoResearch(context: TerminalContext) {
               </div>
             </div>
           </header>
+
+          {topicRun && topicRun.state !== "stopped" && (
+            <div className="auto-runner-strip" data-state={topicRun.state} role="status">
+              <div className="auto-runner-strip-main">
+                {topicRun.state === "running" && (
+                  <span className="auto-live-dot" data-live="true" />
+                )}
+                <span className="auto-runner-strip-name">
+                  {topicRun.runnerName}
+                  {topicRun.state === "running" && topicRun.pid ? ` · PID ${topicRun.pid}` : ""}
+                </span>
+                <span
+                  className="auto-runner-strip-text"
+                  title={topicRun.error || topicRun.lastLine || undefined}
+                >
+                  {topicRun.state === "running"
+                    ? topicRun.lastLine || t("正在连接 Lab MCP…")
+                    : topicRun.state === "opened"
+                      ? t("已打开 {name} 并复制课题指令", { name: topicRun.runnerName })
+                      : topicRun.state === "failed"
+                        ? topicRun.error || t("失败")
+                        : topicRun.lastLine || t("本轮执行已结束")}
+                </span>
+              </div>
+              {topicRun.logPath && canOpenLogs && (
+                <button
+                  type="button"
+                  className="lab-link"
+                  onClick={() =>
+                    void desktop()
+                      .openLogs()
+                      .catch(() => {})
+                  }
+                >
+                  {t("日志")}
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Live Fleet & Hypothesis Funnel */}
           <div className="auto-fleet">

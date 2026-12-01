@@ -19,9 +19,9 @@ contextBridge.exposeInMainWorld(
     mcpStatus: () => ipcRenderer.invoke("asterion:mcp-status"),
     mcpConfigure: (clientId, action) =>
       ipcRenderer.invoke("asterion:mcp-configure", clientId, action),
-    mcpStatus: () => ipcRenderer.invoke("asterion:mcp-status"),
-    mcpConfigure: (clientId, action) =>
-      ipcRenderer.invoke("asterion:mcp-configure", clientId, action),
+    aiState: () => ipcRenderer.invoke("asterion:ai-state"),
+    aiStart: params => ipcRenderer.invoke("asterion:ai-start", params),
+    aiStop: topicId => ipcRenderer.invoke("asterion:ai-stop", topicId),
     setTitle: title => ipcRenderer.invoke("asterion:title", title),
     close: () => ipcRenderer.invoke("asterion:close"),
   }),

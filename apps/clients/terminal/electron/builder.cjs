@@ -41,6 +41,7 @@ module.exports = {
     "preload.cjs",
     "lab-channel.cjs",
     "mcp-clients.cjs",
+    "ai-runner.cjs",
     "package.json",
     { from: "../dist", to: "dist" },
   ],

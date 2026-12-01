@@ -272,7 +272,7 @@ test("topic list filters/deletes topics and opens live detail with fleet, gravey
   expect(screen.getByText("cost_killed")).toBeTruthy();
 
   // Copy AI brief includes topic ID, pinned dataset version, and sealed holdout boundary
-  fireEvent.click(screen.getByRole("button", { name: "复制给 AI" }));
+  fireEvent.click(screen.getByRole("button", { name: "复制指令" }));
   await waitFor(() => {
     const prompt = writeText.mock.calls.at(-1)?.[0] as string;
     expect(prompt).toContain("rs-trend-1");
@@ -333,6 +333,151 @@ test("hides MCP setup prompts once at least one external AI client is configured
     render(<AutoResearch {...makeContext()} />);
     expect(await screen.findByRole("button", { name: "新建课题" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "MCP 接入设置" })).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("starts and stops headless CLI runners and opens Antigravity IDE directly from AI topics", async () => {
+  const now = BigInt(Date.now());
+  const topic = create(ResearchSessionSummarySchema, {
+    id: "rs-launch-1",
+    title: "黑色系展期动量",
+    goal: "测试一键启动",
+    datasetVersion: "abcdef1234567890",
+    holdoutBegin: "2026-01-20",
+    trialBudget: 40,
+    trialsUsed: 0,
+    status: "active",
+    createdMs: now,
+    updatedMs: now,
+  });
+
+  const runners = [
+    {
+      id: "claude" as const,
+      name: "Claude Code",
+      mode: "headless" as const,
+      available: true,
+      mcpConfigured: true,
+      executable: "/usr/local/bin/claude",
+    },
+    {
+      id: "antigravity-ide" as const,
+      name: "Antigravity IDE",
+      mode: "ide" as const,
+      available: true,
+      mcpConfigured: true,
+      executable: "/usr/local/bin/antigravity-ide",
+    },
+  ];
+  let currentRuns: Array<{
+    topicId: string;
+    runnerId: "claude" | "antigravity-ide";
+    runnerName: string;
+    mode: "headless" | "ide";
+    state: "running" | "stopped" | "opened";
+    pid: number;
+    startedMs: number;
+    finishedMs: number;
+    exitCode: number | null;
+    logPath: string;
+    lastLine: string;
+    error: string;
+  }> = [];
+
+  const aiState = vi.fn().mockImplementation(async () => ({ runners, runs: currentRuns }));
+  const aiStart = vi.fn().mockImplementation(async params => {
+    const picked = runners.find(r => r.id === params.runnerId) ?? runners[0];
+    const started = {
+      topicId: params.topic.id,
+      runnerId: picked.id,
+      runnerName: picked.name,
+      mode: picked.mode,
+      state: picked.mode === "ide" ? ("opened" as const) : ("running" as const),
+      pid: 4242,
+      startedMs: Date.now(),
+      finishedMs: 0,
+      exitCode: null,
+      logPath: picked.mode === "headless" ? "/tmp/ai.log" : "",
+      lastLine: picked.mode === "headless" ? "thinker-1 connected" : "",
+      error: "",
+    };
+    currentRuns = [started];
+    return { runners, runs: currentRuns, started };
+  });
+  const aiStop = vi.fn().mockImplementation(async () => {
+    currentRuns = currentRuns.map(r => ({ ...r, state: "stopped" as const }));
+    return { runners, runs: currentRuns };
+  });
+  const openLogs = vi.fn().mockResolvedValue(undefined);
+
+  vi.mocked(lab).mockReset();
+  vi.mocked(lab).mockImplementation(async operation => {
+    if (operation?.case === "listResearchSessions") {
+      return create(ResearchSessionsSchema, { sessions: [topic] }) as never;
+    }
+    if (operation?.case === "getResearchSession") {
+      return create(ResearchSessionDetailSchema, { session: topic }) as never;
+    }
+    throw new Error(`unexpected call: ${String(operation?.case)}`);
+  });
+
+  vi.stubGlobal("asterionDesktop", {
+    mcpStatus: vi.fn().mockResolvedValue([
+      {
+        id: "antigravity",
+        name: "Antigravity",
+        configPath: "/home/test/.gemini/config/mcp_config.json",
+        detected: true,
+        state: "configured",
+        error: "",
+      },
+    ]),
+    aiState,
+    aiStart,
+    aiStop,
+    openLogs,
+  });
+
+  try {
+    render(<AutoResearch {...makeContext()} />);
+
+    // Topic list shows one-click Start instead of Copy
+    const startBtn = await screen.findByRole("button", { name: "启动" });
+    fireEvent.click(startBtn);
+    await waitFor(() =>
+      expect(aiStart).toHaveBeenCalledWith(
+        expect.objectContaining({
+          runnerId: "claude",
+          topic: expect.objectContaining({ id: "rs-launch-1" }),
+        }),
+      ),
+    );
+
+    // Row transitions to live Stop action while running
+    expect(await screen.findByRole("button", { name: "停止" })).toBeTruthy();
+
+    // Open topic detail: shows live runner strip + Logs + Stop button
+    fireEvent.click(screen.getByText("黑色系展期动量"));
+    expect(await screen.findByText(/Claude Code · PID 4242/)).toBeTruthy();
+    expect(screen.getByText("thinker-1 connected")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "日志" }));
+    expect(openLogs).toHaveBeenCalledOnce();
+
+    fireEvent.click(screen.getByRole("button", { name: "停止" }));
+    await waitFor(() => expect(aiStop).toHaveBeenCalledWith("rs-launch-1"));
+
+    // Switch launcher to Antigravity IDE and launch in one click
+    const launcherSelect = await screen.findByLabelText("AI 启动器");
+    fireEvent.change(launcherSelect, { target: { value: "antigravity-ide" } });
+    fireEvent.click(screen.getByRole("button", { name: "打开 IDE" }));
+    await waitFor(() =>
+      expect(aiStart).toHaveBeenLastCalledWith(
+        expect.objectContaining({ runnerId: "antigravity-ide" }),
+      ),
+    );
+    expect(await screen.findByText("已打开 Antigravity IDE 并复制课题指令")).toBeTruthy();
   } finally {
     vi.unstubAllGlobals();
   }

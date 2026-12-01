@@ -1,5 +1,6 @@
 const {
   app,
+  clipboard,
   crashReporter,
   BrowserWindow,
   dialog,
@@ -19,6 +20,7 @@ const { diagnostics, processCrashReports } = require("./diagnostics.cjs");
 const { pathToFileURL } = require("node:url");
 const { labChannel } = require("./lab-channel.cjs");
 const mcpClients = require("./mcp-clients.cjs");
+const { createAiRunnerManager } = require("./ai-runner.cjs");
 const root = path.resolve(__dirname, "../../../..");
 const devUrl = !app.isPackaged ? process.env.ASTERION_DEV_URL : undefined;
 if (devUrl && !/^http:\/\/127\.0\.0\.1:\d+$/.test(devUrl))
@@ -77,7 +79,7 @@ crashReporter.start({
   uploadToServer: false,
   globalExtra: { version: product.version, commit: product.commit },
 });
-let main, settings, native, lab;
+let main, settings, native, lab, aiRunner;
 let sleepBlockerId = null;
 let quitting = false;
 let forceQuit = false;
@@ -96,6 +98,11 @@ function shutdownHost() {
   hostStopped = true;
   setPreventSleep(false);
   crashParsing.abort();
+  try {
+    aiRunner?.stopAll();
+  } catch {
+    // Stopping external runners during exit must not mask quit completion.
+  }
   try {
     lab?.close();
   } catch {
@@ -434,6 +441,55 @@ app
         throw new Error("Invalid MCP configuration request");
       }
       return mcpClients.configureClient(clientId, action, await mcpRuntimeOptions());
+    });
+    aiRunner = createAiRunnerManager({
+      clipboardWrite: text => clipboard.writeText(text),
+    });
+    const readMcpStatusesSafe = async () => {
+      try {
+        return mcpClients.listClientStatuses(await mcpRuntimeOptions());
+      } catch {
+        return [];
+      }
+    };
+    ipcMain.handle("asterion:ai-state", async event => {
+      authorized(event);
+      return aiRunner.state(await readMcpStatusesSafe());
+    });
+    ipcMain.handle("asterion:ai-start", async (event, params) => {
+      authorized(event);
+      if (!params || typeof params !== "object") {
+        throw new Error("Invalid AI launch request");
+      }
+      const runtime = await mcpRuntimeOptions();
+      const snapshotReply = JSON.parse(
+        await native.request(
+          JSON.stringify({ version: 1, method: "runtime.snapshot", params: {} }),
+        ),
+      );
+      if (snapshotReply.error) throw new Error(snapshotReply.error.message);
+      const researchDirectory = snapshotReply.result?.research_directory || "";
+      const logDirectory = snapshotReply.result?.diagnostics?.log_directory || logs;
+      const mcpStatuses = mcpClients.listClientStatuses(runtime);
+      const started = await aiRunner.start({
+        topic: params.topic,
+        runnerId: typeof params.runnerId === "string" ? params.runnerId : "",
+        pythonExecutable: runtime.pythonExecutable,
+        asterionRoot: runtime.asterionRoot,
+        researchDirectory,
+        logDirectory,
+        locale: typeof params.locale === "string" ? params.locale : app.getLocale(),
+        mcpStatuses,
+      });
+      return { ...aiRunner.state(mcpStatuses), started };
+    });
+    ipcMain.handle("asterion:ai-stop", async (event, topicId) => {
+      authorized(event);
+      if (typeof topicId !== "string" || !topicId.trim()) {
+        throw new Error("Invalid AI stop request");
+      }
+      aiRunner.stop(topicId);
+      return aiRunner.state(await readMcpStatusesSafe());
     });
     ipcMain.handle("asterion:close", event => authorized(event).close());
     ipcMain.handle("asterion:title", (event, title) => {
