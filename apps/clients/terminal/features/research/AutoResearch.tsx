@@ -945,17 +945,10 @@ export function AutoResearch(context: TerminalContext) {
                   const rejected = item.stageCounts.rejected ?? 0;
                   return (
                     <tr key={item.id} className="auto-hyp-row" onClick={() => openTopic(item.id)}>
-                      <td>
-                        <div className="auto-topic-cell">
-                          <div className="auto-topic-row-head">
-                            <span className="auto-hyp-title">{item.title}</span>
-                            <span className="auto-topic-id">{item.id}</span>
-                          </div>
-                          {item.goal && (
-                            <span className="auto-topic-goal" title={item.goal}>
-                              {item.goal}
-                            </span>
-                          )}
+                      <td title={item.goal || undefined}>
+                        <div className="auto-topic-row-head">
+                          <span className="auto-hyp-title">{item.title}</span>
+                          <span className="auto-topic-id">{item.id}</span>
                         </div>
                       </td>
                       <td>

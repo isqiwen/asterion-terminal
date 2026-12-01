@@ -74,18 +74,12 @@
   background: var(--line);
 }
 
-.auto-topic-cell {
-  display: grid;
-  gap: 2px;
-  min-width: 220px;
-  max-width: 520px;
-}
-
 .auto-topic-row-head {
   display: flex;
   align-items: baseline;
   gap: 8px;
-  min-width: 0;
+  min-width: 200px;
+  max-width: 480px;
 }
 
 .auto-topic-row-head .auto-hyp-title {
@@ -96,15 +90,6 @@
 
 .auto-topic-row-head .auto-topic-id {
   flex-shrink: 0;
-}
-
-.auto-topic-goal {
-  color: var(--muted);
-  font-size: var(--font-size-xs);
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .auto-status-cell {
