@@ -350,6 +350,24 @@ class ResearchLedger:
                         now,
                     ),
                 )
+                self.db.execute(
+                    """
+                    insert into events
+                        (session_id, hypothesis_id, seat, kind, summary, detail,
+                         run_id, factor_id, sweep_id, accepted, time_ms)
+                    values (?, ?, 'thinker', 'hub', ?, ?, ?, ?, ?, null, ?)
+                    """,
+                    (
+                        session_id,
+                        hid,
+                        f"{hid} → proposed: {clean_title}",
+                        json.dumps({"stage": "proposed"}, ensure_ascii=False),
+                        str(run_id or "").strip(),
+                        str(factor_id or "").strip(),
+                        str(sweep_id or "").strip(),
+                        now,
+                    ),
+                )
             else:
                 if existing["session_id"] != session_id:
                     raise ValueError(f"hypothesis {hid} belongs to another session")
@@ -428,7 +446,7 @@ class ResearchLedger:
         stage: str,
         verdict_reason: str = "",
         failure_tags: list[str] | None = None,
-        seat: str = "thinker-1",
+        seat: str = "thinker",
     ) -> dict:
         if stage not in STAGES:
             raise ValueError(f"invalid stage: {stage!r}; expected one of {STAGES}")
@@ -488,7 +506,7 @@ class ResearchLedger:
                 (
                     row["session_id"],
                     hypothesis_id,
-                    str(seat or "thinker-1").strip(),
+                    str(seat or "thinker").strip(),
                     summary,
                     json.dumps({"stage": stage, "failure_tags": next_tags}, ensure_ascii=False),
                     row["run_id"],

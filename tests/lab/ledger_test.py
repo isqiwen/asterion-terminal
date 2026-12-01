@@ -192,6 +192,15 @@ class LedgerAndRedTeamTest(unittest.TestCase):
             },
         )
         self.assertEqual(hyp["stage"], "proposed")
+        proposed_events = self._call("ledger_get_session", {"session_id": "rs-grave"})["events"]
+        self.assertTrue(
+            any(
+                ev["kind"] == "hub"
+                and ev["hypothesis_id"] == "H-carry-1"
+                and "proposed" in ev["summary"]
+                for ev in proposed_events
+            )
+        )
 
         # Cannot jump directly to candidate without passing Red-Team audit
         err = self._call_error(

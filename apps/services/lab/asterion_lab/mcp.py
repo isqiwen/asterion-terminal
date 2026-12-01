@@ -1265,7 +1265,7 @@ class LabMCPServer:
                 stage=str(args["stage"]),
                 verdict_reason=str(args.get("verdict_reason") or ""),
                 failure_tags=list(args.get("failure_tags") or []),
-                seat=str(args.get("seat") or "thinker-1"),
+                seat=str(args.get("seat") or "thinker"),
             )
 
         if name == "ledger_post_event":
