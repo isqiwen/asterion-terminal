@@ -431,7 +431,7 @@
   }
 }
 
-/* Live Fleet Constellation */
+/* Live Fleet Constellation — elevated LAB core + upper active band + full-width bottom shelf */
 .auto-stage-wrap {
   flex-shrink: 0;
   padding: var(--space-3) var(--space-page);
@@ -442,63 +442,34 @@
 .auto-constellation {
   position: relative;
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 34px;
   border: 1px solid var(--line);
   border-radius: 10px;
   padding: var(--space-4) var(--space-5);
   background:
-    radial-gradient(rgb(255 255 255 / 4%) 1px, transparent 1px),
+    radial-gradient(rgb(255 255 255 / 3.5%) 1px, transparent 1px),
     radial-gradient(
-      circle at 50% 50%,
-      color-mix(in oklab, var(--panel) 92%, var(--accent) 4%),
-      var(--pane) 76%
-    );
+      ellipse 42% 55% at 50% 28%,
+      color-mix(in oklab, var(--accent) 8%, transparent),
+      transparent 72%
+    ),
+    var(--pane);
   background-size:
-    22px 22px,
+    20px 20px,
+    100% 100%,
     100% 100%;
-  --cluster-thinker: #f5b546;
-  --cluster-barrier: #38d6f2;
-  --cluster-builder: #34d399;
-  --cluster-red_team: #f87171;
+  --tone-thinker: #e8b349;
+  --tone-barrier: #38d6f2;
+  --tone-builder: #34d399;
+  --tone-red_team: #f87171;
+  --tone-candidate: #34d399;
+  --tone-rejected: #c0848a;
 }
 
-.auto-constellation-halos {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  z-index: 0;
-}
-
-.auto-halo {
-  position: absolute;
-  width: 340px;
-  height: 220px;
-  border-radius: 50%;
-  filter: blur(56px);
-  opacity: 0.12;
-}
-
-.auto-halo[data-cluster="thinker"] {
-  top: -40px;
-  left: 6%;
-  background: var(--cluster-thinker);
-}
-
-.auto-halo[data-cluster="barrier"] {
-  top: -40px;
-  right: 6%;
-  background: var(--cluster-barrier);
-}
-
-.auto-halo[data-cluster="builder"] {
-  bottom: -50px;
-  left: 6%;
-  background: var(--cluster-builder);
-}
-
-.auto-halo[data-cluster="red_team"] {
-  bottom: -50px;
-  right: 6%;
-  background: var(--cluster-red_team);
+.auto-constellation[data-empty="true"] {
+  padding: var(--space-5);
 }
 
 .auto-constellation-svg {
@@ -510,46 +481,53 @@
   z-index: 1;
 }
 
-.auto-ray-group[data-cluster="thinker"] {
-  --ray-color: var(--cluster-thinker);
+.auto-ray-group[data-tone="thinker"] {
+  --ray-color: var(--tone-thinker);
 }
-
-.auto-ray-group[data-cluster="barrier"] {
-  --ray-color: var(--cluster-barrier);
+.auto-ray-group[data-tone="barrier"] {
+  --ray-color: var(--tone-barrier);
 }
-
-.auto-ray-group[data-cluster="builder"] {
-  --ray-color: var(--cluster-builder);
+.auto-ray-group[data-tone="builder"] {
+  --ray-color: var(--tone-builder);
 }
-
-.auto-ray-group[data-cluster="red_team"] {
-  --ray-color: var(--cluster-red_team);
+.auto-ray-group[data-tone="red_team"] {
+  --ray-color: var(--tone-red_team);
+}
+.auto-ray-group[data-tone="candidate"] {
+  --ray-color: var(--tone-candidate);
+}
+.auto-ray-group[data-tone="rejected"] {
+  --ray-color: var(--tone-rejected);
 }
 
 .auto-ray-line {
   fill: none;
   stroke: var(--ray-color);
   stroke-width: 1;
-  opacity: 0.28;
+  opacity: 0.34;
   transition:
-    opacity 180ms ease,
-    stroke-width 180ms ease;
+    opacity 160ms ease,
+    stroke-width 160ms ease;
+}
+
+.auto-ray-group[data-dimmed="true"] .auto-ray-line {
+  opacity: 0.16;
 }
 
 .auto-ray-group[data-active="true"] .auto-ray-line {
-  opacity: 0.56;
+  opacity: 0.62;
   stroke-width: 1.25;
 }
 
 .auto-ray-group[data-highlighted="true"] .auto-ray-line {
-  opacity: 0.95;
+  opacity: 0.96;
   stroke-width: 1.75;
 }
 
 .auto-ray-flow {
   fill: none;
   stroke: var(--ray-color);
-  stroke-width: 1.75;
+  stroke-width: 1.65;
   stroke-linecap: round;
   stroke-dasharray: 4 16;
   opacity: 0.85;
@@ -558,7 +536,7 @@
 
 .auto-ray-anchor {
   fill: var(--ray-color);
-  opacity: 0.55;
+  opacity: 0.65;
 }
 
 .auto-ray-group[data-active="true"] .auto-ray-anchor,
@@ -568,7 +546,7 @@
 
 .auto-ray-bead {
   fill: var(--ray-color);
-  filter: drop-shadow(0 0 5px var(--ray-color));
+  filter: drop-shadow(0 0 4px var(--ray-color));
 }
 
 @keyframes auto-ray-travel {
@@ -580,131 +558,204 @@
   }
 }
 
-.auto-constellation-grid {
+/* Upper active band */
+.auto-stage-upper {
   position: relative;
   z-index: 2;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 232px minmax(0, 1fr);
-  align-items: stretch;
+  grid-template-columns: minmax(0, 1fr) 240px minmax(0, 1fr);
+  align-items: center;
   gap: var(--space-5);
-  min-height: 280px;
+  min-height: 138px;
 }
 
-.auto-constellation-col {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: var(--space-4);
-  min-width: 0;
-}
-
-.auto-cluster {
+.auto-band-side {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
   min-width: 0;
 }
 
-.auto-cluster[data-cluster="thinker"] {
-  --cluster-color: var(--cluster-thinker);
+.auto-band-side[data-side="left"] {
+  align-items: flex-end;
 }
 
-.auto-cluster[data-cluster="barrier"] {
-  --cluster-color: var(--cluster-barrier);
+.auto-band-side[data-side="right"] {
+  align-items: flex-start;
 }
 
-.auto-cluster[data-cluster="builder"] {
-  --cluster-color: var(--cluster-builder);
+.auto-side-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(300px, 100%);
 }
 
-.auto-cluster[data-cluster="red_team"] {
-  --cluster-color: var(--cluster-red_team);
-}
-
-.auto-cluster-head {
+.auto-zone-label {
   display: inline-flex;
   align-items: center;
-  align-self: flex-start;
-  gap: 8px;
-  padding: 2px 8px 2px 4px;
-  border: 1px solid transparent;
+  gap: 7px;
+  padding: 2px 6px;
   border-radius: var(--control-radius);
-  background: transparent;
+  background: color-mix(in oklab, var(--pane) 82%, transparent);
+}
+
+.auto-zone-btn {
+  border: 1px solid transparent;
   cursor: pointer;
 }
 
-.auto-cluster-head:hover {
+.auto-zone-btn:hover {
   background: var(--hover);
 }
 
-.auto-cluster-head[aria-pressed="true"] {
-  border-color: color-mix(in oklab, var(--cluster-color) 45%, transparent);
-  background: color-mix(in oklab, var(--cluster-color) 12%, transparent);
+.auto-zone-btn[aria-pressed="true"] {
+  border-color: var(--accent-line);
+  background: var(--accent-surface);
 }
 
-.auto-cluster-code {
-  color: var(--cluster-color);
-  font-family: var(--font-terminal);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.09em;
-}
-
-.auto-cluster-label {
+.auto-zone-code {
   color: var(--muted);
-  font-size: var(--font-size-xs);
+  font-family: var(--font-terminal);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
 }
 
-.auto-cluster-count {
+.auto-zone-title {
+  color: var(--text);
+  font-size: var(--font-size-xs);
+  font-weight: 500;
+}
+
+.auto-zone-count {
   padding: 0 6px;
   border-radius: 999px;
-  background: color-mix(in oklab, var(--panel) 85%, var(--cluster-color) 15%);
+  background: var(--field);
   color: var(--text-strong);
   font-family: var(--font-terminal);
   font-size: 10px;
   font-variant-numeric: tabular-nums;
 }
 
-.auto-cluster-nodes {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(172px, 1fr));
-  gap: 8px;
+/* Full-width bottom results shelf */
+.auto-shelf {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
   min-width: 0;
 }
 
+.auto-shelf-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 2px 10px;
+  align-self: center;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--pane) 92%, transparent);
+}
+
+.auto-shelf-pill {
+  padding: 1px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--muted);
+  font-family: var(--font-terminal);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.auto-shelf-pill:hover {
+  color: var(--text-strong);
+  border-color: var(--line-strong);
+}
+
+.auto-shelf-pill[data-tone="candidate"][aria-pressed="true"] {
+  border-color: color-mix(in oklab, var(--success) 55%, transparent);
+  color: var(--success);
+}
+
+.auto-shelf-pill[data-tone="rejected"][aria-pressed="true"] {
+  border-color: color-mix(in oklab, var(--danger) 55%, transparent);
+  color: var(--danger);
+}
+
+.auto-shelf-grid {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.auto-shelf-grid > .auto-node-card,
+.auto-shelf-grid > .auto-cluster-more {
+  flex: 1 1 190px;
+  max-width: 244px;
+}
+
+/* Crisp opaque floating node cards so rays never bleed through */
 .auto-node-card {
+  --node-color: var(--accent);
   display: flex;
   flex-direction: column;
   align-items: stretch;
   gap: 4px;
   min-width: 0;
-  padding: 8px 10px;
-  border: 1px solid color-mix(in oklab, var(--line-strong) 80%, transparent);
+  padding: 8px 11px;
+  border: 1px solid var(--line-strong);
   border-radius: 7px;
-  background: color-mix(in oklab, var(--panel) 94%, transparent);
-  box-shadow: 0 4px 12px rgb(0 0 0 / 26%);
+  background: var(--panel);
+  box-shadow: 0 3px 10px rgb(0 0 0 / 30%);
   text-align: left;
   cursor: pointer;
   transition:
     border-color 140ms ease,
-    background 140ms ease;
+    box-shadow 140ms ease;
+}
+
+.auto-node-card[data-tone="thinker"] {
+  --node-color: var(--tone-thinker);
+}
+.auto-node-card[data-tone="barrier"] {
+  --node-color: var(--tone-barrier);
+}
+.auto-node-card[data-tone="builder"] {
+  --node-color: var(--tone-builder);
+}
+.auto-node-card[data-tone="red_team"] {
+  --node-color: var(--tone-red_team);
+}
+.auto-node-card[data-tone="candidate"] {
+  --node-color: var(--tone-candidate);
+}
+.auto-node-card[data-tone="rejected"] {
+  --node-color: var(--tone-rejected);
 }
 
 .auto-node-card[data-kind="seat"] {
   box-shadow:
-    inset 2.5px 0 0 var(--cluster-color),
-    0 4px 12px rgb(0 0 0 / 28%);
+    inset 2.5px 0 0 var(--node-color),
+    0 3px 10px rgb(0 0 0 / 32%);
 }
 
 .auto-node-card[data-active="true"] {
-  border-color: color-mix(in oklab, var(--cluster-color) 55%, var(--line));
-  background: color-mix(in oklab, var(--panel) 90%, var(--cluster-color) 8%);
+  border-color: color-mix(in oklab, var(--node-color) 52%, var(--line));
 }
 
 .auto-node-card:hover,
 .auto-node-card[data-selected="true"] {
-  border-color: var(--cluster-color);
-  background: color-mix(in oklab, var(--panel) 86%, var(--cluster-color) 12%);
+  border-color: var(--node-color);
+  box-shadow:
+    0 0 0 1px color-mix(in oklab, var(--node-color) 35%, transparent),
+    0 4px 14px rgb(0 0 0 / 38%);
 }
 
 .auto-node-head {
@@ -734,13 +785,13 @@
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--cluster-color);
-  opacity: 0.45;
+  background: var(--node-color);
+  opacity: 0.5;
 }
 
 .auto-node-dot[data-active="true"] {
   opacity: 1;
-  box-shadow: 0 0 8px var(--cluster-color);
+  box-shadow: 0 0 7px var(--node-color);
 }
 
 .auto-node-badge {
@@ -751,16 +802,17 @@
   white-space: nowrap;
 }
 
-.auto-node-badge[data-tone="ok"] {
+.auto-node-badge[data-tone="candidate"] {
   color: var(--success);
 }
 
-.auto-node-badge[data-tone="danger"] {
+.auto-node-badge[data-tone="red_team"],
+.auto-node-badge[data-tone="rejected"] {
   color: var(--danger);
 }
 
-.auto-node-badge[data-tone="attention"] {
-  color: var(--cluster-color);
+.auto-node-badge[data-tone="barrier"] {
+  color: var(--accent);
 }
 
 .auto-node-sub {
@@ -776,11 +828,11 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 44px;
+  min-height: 46px;
   padding: 6px 10px;
   border: 1px dashed var(--line-strong);
   border-radius: 7px;
-  background: transparent;
+  background: var(--panel);
   color: var(--muted);
   font-family: var(--font-terminal);
   font-size: var(--font-size-xs);
@@ -788,18 +840,8 @@
 }
 
 .auto-cluster-more:hover {
-  border-color: var(--cluster-color);
+  border-color: var(--accent);
   color: var(--text-strong);
-}
-
-.auto-cluster-idle {
-  align-self: flex-start;
-  padding: 5px 10px;
-  border: 1px dashed color-mix(in oklab, var(--line-strong) 70%, transparent);
-  border-radius: 6px;
-  color: var(--muted);
-  font-family: var(--font-terminal);
-  font-size: 11px;
 }
 
 /* Central deterministic LAB Checker hub */
@@ -814,30 +856,30 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: var(--space-3);
+  gap: 10px;
 }
 
 .auto-core-orbit {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 112px;
-  height: 112px;
+  width: 106px;
+  height: 106px;
   border-radius: 50%;
-  border: 1px solid color-mix(in oklab, var(--line-strong) 75%, transparent);
+  border: 1px solid color-mix(in oklab, var(--line-strong) 80%, transparent);
   background: radial-gradient(
     circle,
-    color-mix(in oklab, var(--panel) 80%, transparent) 52%,
+    color-mix(in oklab, var(--panel) 85%, transparent) 52%,
     transparent 74%
   );
-  box-shadow: 0 0 0 10px color-mix(in oklab, var(--line) 35%, transparent);
+  box-shadow: 0 0 0 9px color-mix(in oklab, var(--line) 32%, transparent);
 }
 
 .auto-core-orbit[data-active="true"] {
   border-color: color-mix(in oklab, var(--accent) 55%, transparent);
   box-shadow:
-    0 0 0 10px color-mix(in oklab, var(--accent) 10%, transparent),
-    0 0 28px color-mix(in oklab, var(--accent) 18%, transparent);
+    0 0 0 9px color-mix(in oklab, var(--accent) 9%, transparent),
+    0 0 26px color-mix(in oklab, var(--accent) 16%, transparent);
 }
 
 .auto-core-ring {
@@ -845,13 +887,13 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  width: 78px;
-  height: 78px;
+  width: 74px;
+  height: 74px;
   border-radius: 50%;
   border: 1.5px solid var(--line-strong);
   background: #080b10;
   box-shadow:
-    0 6px 20px rgb(0 0 0 / 55%),
+    0 6px 18px rgb(0 0 0 / 55%),
     inset 0 0 14px rgb(255 255 255 / 4%);
 }
 
@@ -859,7 +901,7 @@
   border-color: var(--accent);
   box-shadow:
     var(--accent-glow),
-    0 6px 20px rgb(0 0 0 / 55%),
+    0 6px 18px rgb(0 0 0 / 55%),
     inset 0 0 16px rgb(56 214 242 / 14%);
 }
 
@@ -884,7 +926,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  max-width: 224px;
+  max-width: 232px;
   padding: 3px 10px;
   border: 1px solid var(--line-strong);
   border-radius: 999px;
@@ -907,6 +949,11 @@
 .auto-core-verdict[data-accepted="false"] {
   border-color: color-mix(in oklab, var(--danger) 50%, transparent);
   color: var(--danger);
+}
+
+.auto-core-idle {
+  color: var(--muted);
+  font-size: var(--font-size-xs);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1227,14 +1274,24 @@
   .auto-constellation-svg {
     display: none;
   }
-  .auto-constellation-grid {
+  .auto-stage-upper {
     grid-template-columns: minmax(0, 1fr);
     min-height: 0;
     gap: var(--space-3);
   }
+  .auto-band-side[data-side="left"],
+  .auto-band-side[data-side="right"] {
+    align-items: stretch;
+  }
+  .auto-side-stack {
+    width: 100%;
+  }
   .auto-core-column {
     order: -1;
-    padding-bottom: var(--space-2);
+  }
+  .auto-shelf-grid > .auto-node-card,
+  .auto-shelf-grid > .auto-cluster-more {
+    max-width: none;
   }
   .auto-deck {
     grid-template-columns: minmax(0, 1fr);

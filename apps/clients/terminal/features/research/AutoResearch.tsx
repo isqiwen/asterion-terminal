@@ -766,7 +766,7 @@ export function AutoResearch(context: TerminalContext) {
     }
   };
 
-  const toggleFunnelStage = (stage: StageKey) => {
+  const toggleFunnelStage = (stage: StageFilter) => {
     setStageFilter(prev => (prev === stage ? "all" : stage));
   };
 

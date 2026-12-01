@@ -10,44 +10,39 @@ import { type MessageValues, translate } from "../../src/i18n";
 const t = (key: string, values?: MessageValues) =>
   translate("asterion.terminal.research", key, values);
 
-type ClusterKey = "thinker" | "barrier" | "builder" | "red_team";
-
-interface ClusterDef {
-  key: ClusterKey;
-  code: string;
-  label: string;
-  side: "left" | "right";
-  stages: string[];
-  roles: string[];
-  filterStage: "proposed" | "screening" | "building" | "rejected";
-}
+type RayTone = "thinker" | "barrier" | "builder" | "red_team" | "candidate" | "rejected";
+type ZoneSide = "left" | "right" | "bottom";
 
 interface NodeItem {
   id: string;
   kind: "seat" | "hypothesis";
-  cluster: ClusterKey;
+  zone: ZoneSide;
+  tone: RayTone;
   title: string;
   subtitle: string;
-  badge?: string;
+  badge: string;
   active: boolean;
-  tone?: "ok" | "danger" | "attention";
   hypothesisId?: string;
   selected: boolean;
+  tooltip: string;
 }
 
 interface RayGeometry {
   id: string;
-  cluster: ClusterKey;
+  tone: RayTone;
   d: string;
-  midX: number;
-  midY: number;
+  beadX: number;
+  beadY: number;
   endX: number;
   endY: number;
   active: boolean;
   highlighted: boolean;
+  dimmed: boolean;
 }
 
-const MAX_NODES_PER_CLUSTER = 6;
+const MAX_SEATS = 4;
+const MAX_INFLIGHT = 4;
+const MAX_SHELF = 10;
 
 function formatRelative(ms: bigint): string {
   const n = Number(ms);
@@ -58,19 +53,6 @@ function formatRelative(ms: bigint): string {
   if (min < 60) return t("{n}m 前", { n: min });
   const hr = Math.floor(min / 60);
   return t("{n}h 前", { n: hr });
-}
-
-function compactMetricsLine(metrics: Record<string, number>, fallback: string): string {
-  const parts: string[] = [];
-  if (typeof metrics.dsr === "number") parts.push(`DSR ${metrics.dsr.toFixed(2)}`);
-  if (typeof metrics.sharpe === "number") parts.push(`SR ${metrics.sharpe.toFixed(2)}`);
-  if (typeof metrics.oos_sharpe === "number") parts.push(`OOS ${metrics.oos_sharpe.toFixed(2)}`);
-  if (typeof metrics.icir === "number") parts.push(`ICIR ${metrics.icir.toFixed(2)}`);
-  if (typeof metrics.total_return === "number")
-    parts.push(`RET ${(metrics.total_return * 100).toFixed(1)}%`);
-  if (typeof metrics.max_drawdown === "number")
-    parts.push(`DD ${(metrics.max_drawdown * 100).toFixed(1)}%`);
-  return parts.length > 0 ? parts.slice(0, 2).join(" · ") : fallback;
 }
 
 function stageShortLabel(stage: string): string {
@@ -92,37 +74,52 @@ function stageShortLabel(stage: string): string {
   }
 }
 
-function rayBoxAnchor(
-  cx: number,
-  cy: number,
-  rect: { left: number; right: number; top: number; bottom: number },
-): { x: number; y: number } {
-  const nx = (rect.left + rect.right) / 2;
-  const ny = (rect.top + rect.bottom) / 2;
-  const dx = nx - cx;
-  const dy = ny - cy;
-  const hw = Math.max(1, (rect.right - rect.left) / 2);
-  const hh = Math.max(1, (rect.bottom - rect.top) / 2);
-  const scale = Math.max(Math.abs(dx) / hw, Math.abs(dy) / hh, 1);
-  return {
-    x: nx - dx / scale,
-    y: ny - dy / scale,
-  };
-}
-
-function classifySeat(seat: ResearchSeat): ClusterKey {
-  const role = seat.role.toLowerCase();
-  if (role.includes("red")) return "red_team";
-  if (role.includes("barrier") || role.includes("screen")) return "barrier";
-  if (role.includes("build") || role.includes("strat")) return "builder";
+function seatTone(role: string): RayTone {
+  const lower = role.toLowerCase();
+  if (lower.includes("red")) return "red_team";
+  if (lower.includes("barrier") || lower.includes("screen")) return "barrier";
+  if (lower.includes("build") || lower.includes("strat")) return "builder";
   return "thinker";
 }
 
-function classifyHypothesis(h: ResearchHypothesis): ClusterKey {
-  if (h.stage === "screening") return "barrier";
-  if (h.stage === "building" || h.stage === "candidate") return "builder";
-  if (h.stage === "red_team" || h.stage === "rejected") return "red_team";
+function stageToneKey(stage: string): RayTone {
+  if (stage === "screening") return "barrier";
+  if (stage === "building") return "builder";
+  if (stage === "red_team") return "red_team";
+  if (stage === "candidate") return "candidate";
+  if (stage === "rejected") return "rejected";
   return "thinker";
+}
+
+function primaryMetricSummary(h: ResearchHypothesis): string {
+  const m = h.metrics;
+  const parts: string[] = [];
+  if (typeof m.dsr === "number") parts.push(`DSR ${m.dsr.toFixed(2)}`);
+  if (typeof m.sharpe === "number") parts.push(`SR ${m.sharpe.toFixed(2)}`);
+  else if (typeof m.icir === "number") parts.push(`ICIR ${m.icir.toFixed(2)}`);
+  if (typeof m.oos_sharpe === "number" && parts.length < 2) {
+    parts.push(`OOS ${m.oos_sharpe.toFixed(2)}`);
+  } else if (typeof m.total_return === "number" && parts.length < 2) {
+    parts.push(`RET ${(m.total_return * 100).toFixed(1)}%`);
+  }
+  if (parts.length > 0) return parts.slice(0, 2).join(" · ");
+  if (h.family) return h.family;
+  return stageShortLabel(h.stage);
+}
+
+function shelfSubtitle(h: ResearchHypothesis): string {
+  const m = h.metrics;
+  if (h.stage === "candidate") {
+    return primaryMetricSummary(h);
+  }
+  if (typeof m.sharpe === "number") {
+    return `SR ${m.sharpe.toFixed(2)}${typeof m.oos_sharpe === "number" ? ` · OOS ${m.oos_sharpe.toFixed(2)}` : ""}`;
+  }
+  if (typeof m.icir === "number") {
+    return `ICIR ${m.icir.toFixed(2)}`;
+  }
+  if (h.family) return h.family;
+  return t("墓地");
 }
 
 export function FleetConstellation({
@@ -145,7 +142,7 @@ export function FleetConstellation({
   selectedHypId: string;
   stageFilter: string;
   onSelectHypothesis: (id: string) => void;
-  onSelectClusterStage: (stage: "proposed" | "screening" | "building" | "rejected") => void;
+  onSelectClusterStage: (stage: "all" | "active" | "candidate" | "rejected") => void;
   onOpenCheckerArtifact: (ev: ResearchEvent) => void;
 }) {
   const stageRef = useRef<HTMLDivElement>(null);
@@ -155,127 +152,87 @@ export function FleetConstellation({
   const [canvasSize, setCanvasSize] = useState({ width: 0, height: 0 });
   const [rays, setRays] = useState<RayGeometry[]>([]);
 
-  const clusters: ClusterDef[] = useMemo(
-    () => [
-      {
-        key: "thinker",
-        code: "THINKER",
-        label: t("提案"),
-        side: "left",
-        stages: ["proposed"],
-        roles: ["thinker"],
-        filterStage: "proposed",
-      },
-      {
-        key: "barrier",
-        code: "BARRIER",
-        label: t("筛查"),
-        side: "right",
-        stages: ["screening"],
-        roles: ["barrier"],
-        filterStage: "screening",
-      },
-      {
-        key: "builder",
-        code: "BUILDER",
-        label: `${t("构建")} / ${t("候选")}`,
-        side: "left",
-        stages: ["building", "candidate"],
-        roles: ["builder"],
-        filterStage: "building",
-      },
-      {
-        key: "red_team",
-        code: "RED TEAM",
-        label: `${t("红队")} / ${t("墓地")}`,
-        side: "right",
-        stages: ["red_team", "rejected"],
-        roles: ["red_team"],
-        filterStage: "rejected",
-      },
-    ],
-    [],
-  );
-
-  const clustered = useMemo(() => {
-    const map: Record<ClusterKey, { items: NodeItem[]; overflow: number; totalCount: number }> = {
-      thinker: { items: [], overflow: 0, totalCount: topic.stageCounts.proposed ?? 0 },
-      barrier: { items: [], overflow: 0, totalCount: topic.stageCounts.screening ?? 0 },
-      builder: {
-        items: [],
-        overflow: 0,
-        totalCount: (topic.stageCounts.building ?? 0) + (topic.stageCounts.candidate ?? 0),
-      },
-      red_team: {
-        items: [],
-        overflow: 0,
-        totalCount: (topic.stageCounts.red_team ?? 0) + (topic.stageCounts.rejected ?? 0),
-      },
-    };
-
-    const raw: Record<ClusterKey, NodeItem[]> = {
-      thinker: [],
-      barrier: [],
-      builder: [],
-      red_team: [],
-    };
-
-    for (const seat of seats) {
-      const key = classifySeat(seat);
-      const working = seat.state === "working";
-      raw[key].push({
-        id: `seat:${seat.seat}`,
-        kind: "seat",
-        cluster: key,
-        title: seat.seat,
-        subtitle: seat.hypothesisId
+  const { seatItems, inflightItems, shelfItems, shelfOverflow, candidateCount, rejectedCount } =
+    useMemo(() => {
+      const nextSeats: NodeItem[] = seats.slice(0, MAX_SEATS).map(seat => {
+        const working = seat.state === "working";
+        const sub = seat.hypothesisId
           ? `${seat.hypothesisId} · ${seat.task || seat.state}`
-          : seat.task || seat.state,
-        badge: seat.role.replace("_", " ").toUpperCase(),
-        active: working,
-        tone: working ? "attention" : undefined,
-        hypothesisId: seat.hypothesisId || undefined,
-        selected: Boolean(seat.hypothesisId && seat.hypothesisId === selectedHypId),
+          : seat.task || seat.state;
+        return {
+          id: `seat:${seat.seat}`,
+          kind: "seat",
+          zone: "left",
+          tone: seatTone(seat.role),
+          title: seat.seat,
+          subtitle: sub,
+          badge: seat.role.replace("_", " ").toUpperCase(),
+          active: working,
+          hypothesisId: seat.hypothesisId || undefined,
+          selected: Boolean(seat.hypothesisId && seat.hypothesisId === selectedHypId),
+          tooltip: `${seat.seat} (${seat.role}) — ${sub}`,
+        };
       });
-    }
 
-    for (const h of hypotheses) {
-      const key = classifyHypothesis(h);
-      const active =
-        h.stage === "screening" ||
-        h.stage === "building" ||
-        h.stage === "red_team" ||
-        h.id === latestChecker?.hypothesisId;
-      const metricsText = compactMetricsLine(h.metrics, h.family || stageShortLabel(h.stage));
-      raw[key].push({
+      const activeHyps: ResearchHypothesis[] = [];
+      const settledHyps: ResearchHypothesis[] = [];
+      for (const h of hypotheses) {
+        if (h.stage === "candidate" || h.stage === "rejected") settledHyps.push(h);
+        else activeHyps.push(h);
+      }
+      // Show candidates before rejected items on the bottom shelf so winners lead visually.
+      settledHyps.sort((a, b) => {
+        if (a.stage === b.stage) return 0;
+        return a.stage === "candidate" ? -1 : 1;
+      });
+
+      const nextInflight: NodeItem[] = activeHyps.slice(0, MAX_INFLIGHT).map(h => ({
         id: `hyp:${h.id}`,
         kind: "hypothesis",
-        cluster: key,
+        zone: "right",
+        tone: stageToneKey(h.stage),
         title: h.id,
-        subtitle:
-          h.family && metricsText !== h.family ? `${h.family} · ${metricsText}` : metricsText,
+        subtitle: primaryMetricSummary(h),
         badge: stageShortLabel(h.stage),
-        active,
-        tone: h.stage === "candidate" ? "ok" : h.stage === "rejected" ? "danger" : undefined,
+        active: h.stage !== "proposed" || h.id === latestChecker?.hypothesisId,
         hypothesisId: h.id,
         selected: h.id === selectedHypId,
-      });
-    }
+        tooltip: `${h.id}: ${h.title}`,
+      }));
 
-    for (const key of Object.keys(raw) as ClusterKey[]) {
-      const list = raw[key];
-      map[key].items = list.slice(0, MAX_NODES_PER_CLUSTER);
-      map[key].overflow = Math.max(0, list.length - MAX_NODES_PER_CLUSTER);
-    }
-    return map;
-  }, [topic.stageCounts, seats, hypotheses, latestChecker?.hypothesisId, selectedHypId]);
+      const nextShelf: NodeItem[] = settledHyps.slice(0, MAX_SHELF).map(h => ({
+        id: `hyp:${h.id}`,
+        kind: "hypothesis",
+        zone: "bottom",
+        tone: stageToneKey(h.stage),
+        title: h.id,
+        subtitle: shelfSubtitle(h),
+        badge: stageShortLabel(h.stage),
+        active: h.stage === "candidate" || h.id === latestChecker?.hypothesisId,
+        hypothesisId: h.id,
+        selected: h.id === selectedHypId,
+        tooltip: `${h.id}: ${h.title}${h.verdictReason ? ` — ${h.verdictReason}` : ""}`,
+      }));
+
+      return {
+        seatItems: nextSeats,
+        inflightItems: nextInflight,
+        shelfItems: nextShelf,
+        shelfOverflow: Math.max(0, settledHyps.length - MAX_SHELF),
+        candidateCount: topic.stageCounts.candidate ?? 0,
+        rejectedCount: topic.stageCounts.rejected ?? 0,
+      };
+    }, [seats, hypotheses, topic.stageCounts, latestChecker?.hypothesisId, selectedHypId]);
+
+  const allItems = useMemo(
+    () => [...seatItems, ...inflightItems, ...shelfItems],
+    [seatItems, inflightItems, shelfItems],
+  );
+  const hasAnyNodes = allItems.length > 0;
 
   const measureKey = useMemo(
-    () =>
-      Object.values(clustered)
-        .flatMap(group => group.items.map(item => `${item.id}:${item.active ? 1 : 0}`))
-        .join("|"),
-    [clustered],
+    () => allItems.map(item => `${item.id}:${item.zone}:${item.active ? 1 : 0}`).join("|"),
+    [allItems],
   );
 
   const recomputeRays = useRef<() => void>(() => {});
@@ -291,44 +248,64 @@ export function FleetConstellation({
     const cy = coreRect.top - stageRect.top + coreRect.height / 2;
     const coreRadius = coreRect.width / 2;
 
+    // Identify the topmost Y of bottom shelf cards so second-row rays soften cleanly behind row 1.
+    let minShelfTop = Infinity;
+    for (const item of shelfItems) {
+      const el = nodeRefs.current.get(item.id);
+      if (!el) continue;
+      const top = el.getBoundingClientRect().top - stageRect.top;
+      if (top < minShelfTop) minShelfTop = top;
+    }
+
     const nextRays: RayGeometry[] = [];
-    for (const cluster of clusters) {
-      for (const item of clustered[cluster.key].items) {
-        const el = nodeRefs.current.get(item.id);
-        if (!el) continue;
-        const rect = el.getBoundingClientRect();
-        const anchor = rayBoxAnchor(cx, cy, {
-          left: rect.left - stageRect.left,
-          right: rect.right - stageRect.left,
-          top: rect.top - stageRect.top,
-          bottom: rect.bottom - stageRect.top,
-        });
-        const endX = anchor.x;
-        const endY = anchor.y;
+    for (const item of allItems) {
+      const el = nodeRefs.current.get(item.id);
+      if (!el) continue;
+      const rect = el.getBoundingClientRect();
+      const left = rect.left - stageRect.left;
+      const right = rect.right - stageRect.left;
+      const top = rect.top - stageRect.top;
+      const bottom = rect.bottom - stageRect.top;
 
-        const dx = endX - cx;
-        const dy = endY - cy;
-        const dist = Math.hypot(dx, dy);
-        if (dist < coreRadius + 6) continue;
-
-        const startX = cx + (dx / dist) * coreRadius;
-        const startY = cy + (dy / dist) * coreRadius;
-        const midX = startX + (endX - startX) * 0.58;
-        const midY = startY + (endY - startY) * 0.58;
-        const d = `M ${startX.toFixed(1)} ${startY.toFixed(1)} L ${endX.toFixed(1)} ${endY.toFixed(1)}`;
-
-        nextRays.push({
-          id: item.id,
-          cluster: cluster.key,
-          d,
-          midX,
-          midY,
-          endX,
-          endY,
-          active: item.active,
-          highlighted: item.selected || hoveredId === item.id,
-        });
+      let endX: number;
+      let endY: number;
+      let dimmed = false;
+      if (item.zone === "left") {
+        endX = right;
+        endY = (top + bottom) / 2;
+      } else if (item.zone === "right") {
+        endX = left;
+        endY = (top + bottom) / 2;
+      } else {
+        endX = (left + right) / 2;
+        endY = top;
+        dimmed = top > minShelfTop + 24;
       }
+
+      const dx = endX - cx;
+      const dy = endY - cy;
+      const dist = Math.hypot(dx, dy);
+      if (dist < coreRadius + 8) continue;
+
+      const startX = cx + (dx / dist) * coreRadius;
+      const startY = cy + (dy / dist) * coreRadius;
+      const beadT = item.zone === "bottom" ? 0.64 : 0.55;
+      const beadX = startX + (endX - startX) * beadT;
+      const beadY = startY + (endY - startY) * beadT;
+      const d = `M ${startX.toFixed(1)} ${startY.toFixed(1)} L ${endX.toFixed(1)} ${endY.toFixed(1)}`;
+
+      nextRays.push({
+        id: item.id,
+        tone: item.tone,
+        d,
+        beadX,
+        beadY,
+        endX,
+        endY,
+        active: item.active,
+        highlighted: item.selected || hoveredId === item.id,
+        dimmed,
+      });
     }
 
     setCanvasSize({ width: stageRect.width, height: stageRect.height });
@@ -352,100 +329,48 @@ export function FleetConstellation({
     else nodeRefs.current.delete(id);
   };
 
-  const renderCluster = (def: ClusterDef) => {
-    const group = clustered[def.key];
-    const pressed = stageFilter === def.filterStage;
-    return (
-      <div
-        key={def.key}
-        className="auto-cluster"
-        data-cluster={def.key}
-        data-side={def.side}
-        aria-label={`${def.code} ${def.label}`}
-      >
-        <button
-          type="button"
-          className="auto-cluster-head"
-          aria-pressed={pressed}
-          onClick={() => onSelectClusterStage(def.filterStage)}
-        >
-          <span className="auto-cluster-code">{def.code}</span>
-          <span className="auto-cluster-label">{def.label}</span>
-          <span className="auto-cluster-count">{group.totalCount}</span>
-        </button>
-
-        {group.items.length > 0 ? (
-          <div className="auto-cluster-nodes">
-            {group.items.map(item => {
-              const clickable = Boolean(item.hypothesisId);
-              return (
-                <button
-                  key={item.id}
-                  ref={setNodeRef(item.id)}
-                  type="button"
-                  className="auto-node-card"
-                  data-cluster={def.key}
-                  data-kind={item.kind}
-                  data-active={item.active ? "true" : "false"}
-                  data-selected={item.selected ? "true" : "false"}
-                  data-tone={item.tone}
-                  onMouseEnter={() => setHoveredId(item.id)}
-                  onMouseLeave={() => setHoveredId("")}
-                  onClick={() => {
-                    if (clickable && item.hypothesisId) {
-                      onSelectHypothesis(item.hypothesisId);
-                    } else {
-                      onSelectClusterStage(def.filterStage);
-                    }
-                  }}
-                  title={`${item.title} — ${item.subtitle}`}
-                >
-                  <div className="auto-node-head">
-                    <span className="auto-node-title">
-                      <span
-                        className="auto-node-dot"
-                        data-cluster={def.key}
-                        data-active={item.active ? "true" : "false"}
-                      />
-                      {item.title}
-                    </span>
-                    {item.badge && (
-                      <span className="auto-node-badge" data-tone={item.tone}>
-                        {item.badge}
-                      </span>
-                    )}
-                  </div>
-                  <span className="auto-node-sub">{item.subtitle}</span>
-                </button>
-              );
-            })}
-            {group.overflow > 0 && (
-              <button
-                type="button"
-                className="auto-cluster-more"
-                onClick={() => onSelectClusterStage(def.filterStage)}
-              >
-                +{group.overflow}
-              </button>
-            )}
-          </div>
-        ) : (
-          <div className="auto-cluster-idle">{t("待命")}</div>
-        )}
+  const renderNode = (item: NodeItem) => (
+    <button
+      key={item.id}
+      ref={setNodeRef(item.id)}
+      type="button"
+      className="auto-node-card"
+      data-tone={item.tone}
+      data-kind={item.kind}
+      data-active={item.active ? "true" : "false"}
+      data-selected={item.selected ? "true" : "false"}
+      onMouseEnter={() => setHoveredId(item.id)}
+      onMouseLeave={() => setHoveredId("")}
+      onClick={() => {
+        if (item.hypothesisId) onSelectHypothesis(item.hypothesisId);
+      }}
+      title={item.tooltip}
+    >
+      <div className="auto-node-head">
+        <span className="auto-node-title">
+          <span
+            className="auto-node-dot"
+            data-tone={item.tone}
+            data-active={item.active ? "true" : "false"}
+          />
+          {item.title}
+        </span>
+        <span className="auto-node-badge" data-tone={item.tone}>
+          {item.badge}
+        </span>
       </div>
-    );
-  };
+      <span className="auto-node-sub">{item.subtitle}</span>
+    </button>
+  );
 
   return (
-    <div className="auto-constellation" ref={stageRef} aria-label={t("代理席位")}>
-      <div className="auto-constellation-halos" aria-hidden="true">
-        <span className="auto-halo" data-cluster="thinker" />
-        <span className="auto-halo" data-cluster="barrier" />
-        <span className="auto-halo" data-cluster="builder" />
-        <span className="auto-halo" data-cluster="red_team" />
-      </div>
-
-      {canvasSize.width > 0 && canvasSize.height > 0 && (
+    <div
+      className="auto-constellation"
+      data-empty={hasAnyNodes ? "false" : "true"}
+      ref={stageRef}
+      aria-label={t("代理席位")}
+    >
+      {canvasSize.width > 0 && canvasSize.height > 0 && rays.length > 0 && (
         <svg
           className="auto-constellation-svg"
           width={canvasSize.width}
@@ -457,23 +382,37 @@ export function FleetConstellation({
             <g
               key={ray.id}
               className="auto-ray-group"
-              data-cluster={ray.cluster}
+              data-tone={ray.tone}
               data-active={ray.active ? "true" : "false"}
               data-highlighted={ray.highlighted ? "true" : "false"}
+              data-dimmed={ray.dimmed ? "true" : "false"}
             >
               <path d={ray.d} className="auto-ray-line" />
-              {(ray.active || ray.highlighted) && <path d={ray.d} className="auto-ray-flow" />}
-              <circle cx={ray.endX} cy={ray.endY} r={2.5} className="auto-ray-anchor" />
-              {ray.active && <circle cx={ray.midX} cy={ray.midY} r={3} className="auto-ray-bead" />}
+              {(ray.active || ray.highlighted) && !ray.dimmed && (
+                <path d={ray.d} className="auto-ray-flow" />
+              )}
+              <circle cx={ray.endX} cy={ray.endY} r={2.2} className="auto-ray-anchor" />
+              {(ray.active || ray.highlighted) && !ray.dimmed && (
+                <circle cx={ray.beadX} cy={ray.beadY} r={2.8} className="auto-ray-bead" />
+              )}
             </g>
           ))}
         </svg>
       )}
 
-      <div className="auto-constellation-grid">
-        <div className="auto-constellation-col" data-side="left">
-          {renderCluster(clusters[0])}
-          {renderCluster(clusters[2])}
+      {/* Upper active band: Active Seats | Elevated LAB Core | In-flight Hypotheses */}
+      <div className="auto-stage-upper">
+        <div className="auto-band-side" data-side="left">
+          {seatItems.length > 0 && (
+            <>
+              <div className="auto-zone-label">
+                <span className="auto-zone-code">SEATS</span>
+                <span className="auto-zone-title">{t("活跃席位")}</span>
+                <span className="auto-zone-count">{seatItems.length}</span>
+              </div>
+              <div className="auto-side-stack">{seatItems.map(renderNode)}</div>
+            </>
+          )}
         </div>
 
         <div className="auto-core-column">
@@ -484,7 +423,7 @@ export function FleetConstellation({
                 <span className="auto-core-sub">CHECKER</span>
               </div>
             </div>
-            {latestChecker && (
+            {latestChecker ? (
               <button
                 type="button"
                 className="auto-core-verdict"
@@ -514,15 +453,72 @@ export function FleetConstellation({
                   latestChecker.seat}{" "}
                 · {formatRelative(latestChecker.timeMs)}
               </button>
-            )}
+            ) : !hasAnyNodes ? (
+              <span className="auto-core-idle">{t("等待外部 AI 接入")}</span>
+            ) : null}
           </div>
         </div>
 
-        <div className="auto-constellation-col" data-side="right">
-          {renderCluster(clusters[1])}
-          {renderCluster(clusters[3])}
+        <div className="auto-band-side" data-side="right">
+          {inflightItems.length > 0 && (
+            <>
+              <button
+                type="button"
+                className="auto-zone-label auto-zone-btn"
+                aria-pressed={stageFilter === "active"}
+                onClick={() => onSelectClusterStage(stageFilter === "active" ? "all" : "active")}
+              >
+                <span className="auto-zone-code">IN-FLIGHT</span>
+                <span className="auto-zone-title">{t("在研假设")}</span>
+                <span className="auto-zone-count">{inflightItems.length}</span>
+              </button>
+              <div className="auto-side-stack">{inflightItems.map(renderNode)}</div>
+            </>
+          )}
         </div>
       </div>
+
+      {/* Full-width bottom results library shelf (Candidates + Graveyard) */}
+      {shelfItems.length > 0 && (
+        <div className="auto-shelf">
+          <div className="auto-shelf-head">
+            <span className="auto-zone-code">RESULTS LIBRARY</span>
+            <span className="auto-zone-title">{t("研究结果库")}</span>
+            <button
+              type="button"
+              className="auto-shelf-pill"
+              data-tone="candidate"
+              aria-pressed={stageFilter === "candidate"}
+              onClick={() =>
+                onSelectClusterStage(stageFilter === "candidate" ? "all" : "candidate")
+              }
+            >
+              {t("候选")} {candidateCount}
+            </button>
+            <button
+              type="button"
+              className="auto-shelf-pill"
+              data-tone="rejected"
+              aria-pressed={stageFilter === "rejected"}
+              onClick={() => onSelectClusterStage(stageFilter === "rejected" ? "all" : "rejected")}
+            >
+              {t("墓地")} {rejectedCount}
+            </button>
+          </div>
+          <div className="auto-shelf-grid">
+            {shelfItems.map(renderNode)}
+            {shelfOverflow > 0 && (
+              <button
+                type="button"
+                className="auto-cluster-more"
+                onClick={() => onSelectClusterStage("rejected")}
+              >
+                +{shelfOverflow}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
