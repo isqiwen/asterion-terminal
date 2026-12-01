@@ -441,6 +441,7 @@ app
       }
       return mcpClients.configureClient(clientId, action, await mcpRuntimeOptions());
     });
+    const aiLogs = path.join(logs, "ai");
     aiRunner = createAiRunnerManager();
     const readMcpStatusesSafe = async () => {
       try {
@@ -473,7 +474,6 @@ app
       );
       if (snapshotReply.error) throw new Error(snapshotReply.error.message);
       const researchDirectory = snapshotReply.result?.research_directory || "";
-      const logDirectory = snapshotReply.result?.diagnostics?.log_directory || logs;
       const mcpStatuses = mcpClients.listClientStatuses(runtime);
       const started = await aiRunner.start({
         topic: params.topic,
@@ -482,7 +482,7 @@ app
         pythonExecutable: runtime.pythonExecutable,
         asterionRoot: runtime.asterionRoot,
         researchDirectory,
-        logDirectory,
+        logDirectory: aiLogs,
         locale: typeof params.locale === "string" ? params.locale : app.getLocale(),
         mcpStatuses,
       });
@@ -495,6 +495,19 @@ app
       }
       aiRunner.stop(topicId);
       return aiRunner.state(await readMcpStatusesSafe());
+    });
+    ipcMain.handle("asterion:ai-open-log", async (event, topicId) => {
+      authorized(event);
+      const logPath = typeof topicId === "string" ? aiRunner.logPathFor(topicId) : "";
+      const target =
+        logPath &&
+        path.dirname(path.resolve(logPath)) === path.resolve(aiLogs) &&
+        fs.existsSync(logPath)
+          ? logPath
+          : aiLogs;
+      fs.mkdirSync(aiLogs, { recursive: true, mode: 0o700 });
+      const failure = await shell.openPath(target);
+      if (failure) throw new Error(failure);
     });
     ipcMain.handle("asterion:close", event => authorized(event).close());
     ipcMain.handle("asterion:title", (event, title) => {

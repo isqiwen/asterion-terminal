@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld(
     aiModels: (runnerId, force) => ipcRenderer.invoke("asterion:ai-models", runnerId, force),
     aiStart: params => ipcRenderer.invoke("asterion:ai-start", params),
     aiStop: topicId => ipcRenderer.invoke("asterion:ai-stop", topicId),
+    aiOpenLog: topicId => ipcRenderer.invoke("asterion:ai-open-log", topicId),
     setTitle: title => ipcRenderer.invoke("asterion:title", title),
     close: () => ipcRenderer.invoke("asterion:close"),
   }),

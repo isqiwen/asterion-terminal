@@ -489,7 +489,9 @@ export function AutoResearch(context: TerminalContext) {
   const activeModel = activeRunnerId ? (preferences.aiModels?.[activeRunnerId] ?? "") : "";
   const canLaunchAi =
     typeof window.asterionDesktop?.aiStart === "function" && availableRunners.length > 0;
-  const canOpenLogs = typeof window.asterionDesktop?.openLogs === "function";
+  const canOpenLogs =
+    typeof window.asterionDesktop?.aiOpenLog === "function" ||
+    typeof window.asterionDesktop?.openLogs === "function";
 
   const ensureModels = useCallback((runnerId: AiRunnerId) => {
     const readModels = window.asterionDesktop?.aiModels;
@@ -1261,11 +1263,14 @@ export function AutoResearch(context: TerminalContext) {
                 <button
                   type="button"
                   className="lab-link"
-                  onClick={() =>
-                    void desktop()
-                      .openLogs()
-                      .catch(() => {})
-                  }
+                  onClick={() => {
+                    const bridge = desktop();
+                    const opener =
+                      typeof bridge.aiOpenLog === "function"
+                        ? () => bridge.aiOpenLog!(topicRun.topicId)
+                        : () => bridge.openLogs();
+                    void opener().catch(() => {});
+                  }}
                 >
                   {t("日志")}
                 </button>

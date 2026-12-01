@@ -416,6 +416,7 @@ test("starts and stops CLI runners with selected model and can restart completed
     currentRuns = currentRuns.map(r => ({ ...r, state: "stopped" as const }));
     return { runners, runs: currentRuns };
   });
+  const aiOpenLog = vi.fn().mockResolvedValue(undefined);
   const openLogs = vi.fn().mockResolvedValue(undefined);
 
   vi.mocked(lab).mockReset();
@@ -450,6 +451,7 @@ test("starts and stops CLI runners with selected model and can restart completed
     aiModels,
     aiStart,
     aiStop,
+    aiOpenLog,
     openLogs,
   });
 
@@ -487,7 +489,7 @@ test("starts and stops CLI runners with selected model and can restart completed
     expect(await screen.findByText(/Antigravity · gemini-4-neon-high · PID 4242/)).toBeTruthy();
     expect(screen.getByText("thinker-1 connected")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "日志" }));
-    expect(openLogs).toHaveBeenCalledOnce();
+    expect(aiOpenLog).toHaveBeenCalledWith("rs-launch-1");
 
     fireEvent.click(screen.getByRole("button", { name: "停止" }));
     await waitFor(() => expect(aiStop).toHaveBeenCalledWith("rs-launch-1"));

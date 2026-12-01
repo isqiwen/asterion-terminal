@@ -79,6 +79,7 @@ export interface DesktopBridge {
   aiModels?(runnerId: AiRunnerId, force?: boolean): Promise<AiModelOption[]>;
   aiStart?(params: AiStartRequest): Promise<AiStartResult>;
   aiStop?(topicId: string): Promise<AiRunnerState>;
+  aiOpenLog?(topicId: string): Promise<void>;
   setTitle(title: string): Promise<void>;
   close(): Promise<void>;
 }

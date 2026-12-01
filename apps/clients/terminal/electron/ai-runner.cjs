@@ -308,15 +308,6 @@ function serializeRun(entry) {
   };
 }
 
-function unlinkQuiet(filePath) {
-  if (!filePath) return;
-  try {
-    fs.unlinkSync(filePath);
-  } catch {
-    /* Temporary config file may already be gone. */
-  }
-}
-
 function createAiRunnerManager({
   spawnFn = childProcess.spawn,
   execFileFn = childProcess.execFile,
@@ -434,7 +425,6 @@ function createAiRunnerManager({
     const logPath = path.join(logsDir, `ai-${cleanTopic.id}-${startedMs}.log`);
     const logStream = fs.createWriteStream(logPath, { flags: "w", mode: 0o600 });
 
-    let tempConfigPath = "";
     let args;
     let sendPromptOnStdin = true;
 
@@ -448,56 +438,32 @@ function createAiRunnerManager({
           platform,
         });
       }
-      tempConfigPath = path.join(
-        logsDir,
-        `ai-agy-settings-${cleanTopic.id}-${process.pid}-${startedMs}.json`,
-      );
-      fs.writeFileSync(
-        tempConfigPath,
-        `${JSON.stringify(
-          {
-            permissions: {
-              allow: [`mcp(${mcpClients.SERVER_NAME}/*)`],
-              deny: ["command(*)", "read_url(*)", "execute_url(*)", "download_url(*)"],
-            },
-          },
-          null,
-          2,
-        )}\n`,
-        { encoding: "utf8", mode: 0o600 },
-      );
+      const settingsJson = JSON.stringify({
+        permissions: {
+          allow: [`mcp(${mcpClients.SERVER_NAME}/*)`],
+          deny: ["command(*)", "read_url(*)", "execute_url(*)", "download_url(*)"],
+        },
+      });
       args = [
         "-p",
         prompt,
-        "--mode",
-        "auto",
         "--sandbox",
         "--disable-slash-commands",
         "--settings",
-        tempConfigPath,
+        settingsJson,
         ...(cleanModel ? ["--model", cleanModel] : []),
       ];
       sendPromptOnStdin = false;
     } else if (runner.id === "claude") {
-      tempConfigPath = path.join(
-        logsDir,
-        `ai-mcp-${cleanTopic.id}-${process.pid}-${startedMs}.json`,
-      );
-      fs.writeFileSync(
-        tempConfigPath,
-        `${JSON.stringify(
-          { mcpServers: { [mcpClients.SERVER_NAME]: { command: spec.command, args: spec.args } } },
-          null,
-          2,
-        )}\n`,
-        { encoding: "utf8", mode: 0o600 },
-      );
+      const mcpConfigJson = JSON.stringify({
+        mcpServers: { [mcpClients.SERVER_NAME]: { command: spec.command, args: spec.args } },
+      });
       args = [
         "-p",
         "--restricted",
         "--strict-mcp-config",
         "--mcp-config",
-        tempConfigPath,
+        mcpConfigJson,
         "--allowedTools",
         `mcp__${mcpClients.SERVER_NAME}__*`,
         "--permission-mode",
@@ -550,7 +516,6 @@ function createAiRunnerManager({
       lastLine: "",
       error: "",
       child,
-      tempConfigPath,
       logStream,
       killTimer: null,
       stopRequested: false,
@@ -572,8 +537,6 @@ function createAiRunnerManager({
       entry.finishedMs = Date.now();
       entry.exitCode = typeof code === "number" ? code : null;
       entry.child = null;
-      unlinkQuiet(entry.tempConfigPath);
-      entry.tempConfigPath = "";
       try {
         entry.logStream?.end();
       } catch {
@@ -652,6 +615,11 @@ function createAiRunnerManager({
     return serializeRun(entry);
   }
 
+  function logPathFor(topicId) {
+    const entry = runs.get(String(topicId || "").trim());
+    return entry?.logPath || "";
+  }
+
   function stopAll() {
     for (const entry of runs.values()) {
       if (entry.killTimer) {
@@ -669,8 +637,6 @@ function createAiRunnerManager({
         entry.finishedMs = Date.now();
         entry.child = null;
       }
-      unlinkQuiet(entry.tempConfigPath);
-      entry.tempConfigPath = "";
       try {
         entry.logStream?.end();
       } catch {
@@ -680,7 +646,7 @@ function createAiRunnerManager({
     }
   }
 
-  return { state, listModels, start, stop, stopAll };
+  return { state, listModels, start, stop, logPathFor, stopAll };
 }
 
 module.exports = {

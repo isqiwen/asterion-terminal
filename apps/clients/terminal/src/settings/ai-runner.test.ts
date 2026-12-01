@@ -67,6 +67,7 @@ const aiRunner = require("../../electron/ai-runner.cjs") as {
       lastLine: string;
     }>;
     stop: (topicId: string) => { state: string } | null;
+    logPathFor: (topicId: string) => string;
     stopAll: () => void;
   };
 };
@@ -133,9 +134,8 @@ if (args[0] === "models") {
   process.exit(0);
 }
 const settingsIdx = args.indexOf("--settings");
-const settingsPath = settingsIdx >= 0 ? args[settingsIdx + 1] : "";
-const settingsJson = settingsPath ? JSON.parse(fs.readFileSync(settingsPath, "utf8")) : null;
-fs.appendFileSync(${JSON.stringify(recordFile)}, JSON.stringify({ tool: "agy", args, settingsPath, settingsJson }) + "\\n");
+const settingsJson = settingsIdx >= 0 ? JSON.parse(args[settingsIdx + 1]) : null;
+fs.appendFileSync(${JSON.stringify(recordFile)}, JSON.stringify({ tool: "agy", args, settingsJson }) + "\\n");
 console.log("agy-connected-to-asterion-lab");
 `,
   );
@@ -148,13 +148,12 @@ console.log("agy-connected-to-asterion-lab");
 const fs = require("node:fs");
 const args = process.argv.slice(2);
 const mcpIdx = args.indexOf("--mcp-config");
-const mcpPath = mcpIdx >= 0 ? args[mcpIdx + 1] : "";
-const mcpJson = mcpPath ? JSON.parse(fs.readFileSync(mcpPath, "utf8")) : null;
+const mcpJson = mcpIdx >= 0 ? JSON.parse(args[mcpIdx + 1]) : null;
 let prompt = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", c => { prompt += c; });
 process.stdin.on("end", () => {
-  fs.appendFileSync(${JSON.stringify(recordFile)}, JSON.stringify({ tool: "claude", args, mcpPath, mcpJson, prompt }) + "\\n");
+  fs.appendFileSync(${JSON.stringify(recordFile)}, JSON.stringify({ tool: "claude", args, mcpJson, prompt }) + "\\n");
   console.log("\\u001b[32mthinker-1 connected to asterion-lab\\u001b[0m");
 });
 `,
@@ -292,7 +291,7 @@ setInterval(() => {}, 1000);
     () => manager.state().runs.find(r => r.topicId === "rs-test-3")?.state === "stopped",
   );
 
-  // Verify exact CLI flags & temp config cleanup
+  // Verify exact inline CLI flags, zero stray JSON files in logDir, and logPathFor lookup
   const records = fs
     .readFileSync(recordFile, "utf8")
     .trim()
@@ -302,11 +301,11 @@ setInterval(() => {}, 1000);
   const agyRec = records.find(r => r.tool === "agy");
   expect(agyRec.args).toContain("--sandbox");
   expect(agyRec.args).toContain("--disable-slash-commands");
+  expect(agyRec.args).not.toContain("--mode");
   expect(agyRec.args).toContain("--model");
   expect(agyRec.args).toContain("gemini-4-neon-high");
   expect(agyRec.settingsJson.permissions.allow).toEqual(["mcp(asterion-lab/*)"]);
   expect(agyRec.settingsJson.permissions.deny).toContain("command(*)");
-  expect(fs.existsSync(agyRec.settingsPath)).toBe(false);
 
   const claudeRec = records.find(r => r.tool === "claude");
   expect(claudeRec.args).toContain("--restricted");
@@ -317,7 +316,12 @@ setInterval(() => {}, 1000);
     command: "/opt/asterion/python3",
     args: ["-I", "-B", "-m", "asterion_lab.mcp", "--root", path.join(root, "data")],
   });
-  expect(fs.existsSync(claudeRec.mcpPath)).toBe(false);
+
+  // Only .log files are written into logDirectory (no temp .json files)
+  const logFiles = fs.readdirSync(logDir);
+  expect(logFiles.length).toBe(3);
+  expect(logFiles.every(name => name.endsWith(".log"))).toBe(true);
+  expect(manager.logPathFor("rs-test-1")).toBe(agyRun.logPath);
 
   const codexRec = records.find(r => r.tool === "codex");
   expect(codexRec.args).toContain("exec");

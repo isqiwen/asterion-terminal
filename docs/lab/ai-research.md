@@ -19,10 +19,10 @@ Lab 通过标准 MCP stdio 协议（`asterion_lab.mcp`）作为外部 AI 助手�
 
 内置 Python 运行时已在 `site-packages` 中写入源码路径指针（`.pth`），无论安装版还是开发环境均无需手工配置 `PYTHONPATH`。在 Terminal 的 **「研究 → AI」** 中可直接选择本机 CLI 与具体模型，新建并一键「启动 / 停止」任意课题（暂停或已完成的课题点「启动」会自动恢复为进行中）：
 
-- **Antigravity CLI（`agy`）**：从 `~/.gemini/bin` 与 `PATH` 发现，以 `-p --mode auto --sandbox --disable-slash-commands --settings <临时权限配置>` 后台执行，仅放行 `mcp(asterion-lab/*)` 并禁止 shell 与外网抓取；可用模型通过 `agy models` 实时读取并传 `--model`。
-- **Claude Code（`claude`）**：以 `-p --restricted --strict-mcp-config --mcp-config <临时0600配置> --allowedTools mcp__asterion-lab__* --permission-mode dontAsk` 仅开放 `asterion-lab` MCP，传 `--model`。
+- **Antigravity CLI（`agy`）**：从 `~/.gemini/bin` 与 `PATH` 发现，以 `-p --sandbox --disable-slash-commands --settings <内联权限JSON>` 后台执行，仅放行 `mcp(asterion-lab/*)` 并禁止 shell 与外网抓取；可用模型通过 `agy models` 实时读取并传 `--model`。
+- **Claude Code（`claude`）**：以 `-p --restricted --strict-mcp-config --mcp-config <内联MCP JSON> --allowedTools mcp__asterion-lab__* --permission-mode dontAsk` 仅开放 `asterion-lab` MCP，传 `--model`。
 - **Codex（`codex`）**：以 `codex exec --skip-git-repo-check --trust -s read-only` 注入 `asterion-lab` MCP，从 `~/.codex/models_cache.json` 读取可用模型并传 `-m`。
-- **默认配置与清理**：可在 **「设置 → 研究服务 → 外部 AI 接入（MCP）」** 或「研究 → AI」顶栏直接切换 CLI 与按 CLI 记住的默认模型；日志写入本机日志目录，关闭 Terminal 时自动终止运行中的子进程并清理临时配置文件。删除课题仅清理账本记录，保留已生成的因子与回测报告。
+- **默认配置与日志**：可在 **「设置 → 研究服务 → 外部 AI 接入（MCP）」** 或「研究 → AI」顶栏直接切换 CLI 与按 CLI 记住的默认模型；运行日志落在 `<根>/terminal/logs/ai/`（与 `crashes/` 并列，点击状态条「日志」直接打开当前日志文件），不向磁盘写入临时配置 JSON，关闭 Terminal 时自动终止运行中的子进程。删除课题仅清理账本记录，保留已生成的因子与回测报告。
 
 当 Terminal 处于运行状态时，`asterion_lab.mcp` 会自动经 `<根>/lab/endpoint.json`（权限 `0600`）复用同一活跃 Lab 进程，所有运行记录与进度实时显示在 Terminal 中；Terminal 关闭时自动回退为无头本地实例，仍共享同一 `<根>/lab/data/` 目录。
 
