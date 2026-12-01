@@ -1570,8 +1570,24 @@ export function AutoResearch(context: TerminalContext) {
                   ) : topicRunnerRunning && topicRun ? (
                     <div className="auto-pane-empty auto-pane-booting" role="status">
                       <span className="auto-live-dot" data-live="true" />
-                      <span>{t("{name} 正在连接并调度席位…", { name: topicRun.runnerName })}</span>
-                      <span className="auto-runner-elapsed">{topicElapsed}</span>
+                      {(detail?.seats.length ?? 0) === 0 ? (
+                        <>
+                          <span>
+                            {t("{name} 正在连接并调度席位…", { name: topicRun.runnerName })}
+                          </span>
+                          <span className="auto-runner-elapsed">{topicElapsed}</span>
+                        </>
+                      ) : (
+                        <span>
+                          {feedFilter === "checker"
+                            ? t("席位运行中，等待首条 Checker 验收…")
+                            : feedFilter === "hub"
+                              ? t("席位运行中，等待首条 Hub 动态…")
+                              : t("{count} 个席位已接入，等待首条事件…", {
+                                  count: topic.seatsActive || detail?.seats.length || 0,
+                                })}
+                        </span>
+                      )}
                     </div>
                   ) : (
                     <div className="auto-pane-empty">{t("暂无审验与协作事件")}</div>
