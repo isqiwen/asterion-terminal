@@ -3,6 +3,9 @@ import { call, type LabInfo, type Snapshot } from "../bridge/client";
 import type { CommandHandler } from "../bridge/commands";
 import {
   desktop,
+  joinModelSpec,
+  resolveEffortOptions,
+  splitModelSpec,
   type AiModelOption,
   type AiRunnerId,
   type AiRunnerInfo,
@@ -196,6 +199,11 @@ export function LabService({
 
   const effectiveModels = effectiveRunnerId ? (aiModelsByRunner[effectiveRunnerId] ?? []) : [];
   const selectedModel = effectiveRunnerId ? (preferences.aiModels?.[effectiveRunnerId] ?? "") : "";
+  const { model: selectedModelId, effort: selectedEffort } = splitModelSpec(selectedModel);
+  const { efforts: selectedEfforts, defaultEffort: selectedDefaultEffort } = resolveEffortOptions(
+    effectiveModels,
+    selectedModelId,
+  );
 
   return (
     <>
@@ -353,22 +361,52 @@ export function LabService({
                   {t("默认模型")}
                   <select
                     aria-label={t("默认模型")}
-                    value={selectedModel}
+                    value={selectedModelId}
                     onChange={event => {
                       const next = { ...(preferences.aiModels ?? {}) };
-                      const value = event.target.value.trim();
+                      const nextModel = event.target.value.trim();
+                      const nextEfforts = resolveEffortOptions(effectiveModels, nextModel).efforts;
+                      const keptEffort = nextEfforts.includes(selectedEffort) ? selectedEffort : "";
+                      const value = joinModelSpec(nextModel, keptEffort);
                       if (value) next[effectiveRunnerId] = value;
                       else delete next[effectiveRunnerId];
                       savePreferences({ ...preferences, aiModels: next });
                     }}
                   >
                     <option value="">{t("默认（跟随 CLI）")}</option>
-                    {selectedModel && !effectiveModels.some(m => m.id === selectedModel) && (
-                      <option value={selectedModel}>{selectedModel}</option>
+                    {selectedModelId && !effectiveModels.some(m => m.id === selectedModelId) && (
+                      <option value={selectedModelId}>{selectedModelId}</option>
                     )}
                     {effectiveModels.map(model => (
                       <option key={model.id} value={model.id}>
                         {model.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {effectiveRunnerId && selectedEfforts.length > 0 && (
+                <label className="settings-field">
+                  {t("思考程度")}
+                  <select
+                    aria-label={t("思考程度")}
+                    value={selectedEffort}
+                    onChange={event => {
+                      const next = { ...(preferences.aiModels ?? {}) };
+                      const value = joinModelSpec(selectedModelId, event.target.value);
+                      if (value) next[effectiveRunnerId] = value;
+                      else delete next[effectiveRunnerId];
+                      savePreferences({ ...preferences, aiModels: next });
+                    }}
+                  >
+                    <option value="">
+                      {selectedDefaultEffort
+                        ? `${t("默认")} (${selectedDefaultEffort})`
+                        : t("默认")}
+                    </option>
+                    {selectedEfforts.map(level => (
+                      <option key={level} value={level}>
+                        {level}
                       </option>
                     ))}
                   </select>

@@ -197,6 +197,11 @@ class ResearchLedger:
             )
             if cur.rowcount == 0:
                 raise KeyError(f"session not found: {session_id}")
+            if status in ("paused", "completed"):
+                self.db.execute(
+                    "update seats set state = 'idle', updated_ms = ? where session_id = ? and state != 'idle'",
+                    (now, session_id),
+                )
         return self.get_session_summary(session_id)
 
     def delete_session(self, session_id: str) -> None:

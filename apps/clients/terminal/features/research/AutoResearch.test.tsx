@@ -651,7 +651,14 @@ test("reopens a budget-exhausted topic in one click with fresh budget and launch
       },
     ]),
     aiState: vi.fn().mockResolvedValue({ runners, runs: [] }),
-    aiModels: vi.fn().mockResolvedValue([{ id: "gpt-5.4", label: "GPT-5.4" }]),
+    aiModels: vi.fn().mockResolvedValue([
+      {
+        id: "gpt-5.4",
+        label: "GPT-5.4",
+        efforts: ["low", "medium", "high", "xhigh"],
+        defaultEffort: "medium",
+      },
+    ]),
     aiStart,
     aiStop: vi.fn().mockResolvedValue({ runners, runs: [] }),
     aiOpenLog: vi.fn().mockResolvedValue(undefined),
@@ -665,11 +672,16 @@ test("reopens a budget-exhausted topic in one click with fresh budget and launch
     expect(await screen.findByRole("button", { name: "重开" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "启动" })).toBeNull();
 
-    // Open detail: replaces Start with Reopen and hides Reset/Resume
+    // Open detail: replaces Start with Reopen, hides Reset/Resume, and freezes constellation animation
     fireEvent.click(screen.getByText("黑色与有色截面展期动量融合"));
     const detailReopen = await screen.findByRole("button", { name: "重开" });
     expect(screen.queryByRole("button", { name: "启动" })).toBeNull();
     expect(screen.queryByRole("button", { name: "恢复" })).toBeNull();
+    expect(document.querySelectorAll("animateMotion").length).toBe(0);
+
+    // Select Codex model + reasoning effort before reopening
+    fireEvent.change(await screen.findByLabelText("AI 模型"), { target: { value: "gpt-5.4" } });
+    fireEvent.change(await screen.findByLabelText("思考程度"), { target: { value: "xhigh" } });
 
     fireEvent.click(detailReopen);
     await waitFor(() =>
@@ -688,6 +700,7 @@ test("reopens a budget-exhausted topic in one click with fresh budget and launch
       expect(aiStart).toHaveBeenCalledWith(
         expect.objectContaining({
           runnerId: "codex",
+          model: "gpt-5.4@xhigh",
           topic: expect.objectContaining({ id: "rs-reopened-2", trialsUsed: 0, trialBudget: 25 }),
         }),
       ),

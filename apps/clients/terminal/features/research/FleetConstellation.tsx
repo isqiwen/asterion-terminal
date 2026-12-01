@@ -511,14 +511,16 @@ export function FleetConstellation({
           : `M ${endX.toFixed(1)} ${endY.toFixed(1)} L ${startX.toFixed(1)} ${startY.toFixed(1)}`;
 
       const highlighted = item.selected || hoveredId === item.id;
-      const dotCount = dimmed
-        ? 0
-        : item.active || highlighted
-          ? Math.max(1, Math.min(3, Math.round(spokeLen / 72)))
-          : 1;
-      const dotDur = Math.max(2.2, spokeLen / (item.active || highlighted ? 42 : 22));
-      const dotRadius = item.active || highlighted ? 2.1 : 1.5;
-      const dotOpacity = item.active || highlighted ? 0.92 : 0.45;
+      const liveActive = isLive && item.active;
+      const dotCount =
+        !isLive || dimmed
+          ? 0
+          : liveActive || highlighted
+            ? Math.max(1, Math.min(3, Math.round(spokeLen / 72)))
+            : 1;
+      const dotDur = Math.max(2.2, spokeLen / (liveActive || highlighted ? 42 : 22));
+      const dotRadius = liveActive || highlighted ? 2.1 : 1.5;
+      const dotOpacity = liveActive || highlighted ? 0.92 : 0.45;
 
       nextSpokes.push({
         id: item.id,
@@ -532,7 +534,7 @@ export function FleetConstellation({
         dotDur,
         dotRadius,
         dotOpacity,
-        active: item.active,
+        active: liveActive,
         highlighted,
         dimmed,
       });
@@ -612,7 +614,7 @@ export function FleetConstellation({
 
   useLayoutEffect(() => {
     recomputeOrbit.current();
-  }, [measureKey, hoveredId, selectedHypId, latestChecker?.id]);
+  }, [measureKey, hoveredId, selectedHypId, latestChecker?.id, isLive]);
 
   useEffect(() => {
     const stageEl = stageRef.current;
@@ -641,7 +643,7 @@ export function FleetConstellation({
         style={breathStyle}
         data-tone={item.tone}
         data-kind={item.kind}
-        data-active={item.active ? "true" : "false"}
+        data-active={isLive && item.active ? "true" : "false"}
         data-standby={item.standby ? "true" : "false"}
         data-selected={item.selected ? "true" : "false"}
         onMouseEnter={() => setHoveredId(item.id)}
@@ -656,7 +658,7 @@ export function FleetConstellation({
             <span
               className="auto-node-dot"
               data-tone={item.tone}
-              data-active={item.active ? "true" : "false"}
+              data-active={isLive && item.active ? "true" : "false"}
             />
             <span className="auto-node-name">{item.title}</span>
           </span>
@@ -739,7 +741,7 @@ export function FleetConstellation({
                 className={pulse.newest ? "auto-handoff-pulse" : "auto-handoff-pulse is-old"}
                 strokeOpacity={pulse.opacity}
               />
-              {pulse.newest && (
+              {isLive && pulse.newest && (
                 <circle cx={0} cy={0} r={4} className="auto-handoff-run">
                   <animateMotion dur="2.6s" repeatCount="indefinite" path={pulse.d} />
                 </circle>

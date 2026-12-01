@@ -442,6 +442,13 @@ class LedgerAndRedTeamTest(unittest.TestCase):
         self.assertGreater(detail_pb.hypotheses[0].metrics["dsr"], 0.0)
         self.assertGreaterEqual(len(detail_pb.events), 3)
 
+        # Completing a session idles any seats still marked working so stopped topics do not stay active.
+        completed = self._call(
+            "ledger_update_session_status", {"session_id": "rs-full", "status": "completed"}
+        )
+        self.assertEqual(completed["status"], "completed")
+        self.assertEqual(completed["seats_active"], 0)
+
         # Verify Terminal session creation (auto-pinning dataset_version) and status updates over RPC
         created_pb = asyncio.run(
             self.service.reply(

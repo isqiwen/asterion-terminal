@@ -305,6 +305,8 @@
   "更新": "Update",
   "默认 AI 启动器": "Default AI CLI",
   "默认模型": "Default model",
+  "思考程度": "Reasoning effort",
+  "默认": "Default",
   "默认（跟随 CLI）": "Default (CLI)",
   "自动": "Auto",
   "自动（{name}）": "Auto ({name})",

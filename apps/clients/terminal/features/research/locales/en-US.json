@@ -735,6 +735,8 @@
   "AI 启动器": "AI CLI",
   "AI 模型": "AI model",
   "默认模型": "Default model",
+  "思考程度": "Reasoning effort",
+  "默认": "Default",
   "仅创建": "Create only",
   "创建并启动": "Create & start",
   "日志": "Logs",

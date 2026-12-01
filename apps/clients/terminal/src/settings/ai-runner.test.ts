@@ -113,10 +113,20 @@ test("discovers Antigravity, Claude, and Codex CLIs, lists models, and passes sc
   );
   fs.mkdirSync(path.join(root, ".codex"), { recursive: true });
   fs.writeFileSync(
+    path.join(root, ".codex", "config.toml"),
+    'model = "gpt-6.2-sol"\nmodel_reasoning_effort = "medium"\n',
+  );
+  fs.writeFileSync(
     path.join(root, ".codex", "models_cache.json"),
     JSON.stringify({
       models: [
-        { slug: "gpt-6.2-sol", display_name: "GPT-6.2-Sol", visibility: "list" },
+        {
+          slug: "gpt-6.2-sol",
+          display_name: "GPT-6.2-Sol",
+          visibility: "list",
+          default_reasoning_level: "low",
+          supported_reasoning_levels: [{ effort: "low" }, { effort: "medium" }, { effort: "high" }],
+        },
         { slug: "hidden-model", display_name: "Hidden", visibility: "hide" },
       ],
     }),
@@ -211,7 +221,14 @@ setInterval(() => {}, 1000);
   ]);
   expect((await manager.listModels("claude")).map(m => m.id)).toContain("claude-opus-5-5");
   expect((await manager.listModels("claude")).map(m => m.id)).toContain("opus");
-  expect(await manager.listModels("codex")).toEqual([{ id: "gpt-6.2-sol", label: "GPT-6.2-Sol" }]);
+  expect(await manager.listModels("codex")).toEqual([
+    {
+      id: "gpt-6.2-sol",
+      label: "GPT-6.2-Sol",
+      efforts: ["low", "medium", "high"],
+      defaultEffort: "medium",
+    },
+  ]);
 
   const topic = {
     id: "rs-test-1",
@@ -260,12 +277,12 @@ setInterval(() => {}, 1000);
   const doneClaude = manager.state().runs.find(r => r.topicId === "rs-test-2")!;
   expect(doneClaude.lastLine).toBe("thinker-1 connected to asterion-lab");
 
-  // 3. Codex headless run with -m + duplicate guard + stop()
+  // 3. Codex headless run with -m + reasoning effort + duplicate guard + stop()
   const codexTopic = { ...topic, id: "rs-test-3" };
   await manager.start({
     topic: codexTopic,
     runnerId: "codex",
-    model: "gpt-6.2-sol",
+    model: "gpt-6.2-sol@high",
     pythonExecutable: "/opt/asterion/python3",
     asterionRoot: path.join(root, "data"),
     researchDirectory: researchDir,
@@ -333,10 +350,11 @@ setInterval(() => {}, 1000);
   expect(codexRec.args).toContain("agents.max_threads=4");
   expect(codexRec.args).toContain("-m");
   expect(codexRec.args).toContain("gpt-6.2-sol");
+  expect(codexRec.args).toContain('model_reasoning_effort="high"');
   expect(codexRec.args).toContain('mcp_servers.asterion-lab.command="/opt/asterion/python3"');
   expect(codexRec.args).toContain("mcp_servers.asterion-lab.required=true");
 
-  // Rejects invalid model characters
+  // Rejects invalid model characters and invalid reasoning efforts
   await expect(
     manager.start({
       topic: { ...topic, id: "rs-test-bad" },
@@ -348,6 +366,17 @@ setInterval(() => {}, 1000);
       logDirectory: logDir,
     }),
   ).rejects.toThrow("Invalid AI model");
+  await expect(
+    manager.start({
+      topic: { ...topic, id: "rs-test-bad-effort" },
+      runnerId: "codex",
+      model: "gpt-6.2-sol@bogus",
+      pythonExecutable: "/opt/asterion/python3",
+      asterionRoot: path.join(root, "data"),
+      researchDirectory: researchDir,
+      logDirectory: logDir,
+    }),
+  ).rejects.toThrow("Invalid AI reasoning effort");
 
   manager.stopAll();
   vi.restoreAllMocks();
