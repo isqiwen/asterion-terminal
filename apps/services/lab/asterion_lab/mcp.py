@@ -610,7 +610,10 @@ TOOLS = [
                 "run_id": {"type": "string"},
                 "factor_id": {"type": "string"},
                 "sweep_id": {"type": "string"},
-                "accepted": {"type": "boolean"},
+                "accepted": {
+                    "type": "boolean",
+                    "description": "Omit for ordinary progress notes; set only for explicit gate pass/fail outcomes.",
+                },
             },
         },
     },
@@ -989,7 +992,7 @@ class LabMCPServer:
                     kind="checker",
                     summary=summary,
                     factor_id=factor_id,
-                    accepted=ok,
+                    accepted=None if ok else False,
                 )
             return result
 
@@ -1033,7 +1036,7 @@ class LabMCPServer:
                     kind="checker",
                     summary=summary,
                     run_id=run_id,
-                    accepted=ok,
+                    accepted=None if ok else False,
                 )
             return result
 
@@ -1115,7 +1118,7 @@ class LabMCPServer:
                     kind="checker",
                     summary=f"sweep {sweep_id}: {succeeded}/{len(runs)} succeeded{pbo_str}",
                     sweep_id=sweep_id,
-                    accepted=ok,
+                    accepted=None if ok else False,
                 )
             return result
 

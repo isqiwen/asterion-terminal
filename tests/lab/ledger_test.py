@@ -413,7 +413,11 @@ class LedgerAndRedTeamTest(unittest.TestCase):
         detail = self._call("ledger_get_session", {"session_id": "rs-full"})
         self.assertEqual(detail["session"]["stage_counts"]["candidate"], 1)
         self.assertEqual(detail["session"]["seats_active"], 1)
-        self.assertGreaterEqual(detail["session"]["checker_accepted"], 3)
+        # Only actual checker/verdict gate outcomes count as accepted, not plain backtest/sweep runs.
+        self.assertEqual(detail["session"]["checker_accepted"], 1)
+        run_events = [ev for ev in detail["events"] if ev["summary"].startswith(("backtest ", "sweep "))]
+        self.assertEqual(len(run_events), 2)
+        self.assertTrue(all(ev["accepted"] is None for ev in run_events))
         self.assertEqual(detail["seats"][0]["seat"], "builder-1")
 
         # Verify read-only Lab Protobuf RPCs used by Terminal AutoResearch view

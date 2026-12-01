@@ -739,5 +739,9 @@
   "仅创建": "Create only",
   "创建并启动": "Create & start",
   "日志": "Logs",
+  "通过": "Passed",
+  "驳回": "Rejected",
+  "等待中": "Waiting",
+  "阻塞": "Blocked",
   "本轮执行已结束": "Run finished"
 }

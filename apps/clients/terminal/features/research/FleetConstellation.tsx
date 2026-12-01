@@ -178,6 +178,8 @@ function seatNameToRole(seat: string, known: Map<string, RoleKey>): RoleKey | nu
 
 function seatStateLabel(state: string): string {
   if (state === "working") return t("运行中");
+  if (state === "waiting") return t("等待中");
+  if (state === "blocked") return t("阻塞");
   if (state === "idle") return t("待命");
   return state;
 }
@@ -198,24 +200,40 @@ function primaryMetricSummary(h: ResearchHypothesis): string {
   return stageShortLabel(h.stage);
 }
 
-// Extract the last few cross-role handoffs from chronological session events, newest first.
+// Extract the last few cross-role handoffs from chronological session events and active seats, newest first.
 function extractHandoffs(
   events: ResearchEvent[],
+  seats: ResearchSeat[],
   seatRoles: Map<string, RoleKey>,
 ): Array<{ from: RoleKey; to: RoleKey }> {
   const chronological = [...events].sort((a, b) => Number(a.timeMs - b.timeMs));
-  const lastByHyp = new Map<string, RoleKey>();
-  let lastOverall: RoleKey | null = null;
+  type RoleStamp = { role: RoleKey; timeMs: bigint };
+  const lastByHyp = new Map<string, RoleStamp>();
+  let lastOverall: RoleStamp | null = null;
   const raw: Array<{ from: RoleKey; to: RoleKey }> = [];
 
   for (const ev of chronological) {
     const role = seatNameToRole(ev.seat, seatRoles);
     if (!role) continue;
-    const prev: RoleKey | null =
+    const prev: RoleStamp | null =
       (ev.hypothesisId ? lastByHyp.get(ev.hypothesisId) : undefined) ?? lastOverall;
-    if (prev && prev !== role) raw.push({ from: prev, to: role });
-    if (ev.hypothesisId) lastByHyp.set(ev.hypothesisId, role);
-    lastOverall = role;
+    if (prev && prev.role !== role) raw.push({ from: prev.role, to: role });
+    if (ev.hypothesisId) lastByHyp.set(ev.hypothesisId, { role, timeMs: ev.timeMs });
+    lastOverall = { role, timeMs: ev.timeMs };
+  }
+
+  // Reflect an active handoff immediately when a working seat picks up a hypothesis after the last event.
+  const workingSeats = [...seats]
+    .filter(s => s.state === "working")
+    .sort((a, b) => Number(a.updatedMs - b.updatedMs));
+  for (const seat of workingSeats) {
+    const role = normalizeRole(seat.role) ?? seatNameToRole(seat.seat, seatRoles);
+    if (!role) continue;
+    const prev: RoleStamp | null =
+      (seat.hypothesisId ? lastByHyp.get(seat.hypothesisId) : undefined) ?? lastOverall;
+    if (prev && prev.role !== role && seat.updatedMs >= prev.timeMs) {
+      raw.push({ from: prev.role, to: role });
+    }
   }
 
   const recent: Array<{ from: RoleKey; to: RoleKey }> = [];
@@ -388,7 +406,7 @@ export function FleetConstellation({
         candidateItems: nextCandidates,
         candidateOverflow: Math.max(0, candidateHyps.length - MAX_CANDIDATES),
         candidateCount: topic.stageCounts.candidate ?? candidateHyps.length,
-        handoffs: extractHandoffs(events, seatRoleMap),
+        handoffs: extractHandoffs(events, seats, seatRoleMap),
         primarySeatIds: rolePrimary,
       };
     }, [seats, hypotheses, events, topic.stageCounts, latestChecker?.hypothesisId, selectedHypId]);
@@ -810,9 +828,9 @@ export function FleetConstellation({
                     ? "✕"
                     : "·"}{" "}
                 {latestChecker.accepted === true
-                  ? "accepted"
+                  ? t("通过")
                   : latestChecker.accepted === false
-                    ? "rejected"
+                    ? t("驳回")
                     : ""}{" "}
                 {latestChecker.hypothesisId ||
                   latestChecker.runId ||

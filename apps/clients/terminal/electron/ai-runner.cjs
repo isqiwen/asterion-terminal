@@ -176,7 +176,8 @@ function buildTopicPrompt(topic, locale = "zh-CN") {
         : "",
       `Trial budget: ${topic.trialsUsed}/${topic.trialBudget} used (${remaining} remaining).`,
       `Multi-agent workflow: spawn independent subagents (without inheriting parent history) for the four adversarial roles so each works in an isolated context with MCP tools (especially Red Team auditing Builder without confirmation bias). Register and report seats strictly under the four role seats \`thinker-1\` (role=thinker), \`barrier-1\` (role=barrier), \`builder-1\` (role=builder), and \`redteam-1\` (role=red_team) via ledger_update_seat — do not register a generic coordinator seat like agent-lead.`,
-      `Steps: (1) thinker-1 calls ledger_get_session & ledger_search_graveyard first and proposes hypotheses via ledger_upsert_hypothesis; (2) barrier-1 evaluates factors and runs lab_barrier_check; (3) builder-1 writes strategy code via lab_save_source and runs lab_run_backtest / lab_run_sweep; (4) redteam-1 adversarially audits with lab_red_team_audit, sending failures to Graveyard with failure_tags and recording key verdicts via ledger_post_event. Mark all seats idle before finishing.`,
+      `Pipelined concurrency: run the four stages as an overlapping pipeline rather than a strictly serial relay whenever remaining budget allows — while builder-1 builds and backtests a hypothesis that passed Barrier, run thinker-1 in parallel to draft the next wave from freshly recorded Graveyard failure_tags and barrier-1 to screen new factors; once any backtest finishes, launch redteam-1 to audit it in parallel with builder-1's next build.`,
+      `Steps: (1) thinker-1 calls ledger_get_session & ledger_search_graveyard first and proposes hypotheses via ledger_upsert_hypothesis; (2) barrier-1 evaluates factors and runs lab_barrier_check; (3) builder-1 writes strategy code via lab_save_source and runs lab_run_backtest / lab_run_sweep; (4) redteam-1 adversarially audits with lab_red_team_audit, sending failures to Graveyard with failure_tags. Keep ledger_post_event concise without setting accepted=true on ordinary progress notes. Mark all seats idle before finishing.`,
     ]
       .filter(Boolean)
       .join("\n");
@@ -190,7 +191,8 @@ function buildTopicPrompt(topic, locale = "zh-CN") {
       : "",
     `试错预算：已用 ${topic.trialsUsed} / ${topic.trialBudget}（剩余 ${remaining} 次）。`,
     `多代理协作要求：请为四个对抗角色分别拉起不继承父历史的独立子代理（均携带 MCP 工具权限）协同推进，尤其确保红队在独立上下文中审查构建结果、避免确认偏误。请严格使用四个角色席位名上报 ledger_update_seat：\`thinker-1\`（role=thinker）、\`barrier-1\`（role=barrier）、\`builder-1\`（role=builder）、\`redteam-1\`（role=red_team），不要注册 \`agent-lead\` 这类通用总控席位。`,
-    `执行流程：（1）thinker-1 先调用 ledger_get_session 与 ledger_search_graveyard 避开历史死路并通过 ledger_upsert_hypothesis 提案；（2）barrier-1 做因子评价并执行 lab_barrier_check 前置拦截；（3）builder-1 用 lab_save_source 写策略并运行 lab_run_backtest / lab_run_sweep；（4）redteam-1 用 lab_red_team_audit 做对抗审查，证伪假设带 failure_tags 写入墓地并用 ledger_post_event 记录关键结论。结束前将全部席位更新为 idle。`,
+    `流水线并发要求：在剩余预算允许时保持多席位流水线并发，不要退化成单棒串行等待——例如 builder-1 正在写策略跑回测时，同步让 thinker-1 吸收刚进墓地的死因起草下一批假设、让 barrier-1 并行筛查；一旦有回测完成，立即拉起 redteam-1 与 builder-1 的下一项构建并行推进。`,
+    `执行流程：（1）thinker-1 先调用 ledger_get_session 与 ledger_search_graveyard 避开历史死路并通过 ledger_upsert_hypothesis 提案；（2）barrier-1 做因子评价并执行 lab_barrier_check 前置拦截；（3）builder-1 用 lab_save_source 写策略并运行 lab_run_backtest / lab_run_sweep；（4）redteam-1 用 lab_red_team_audit 做对抗审查，证伪假设带 failure_tags 写入墓地。普通进度说明调用 ledger_post_event 时勿传 accepted=true（仅门禁通过/驳回才标 accepted）。结束前将全部席位更新为 idle。`,
   ]
     .filter(Boolean)
     .join("\n");
