@@ -219,8 +219,16 @@ setInterval(() => {}, 1000);
     { id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" },
     { id: "claude-opus-5-5-high", label: "Claude Opus 5.5 (High)" },
   ]);
-  expect((await manager.listModels("claude")).map(m => m.id)).toContain("claude-opus-5-5");
-  expect((await manager.listModels("claude")).map(m => m.id)).toContain("opus");
+  const claudeModels = await manager.listModels("claude");
+  expect(claudeModels).toContainEqual({
+    id: "claude-opus-5-5@xhigh",
+    label: "Claude Opus 5.5 (XHigh)",
+  });
+  expect(claudeModels).toContainEqual({ id: "opus@high", label: "Claude Opus (High)" });
+  expect(claudeModels).toContainEqual({ id: "sonnet@medium", label: "Claude Sonnet (Medium)" });
+  expect(claudeModels).toContainEqual({ id: "haiku", label: "Claude Haiku" });
+  expect(claudeModels.some(m => m.id === "claude-opus-5-5")).toBe(false);
+  expect(claudeModels.some(m => m.id === "opus")).toBe(false);
   expect(await manager.listModels("codex")).toEqual([
     { id: "gpt-6.2-sol@low", label: "GPT-6.2-Sol (Low)" },
     { id: "gpt-6.2-sol@medium", label: "GPT-6.2-Sol (Medium)" },
@@ -256,12 +264,12 @@ setInterval(() => {}, 1000);
   );
   expect(fs.existsSync(path.join(root, ".gemini", "config", "mcp_config.json"))).toBe(true);
 
-  // 2. Claude Code headless run with --model
+  // 2. Claude Code headless run with --model and --effort
   const claudeTopic = { ...topic, id: "rs-test-2" };
   await manager.start({
     topic: claudeTopic,
     runnerId: "claude",
-    model: "claude-opus-5-5",
+    model: "claude-opus-5-5@xhigh",
     pythonExecutable: "/opt/asterion/python3",
     asterionRoot: path.join(root, "data"),
     researchDirectory: researchDir,
@@ -327,6 +335,8 @@ setInterval(() => {}, 1000);
   expect(claudeRec.args).toContain("mcp__asterion-lab__*,Agent");
   expect(claudeRec.args).toContain("--model");
   expect(claudeRec.args).toContain("claude-opus-5-5");
+  expect(claudeRec.args).toContain("--effort");
+  expect(claudeRec.args).toContain("xhigh");
   expect(claudeRec.prompt).toContain("thinker");
   expect(claudeRec.prompt).toContain("redteam");
   expect(claudeRec.mcpJson.mcpServers["asterion-lab"]).toEqual({

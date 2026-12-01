@@ -3,7 +3,6 @@ import { call, type LabInfo, type Snapshot } from "../bridge/client";
 import type { CommandHandler } from "../bridge/commands";
 import {
   desktop,
-  formatModelSpec,
   type AiModelOption,
   type AiRunnerId,
   type AiRunnerInfo,
@@ -195,8 +194,25 @@ export function LabService({
     };
   }, [effectiveRunnerId]);
 
-  const effectiveModels = effectiveRunnerId ? (aiModelsByRunner[effectiveRunnerId] ?? []) : [];
-  const selectedModel = effectiveRunnerId ? (preferences.aiModels?.[effectiveRunnerId] ?? "") : "";
+  const loadedModels = effectiveRunnerId ? aiModelsByRunner[effectiveRunnerId] : undefined;
+  const effectiveModels = loadedModels ?? [];
+  const savedModel = effectiveRunnerId ? (preferences.aiModels?.[effectiveRunnerId] ?? "") : "";
+  const selectedModel = effectiveModels.some(m => m.id === savedModel) ? savedModel : "";
+
+  useEffect(() => {
+    if (
+      !effectiveRunnerId ||
+      !loadedModels ||
+      loadedModels.length === 0 ||
+      !savedModel ||
+      loadedModels.some(m => m.id === savedModel)
+    ) {
+      return;
+    }
+    const next = { ...(preferences.aiModels ?? {}) };
+    delete next[effectiveRunnerId];
+    savePreferences({ ...preferences, aiModels: next });
+  }, [effectiveRunnerId, loadedModels, savedModel, preferences]);
 
   return (
     <>
@@ -364,9 +380,6 @@ export function LabService({
                     }}
                   >
                     <option value="">{t("默认（跟随 CLI）")}</option>
-                    {selectedModel && !effectiveModels.some(m => m.id === selectedModel) && (
-                      <option value={selectedModel}>{formatModelSpec(selectedModel)}</option>
-                    )}
                     {effectiveModels.map(model => (
                       <option key={model.id} value={model.id}>
                         {model.label}

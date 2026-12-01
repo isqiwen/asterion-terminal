@@ -48,10 +48,12 @@ const RUNNER_DEFS = [
   },
 ];
 
+const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+
 const CLAUDE_DEFAULT_MODELS = [
-  { id: "opus", label: "Opus (Latest)" },
-  { id: "sonnet", label: "Sonnet (Latest)" },
-  { id: "haiku", label: "Haiku (Latest)" },
+  { id: "opus", label: "Claude Opus", efforts: CLAUDE_EFFORTS },
+  { id: "sonnet", label: "Claude Sonnet", efforts: CLAUDE_EFFORTS },
+  { id: "haiku", label: "Claude Haiku", efforts: [] },
 ];
 
 function isExecutableFile(filePath) {
@@ -255,28 +257,55 @@ function parseAgyModelsOutput(stdout) {
   return out;
 }
 
+function formatClaudeModelName(id) {
+  const match = id.match(/^claude-(fable|opus|sonnet|haiku)-(\d+)(?:-(\d+))?(?:-\d{8})?$/i);
+  if (!match) return id;
+  const family = match[1][0].toUpperCase() + match[1].slice(1).toLowerCase();
+  return match[3] ? `Claude ${family} ${match[2]}.${match[3]}` : `Claude ${family} ${match[2]}`;
+}
+
+function claudeEffortsFor(id) {
+  return /haiku/i.test(id) ? [] : CLAUDE_EFFORTS;
+}
+
 function readClaudeModels(homeDir) {
   const out = [];
   const seen = new Set();
-  const add = (id, label) => {
-    const clean = String(id || "").trim();
-    if (!clean || !MODEL_ID_RE.test(clean) || seen.has(clean)) return;
-    seen.add(clean);
-    out.push({ id: clean, label: label || clean });
+  const seenSlugs = new Set();
+  const addModel = (id, label, efforts) => {
+    const slug = String(id || "").trim();
+    if (!slug || !MODEL_ID_RE.test(slug) || seenSlugs.has(slug)) return;
+    seenSlugs.add(slug);
+    const name = String(label || formatClaudeModelName(slug)).trim();
+    if (efforts.length > 0) {
+      for (const effort of efforts) {
+        const spec = `${slug}@${effort}`;
+        if (seen.has(spec)) continue;
+        seen.add(spec);
+        out.push({ id: spec, label: `${name} (${EFFORT_LABELS[effort]})` });
+      }
+    } else if (!seen.has(slug)) {
+      seen.add(slug);
+      out.push({ id: slug, label: name });
+    }
   };
   try {
     const settingsPath = path.join(homeDir, ".claude", "settings.json");
     if (fs.existsSync(settingsPath)) {
       const parsed = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
-      if (typeof parsed?.model === "string") add(parsed.model, parsed.model);
+      if (typeof parsed?.model === "string") {
+        addModel(parsed.model, "", claudeEffortsFor(parsed.model));
+      }
       if (parsed?.modelSettings && typeof parsed.modelSettings === "object") {
-        for (const key of Object.keys(parsed.modelSettings)) add(key, key);
+        for (const key of Object.keys(parsed.modelSettings)) {
+          addModel(key, "", claudeEffortsFor(key));
+        }
       }
     }
   } catch {
     /* Fall back to standard Claude aliases if settings.json is unreadable. */
   }
-  for (const item of CLAUDE_DEFAULT_MODELS) add(item.id, item.label);
+  for (const item of CLAUDE_DEFAULT_MODELS) addModel(item.id, item.label, item.efforts);
   return out;
 }
 
@@ -499,6 +528,7 @@ function createAiRunnerManager({
       ];
       sendPromptOnStdin = false;
     } else if (runner.id === "claude") {
+      const { model: claudeModel, effort: claudeEffort } = parseModelSpec(cleanModel);
       const mcpConfigJson = JSON.stringify({
         mcpServers: { [mcpClients.SERVER_NAME]: { command: spec.command, args: spec.args } },
       });
@@ -512,7 +542,8 @@ function createAiRunnerManager({
         `mcp__${mcpClients.SERVER_NAME}__*,Agent`,
         "--permission-mode",
         "dontAsk",
-        ...(cleanModel ? ["--model", cleanModel] : []),
+        ...(claudeModel ? ["--model", claudeModel] : []),
+        ...(claudeEffort ? ["--effort", claudeEffort] : []),
       ];
     } else if (runner.id === "codex") {
       const { model: codexModel, effort: codexEffort } = parseModelSpec(cleanModel);

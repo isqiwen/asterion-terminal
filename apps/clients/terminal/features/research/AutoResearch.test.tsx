@@ -456,7 +456,7 @@ test("starts and stops CLI runners with selected model and can restart completed
     .mockImplementation(async (id: string) =>
       id === "antigravity"
         ? [{ id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" }]
-        : [{ id: "claude-opus-5-5", label: "Claude Opus 5.5" }],
+        : [{ id: "claude-opus-5-5@xhigh", label: "Claude Opus 5.5 (XHigh)" }],
     );
   const aiStart = vi.fn().mockImplementation(async params => {
     const picked = runners.find(r => r.id === params.runnerId) ?? runners[0];
@@ -561,14 +561,16 @@ test("starts and stops CLI runners with selected model and can restart completed
     fireEvent.click(screen.getByRole("button", { name: "停止" }));
     await waitFor(() => expect(aiStop).toHaveBeenCalledWith("rs-launch-1"));
 
-    // Switch CLI to Claude Code and select its model
+    // Switch CLI to Claude Code and select its model + effort entry
     fireEvent.change(await screen.findByLabelText("AI 启动器"), { target: { value: "claude" } });
-    await waitFor(() => expect(screen.getByText("Claude Opus 5.5")).toBeTruthy());
-    fireEvent.change(screen.getByLabelText("AI 模型"), { target: { value: "claude-opus-5-5" } });
+    await waitFor(() => expect(screen.getByText("Claude Opus 5.5 (XHigh)")).toBeTruthy());
+    fireEvent.change(screen.getByLabelText("AI 模型"), {
+      target: { value: "claude-opus-5-5@xhigh" },
+    });
     fireEvent.click(screen.getByRole("button", { name: "启动" }));
     await waitFor(() =>
       expect(aiStart).toHaveBeenLastCalledWith(
-        expect.objectContaining({ runnerId: "claude", model: "claude-opus-5-5" }),
+        expect.objectContaining({ runnerId: "claude", model: "claude-opus-5-5@xhigh" }),
       ),
     );
   } finally {
@@ -578,6 +580,10 @@ test("starts and stops CLI runners with selected model and can restart completed
 
 test("reopens a budget-exhausted topic in one click with fresh budget and launches the active CLI", async () => {
   localStorage.clear();
+  localStorage.setItem(
+    "asterion.preferences",
+    JSON.stringify({ aiRunner: "codex", aiModels: { codex: "gpt-5.4" } }),
+  );
   const now = BigInt(Date.now());
   const exhausted = create(ResearchSessionSummarySchema, {
     id: "rs-exhausted-1",
@@ -675,8 +681,11 @@ test("reopens a budget-exhausted topic in one click with fresh budget and launch
     expect(screen.queryByRole("button", { name: "恢复" })).toBeNull();
     expect(document.querySelectorAll("animateMotion").length).toBe(0);
 
-    // Select Codex model with reasoning effort from the single model dropdown before reopening
-    fireEvent.change(await screen.findByLabelText("AI 模型"), {
+    // Stale bare Codex slug is dropped once effort-expanded models load, leaving no phantom option
+    const modelSelect = await screen.findByLabelText("AI 模型");
+    await waitFor(() => expect(within(modelSelect).getByText("GPT-5.4 (XHigh)")).toBeTruthy());
+    expect(within(modelSelect).queryByRole("option", { name: "gpt-5.4" })).toBeNull();
+    fireEvent.change(modelSelect, {
       target: { value: "gpt-5.4@xhigh" },
     });
 

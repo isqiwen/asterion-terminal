@@ -186,7 +186,8 @@ function NewTopicDialog({
     availableRunners.find(item => item.id === runnerId) ?? availableRunners[0] ?? null;
   const selectedRunnerId = selectedRunner?.id ?? null;
   const selectedModels = selectedRunnerId ? (modelsByRunner[selectedRunnerId] ?? []) : [];
-  const selectedModel = selectedRunnerId ? (modelOverrides[selectedRunnerId] ?? "") : "";
+  const rawSelectedModel = selectedRunnerId ? (modelOverrides[selectedRunnerId] ?? "") : "";
+  const selectedModel = selectedModels.some(m => m.id === rawSelectedModel) ? rawSelectedModel : "";
 
   useEffect(() => {
     if (selectedRunnerId) onEnsureModels(selectedRunnerId);
@@ -313,9 +314,6 @@ function NewTopicDialog({
                 }
               >
                 <option value="">{t("默认模型")}</option>
-                {selectedModel && !selectedModels.some(m => m.id === selectedModel) && (
-                  <option value={selectedModel}>{formatModelSpec(selectedModel)}</option>
-                )}
                 {selectedModels.map(model => (
                   <option key={model.id} value={model.id}>
                     {model.label}
@@ -445,8 +443,10 @@ export function AutoResearch(context: TerminalContext) {
     [aiRunners, preferences.aiRunner],
   );
   const activeRunnerId = activeRunner?.id ?? null;
-  const activeModels = activeRunnerId ? (modelsByRunner[activeRunnerId] ?? []) : [];
-  const activeModel = activeRunnerId ? (preferences.aiModels?.[activeRunnerId] ?? "") : "";
+  const loadedActiveModels = activeRunnerId ? modelsByRunner[activeRunnerId] : undefined;
+  const activeModels = loadedActiveModels ?? [];
+  const savedActiveModel = activeRunnerId ? (preferences.aiModels?.[activeRunnerId] ?? "") : "";
+  const activeModel = activeModels.some(m => m.id === savedActiveModel) ? savedActiveModel : "";
   const canLaunchAi =
     typeof window.asterionDesktop?.aiStart === "function" && availableRunners.length > 0;
   const canOpenLogs =
@@ -469,6 +469,21 @@ export function AutoResearch(context: TerminalContext) {
   useEffect(() => {
     if (activeRunnerId) ensureModels(activeRunnerId);
   }, [activeRunnerId, ensureModels]);
+
+  useEffect(() => {
+    if (
+      !activeRunnerId ||
+      !loadedActiveModels ||
+      loadedActiveModels.length === 0 ||
+      !savedActiveModel ||
+      loadedActiveModels.some(m => m.id === savedActiveModel)
+    ) {
+      return;
+    }
+    const next = { ...(preferences.aiModels ?? {}) };
+    delete next[activeRunnerId];
+    savePreferences({ ...preferences, aiModels: next });
+  }, [activeRunnerId, loadedActiveModels, savedActiveModel, preferences]);
 
   const selectRunner = (runnerId: AiRunnerId) => {
     savePreferences({ ...preferences, aiRunner: runnerId });
@@ -910,9 +925,6 @@ export function AutoResearch(context: TerminalContext) {
                   onChange={e => selectModel(activeRunner.id, e.target.value)}
                 >
                   <option value="">{t("默认模型")}</option>
-                  {activeModel && !activeModels.some(m => m.id === activeModel) && (
-                    <option value={activeModel}>{formatModelSpec(activeModel)}</option>
-                  )}
                   {activeModels.map(model => (
                     <option key={model.id} value={model.id}>
                       {model.label}
@@ -1192,9 +1204,6 @@ export function AutoResearch(context: TerminalContext) {
                         onChange={e => selectModel(activeRunner.id, e.target.value)}
                       >
                         <option value="">{t("默认模型")}</option>
-                        {activeModel && !activeModels.some(m => m.id === activeModel) && (
-                          <option value={activeModel}>{formatModelSpec(activeModel)}</option>
-                        )}
                         {activeModels.map(model => (
                           <option key={model.id} value={model.id}>
                             {model.label}
