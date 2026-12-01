@@ -1249,13 +1249,13 @@ export function AutoResearch(context: TerminalContext) {
                 </span>
                 <span
                   className="auto-runner-strip-text"
-                  title={topicRun.error || topicRun.lastLine || undefined}
+                  title={topicRun.state === "failed" ? topicRun.error || undefined : undefined}
                 >
                   {topicRun.state === "running"
-                    ? topicRun.lastLine || t("正在连接 Lab MCP…")
+                    ? t("运行中")
                     : topicRun.state === "failed"
                       ? topicRun.error || t("失败")
-                      : topicRun.lastLine || t("本轮执行已结束")}
+                      : t("本轮执行已结束")}
                 </span>
               </div>
               {topicRun.logPath && canOpenLogs && (

@@ -20,7 +20,8 @@ Lab 通过标准 MCP stdio 协议（`asterion_lab.mcp`）作为外部 AI 助手�
 内置 Python 运行时已在 `site-packages` 中写入源码路径指针（`.pth`），无论安装版还是开发环境均无需手工配置 `PYTHONPATH`。在 Terminal 的 **「研究 → AI」** 中可直接选择本机 CLI 与具体模型，新建并一键「启动 / 停止」任意课题（暂停或已完成的课题点「启动」会自动恢复为进行中）：
 
 - **Antigravity CLI（`agy`）**：从 `~/.gemini/bin` 与 `PATH` 发现，以 `-p --sandbox --disable-slash-commands --settings <内联权限JSON>` 后台执行，仅放行 `mcp(asterion-lab/*)` 并禁止 shell 与外网抓取；可用模型通过 `agy models` 实时读取并传 `--model`。
-- **Claude Code（`claude`）**：以 `-p --restricted --strict-mcp-config --mcp-config <内联MCP JSON> --allowedTools mcp__asterion-lab__* --permission-mode dontAsk` 仅开放 `asterion-lab` MCP，传 `--model`。
+- **Claude Code（`claude`）**：以 `-p --restricted --strict-mcp-config --mcp-config <内联MCP JSON> --allowedTools mcp__asterion-lab__*,Agent --permission-mode dontAsk` 开放 `asterion-lab` MCP 与原生子代理委派，传 `--model`。
+- **多代理对抗协作**：启动指令会引导支持子代理的外部 CLI（Antigravity `agy` / Claude Code）按四个独立角色子代理（`thinker-1`、`barrier-1`、`builder-1`、`redteam-1`）隔离上下文推进并各自上报席位，避免单代理同时构建与审查带来的确认偏误，且不在 Terminal 内自建大模型编排器。
 - **Codex（`codex`）**：以 `codex exec --skip-git-repo-check --trust -s read-only` 注入 `asterion-lab` MCP，从 `~/.codex/models_cache.json` 读取可用模型并传 `-m`。
 - **默认配置与日志**：可在 **「设置 → 研究服务 → 外部 AI 接入（MCP）」** 或「研究 → AI」顶栏直接切换 CLI 与按 CLI 记住的默认模型；运行日志落在 `<根>/terminal/logs/ai/`（与 `crashes/` 并列，点击状态条「日志」直接打开当前日志文件），不向磁盘写入临时配置 JSON，关闭 Terminal 时自动终止运行中的子进程。删除课题仅清理账本记录，保留已生成的因子与回测报告。
 
