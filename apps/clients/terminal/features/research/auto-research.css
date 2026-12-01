@@ -59,23 +59,32 @@
 }
 
 .auto-topic-cell {
-  display: flex;
-  flex-direction: column;
+  display: grid;
   gap: 2px;
-  min-width: 0;
+  min-width: 220px;
 }
 
 .auto-topic-row-head {
   display: flex;
-  flex-wrap: wrap;
   align-items: baseline;
-  gap: 6px;
+  gap: 8px;
+  min-width: 0;
+}
+
+.auto-topic-row-head .auto-hyp-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.auto-topic-row-head .auto-topic-id {
+  flex-shrink: 0;
 }
 
 .auto-topic-goal {
   color: var(--muted);
   font-size: var(--font-size-xs);
-  max-width: 340px;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -89,14 +98,19 @@
 }
 
 .auto-budget-inline {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 84px;
-  max-width: 120px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 124px;
+}
+
+.auto-budget-inline .auto-budget-track {
+  width: 64px;
+  flex-shrink: 0;
 }
 
 .auto-budget-inline-val {
+  flex-shrink: 0;
   color: var(--text);
   font-family: var(--font-terminal);
   font-size: var(--font-size-xs);
@@ -127,10 +141,9 @@
 }
 
 .auto-topic-meta {
-  display: flex;
-  flex-wrap: wrap;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   font-family: var(--font-terminal);
   font-size: var(--font-size-xs);
   color: var(--muted);
@@ -140,8 +153,44 @@
 .auto-row-actions {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
+  justify-content: flex-end;
+  gap: 12px;
   white-space: nowrap;
+}
+
+.auto-row-actions button.lab-link {
+  padding: 0;
+}
+
+.auto-topics-table {
+  table-layout: auto;
+}
+
+.auto-topics-table :is(th, td) {
+  padding-inline: 14px;
+}
+
+.auto-topics-table :is(th, td):not(:first-child) {
+  width: 1%;
+  white-space: nowrap;
+}
+
+.auto-topics-table :is(th, td):first-child {
+  padding-left: var(--space-page);
+}
+
+.auto-topics-table :is(th, td):last-child {
+  padding-right: var(--space-page);
+}
+
+.auto-topics-table td {
+  padding-block: 10px;
+  vertical-align: middle;
+}
+
+.auto-table th.auto-align-right,
+.auto-table td.auto-align-right {
+  text-align: right;
 }
 
 /* Detail header */
@@ -1041,9 +1090,17 @@
 }
 
 .auto-table td {
-  padding: 7px var(--space-3);
+  padding: 8px var(--space-3);
   border-bottom: 1px solid var(--line);
-  vertical-align: top;
+  vertical-align: middle;
+}
+
+.auto-pane .auto-table :is(th, td):first-child {
+  padding-left: var(--space-4);
+}
+
+.auto-pane .auto-table :is(th, td):last-child {
+  padding-right: var(--space-4);
 }
 
 .auto-table tbody tr.auto-hyp-row {
