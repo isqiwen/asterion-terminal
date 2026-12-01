@@ -175,7 +175,7 @@ function buildTopicPrompt(topic, locale = "zh-CN") {
         ? `Sealed holdout_begin: ${topic.holdoutBegin} (keep all exploration strictly before this date; use allow_holdout=true only for final lab_red_team_audit).`
         : "",
       `Trial budget: ${topic.trialsUsed}/${topic.trialBudget} used (${remaining} remaining).`,
-      `Multi-agent workflow: if your CLI supports subagents with MCP tools, spawn independent subagents for the four adversarial roles so each works in an isolated context (especially Red Team auditing Builder without confirmation bias). Register and report seats strictly under the four role seats \`thinker-1\` (role=thinker), \`barrier-1\` (role=barrier), \`builder-1\` (role=builder), and \`redteam-1\` (role=red_team) via ledger_update_seat — do not register a generic coordinator seat like agent-lead.`,
+      `Multi-agent workflow: spawn independent subagents (without inheriting parent history) for the four adversarial roles so each works in an isolated context with MCP tools (especially Red Team auditing Builder without confirmation bias). Register and report seats strictly under the four role seats \`thinker-1\` (role=thinker), \`barrier-1\` (role=barrier), \`builder-1\` (role=builder), and \`redteam-1\` (role=red_team) via ledger_update_seat — do not register a generic coordinator seat like agent-lead.`,
       `Steps: (1) thinker-1 calls ledger_get_session & ledger_search_graveyard first and proposes hypotheses via ledger_upsert_hypothesis; (2) barrier-1 evaluates factors and runs lab_barrier_check; (3) builder-1 writes strategy code via lab_save_source and runs lab_run_backtest / lab_run_sweep; (4) redteam-1 adversarially audits with lab_red_team_audit, sending failures to Graveyard with failure_tags and recording key verdicts via ledger_post_event. Mark all seats idle before finishing.`,
     ]
       .filter(Boolean)
@@ -189,7 +189,7 @@ function buildTopicPrompt(topic, locale = "zh-CN") {
       ? `留出封存边界：${topic.holdoutBegin}（所有探索任务必须严格早于该日期，仅最终红队审计允许传 allow_holdout=true）。`
       : "",
     `试错预算：已用 ${topic.trialsUsed} / ${topic.trialBudget}（剩余 ${remaining} 次）。`,
-    `多代理协作要求：若当前 CLI 支持带 MCP 权限的子代理，请为四个对抗角色分别拉起独立上下文的子代理协同推进（尤其确保红队在独立上下文中审查构建结果，避免确认偏误）。请严格使用四个角色席位名上报 ledger_update_seat：\`thinker-1\`（role=thinker）、\`barrier-1\`（role=barrier）、\`builder-1\`（role=builder）、\`redteam-1\`（role=red_team），不要注册 \`agent-lead\` 这类通用总控席位。`,
+    `多代理协作要求：请为四个对抗角色分别拉起不继承父历史的独立子代理（均携带 MCP 工具权限）协同推进，尤其确保红队在独立上下文中审查构建结果、避免确认偏误。请严格使用四个角色席位名上报 ledger_update_seat：\`thinker-1\`（role=thinker）、\`barrier-1\`（role=barrier）、\`builder-1\`（role=builder）、\`redteam-1\`（role=red_team），不要注册 \`agent-lead\` 这类通用总控席位。`,
     `执行流程：（1）thinker-1 先调用 ledger_get_session 与 ledger_search_graveyard 避开历史死路并通过 ledger_upsert_hypothesis 提案；（2）barrier-1 做因子评价并执行 lab_barrier_check 前置拦截；（3）builder-1 用 lab_save_source 写策略并运行 lab_run_backtest / lab_run_sweep；（4）redteam-1 用 lab_red_team_audit 做对抗审查，证伪假设带 failure_tags 写入墓地并用 ledger_post_event 记录关键结论。结束前将全部席位更新为 idle。`,
   ]
     .filter(Boolean)
@@ -486,9 +486,13 @@ function createAiRunnerManager({
         "-c",
         'approval_policy="never"',
         "-c",
+        "agents.max_threads=4",
+        "-c",
         `mcp_servers.${mcpClients.SERVER_NAME}.command=${JSON.stringify(spec.command)}`,
         "-c",
         `mcp_servers.${mcpClients.SERVER_NAME}.args=${JSON.stringify(spec.args)}`,
+        "-c",
+        `mcp_servers.${mcpClients.SERVER_NAME}.required=true`,
         ...(cleanModel ? ["-m", cleanModel] : []),
         "-",
       ];

@@ -21,8 +21,8 @@ Lab 通过标准 MCP stdio 协议（`asterion_lab.mcp`）作为外部 AI 助手�
 
 - **Antigravity CLI（`agy`）**：从 `~/.gemini/bin` 与 `PATH` 发现，以 `-p --sandbox --disable-slash-commands --settings <内联权限JSON>` 后台执行，仅放行 `mcp(asterion-lab/*)` 并禁止 shell 与外网抓取；可用模型通过 `agy models` 实时读取并传 `--model`。
 - **Claude Code（`claude`）**：以 `-p --restricted --strict-mcp-config --mcp-config <内联MCP JSON> --allowedTools mcp__asterion-lab__*,Agent --permission-mode dontAsk` 开放 `asterion-lab` MCP 与原生子代理委派，传 `--model`。
-- **多代理对抗协作**：启动指令会引导支持子代理的外部 CLI（Antigravity `agy` / Claude Code）按四个独立角色子代理（`thinker-1`、`barrier-1`、`builder-1`、`redteam-1`）隔离上下文推进并各自上报席位，避免单代理同时构建与审查带来的确认偏误，且不在 Terminal 内自建大模型编排器。
-- **Codex（`codex`）**：以 `codex exec --skip-git-repo-check --trust -s read-only` 注入 `asterion-lab` MCP，从 `~/.codex/models_cache.json` 读取可用模型并传 `-m`。
+- **Codex（`codex`）**：以 `codex exec --skip-git-repo-check --trust -s read-only -c agents.max_threads=4` 注入必选的 `asterion-lab` MCP（`required=true`），原生启用 `collaboration.spawn_agent` 四子代理并行（含主代理共 5 并发槽位），从 `~/.codex/models_cache.json` 读取可用模型并传 `-m`。
+- **多代理对抗协作**：三个外部 CLI（Antigravity `agy`、Claude Code 与 Codex）均具备原生子代理委派与 MCP 权限继承；启动指令会明确要求按四个不继承父历史的独立角色子代理（`thinker-1`、`barrier-1`、`builder-1`、`redteam-1`）协同推进并各自上报席位，避免单代理同时构建与审查带来的确认偏误，且不在 Terminal 内自建大模型编排器。
 - **默认配置与日志**：可在 **「设置 → 研究服务 → 外部 AI 接入（MCP）」** 或「研究 → AI」顶栏直接切换 CLI 与按 CLI 记住的默认模型；运行日志落在 `<根>/terminal/logs/ai/`（与 `crashes/` 并列，点击状态条「日志」直接打开当前日志文件），不向磁盘写入临时配置 JSON，关闭 Terminal 时自动终止运行中的子进程。删除课题仅清理账本记录，保留已生成的因子与回测报告。
 
 当 Terminal 处于运行状态时，`asterion_lab.mcp` 会自动经 `<根>/lab/endpoint.json`（权限 `0600`）复用同一活跃 Lab 进程，所有运行记录与进度实时显示在 Terminal 中；Terminal 关闭时自动回退为无头本地实例，仍共享同一 `<根>/lab/data/` 目录。

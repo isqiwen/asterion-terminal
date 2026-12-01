@@ -330,9 +330,11 @@ setInterval(() => {}, 1000);
   expect(codexRec.args).toContain("exec");
   expect(codexRec.args).toContain("--trust");
   expect(codexRec.args).toContain("read-only");
+  expect(codexRec.args).toContain("agents.max_threads=4");
   expect(codexRec.args).toContain("-m");
   expect(codexRec.args).toContain("gpt-6.2-sol");
   expect(codexRec.args).toContain('mcp_servers.asterion-lab.command="/opt/asterion/python3"');
+  expect(codexRec.args).toContain("mcp_servers.asterion-lab.required=true");
 
   // Rejects invalid model characters
   await expect(
