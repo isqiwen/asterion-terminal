@@ -1672,3 +1672,12 @@ class Service:
         except KeyError as err:
             raise ValueError(str(err)) from None
         self._fill_research_session(result, item)
+
+    async def on_delete_research_session(self, request, _):
+        ledger = self._open_ledger()
+        if ledger is None:
+            raise ValueError(f"session not found: {request.session_id}")
+        try:
+            await self.read(ledger.delete_session, request.session_id)
+        except KeyError as err:
+            raise ValueError(str(err)) from None

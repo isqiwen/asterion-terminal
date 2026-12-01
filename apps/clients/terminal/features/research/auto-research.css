@@ -1,5 +1,5 @@
-/* Auto Research: read-only real-time telemetry of external AI research sessions,
-   inspired by live verifier/fleet displays and grounded in Asterion's hairline palette. */
+/* AI Research: topic list overview and live per-topic observatory for external
+   AI assistants working against Asterion Lab's deterministic verifier. */
 
 .auto-research {
   display: flex;
@@ -12,7 +12,7 @@
   background: var(--canvas);
 }
 
-/* Minimalist empty state: one status line + copyable MCP command. */
+/* Minimalist empty state: one status line + direct action(s). */
 .auto-empty {
   flex: 1;
   display: flex;
@@ -37,11 +37,131 @@
   gap: var(--space-2);
 }
 
+/* Topic list toolbar & table */
+.auto-list-bar {
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-page);
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.auto-list-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.auto-topic-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.auto-topic-row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.auto-topic-goal {
+  color: var(--muted);
+  font-size: var(--font-size-xs);
+  max-width: 340px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.auto-status-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.auto-budget-inline {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 84px;
+  max-width: 120px;
+}
+
+.auto-budget-inline-val {
+  color: var(--text);
+  font-family: var(--font-terminal);
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.auto-num {
+  font-family: var(--font-terminal);
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.auto-num-ok {
+  color: var(--success);
+  font-weight: 600;
+}
+
+.auto-num-danger {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.auto-num-muted {
+  color: var(--muted);
+}
+
+.auto-topic-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-terminal);
+  font-size: var(--font-size-xs);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.auto-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  white-space: nowrap;
+}
+
+/* Detail header */
 .auto-head-actions {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1);
+}
+
+.auto-topic-title {
+  color: var(--text-strong);
+  font-size: var(--font-size-md);
+  font-weight: 600;
+}
+
+.auto-topic-id {
+  color: var(--muted);
+  font-family: var(--font-terminal);
+  font-size: var(--font-size-xs);
 }
 
 .auto-dialog {
@@ -107,12 +227,6 @@
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
-}
-
-.auto-session-select {
-  min-width: 180px;
-  max-width: 320px;
-  font-weight: 500;
 }
 
 .auto-meta-pill {
@@ -592,7 +706,7 @@
   overflow: auto;
 }
 
-/* Hypotheses & Graveyard table */
+/* Tables */
 .auto-table {
   width: 100%;
   border-collapse: collapse;

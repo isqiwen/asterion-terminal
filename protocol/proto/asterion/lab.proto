@@ -47,6 +47,7 @@ message Request {
     GetResearchSession get_research_session = 61;
     CreateResearchSession create_research_session = 62;
     UpdateResearchSessionStatus update_research_session_status = 63;
+    DeleteResearchSession delete_research_session = 64;
   }
 }
 
@@ -91,6 +92,7 @@ message Response {
     ResearchSessionDetail get_research_session = 61;
     ResearchSessionSummary create_research_session = 62;
     ResearchSessionSummary update_research_session_status = 63;
+    common.Empty delete_research_session = 64;
   }
 }
 
@@ -735,6 +737,10 @@ message CreateResearchSession {
 message UpdateResearchSessionStatus {
   string session_id = 1;
   string status = 2;
+}
+
+message DeleteResearchSession {
+  string session_id = 1;
 }
 
 message ResearchSessionSummary {

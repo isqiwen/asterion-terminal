@@ -142,8 +142,8 @@ test(
     prepare();
     await page.goto("/");
     await openView(page, "autoResearch");
-    await expect(page.getByText("尚无 AI 研究会话")).toBeVisible({ timeout: 15000 });
-    await expect(page.getByRole("button", { name: "新建会话" })).toBeVisible();
+    await expect(page.getByText("尚无 AI 研究课题")).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole("button", { name: "新建课题" })).toBeVisible();
     await expect(page.getByRole("button", { name: "MCP 接入设置" })).toBeVisible();
 
     // Drive the real MCP stdio server against Terminal's live Lab Unix socket (endpoint.json).
@@ -231,7 +231,16 @@ proc.wait(timeout=15)
       mcpDriver,
     ]);
 
-    // Terminal's polling picks up the live session written by the external MCP process.
+    // Terminal's topic list picks up the live topic written by the external MCP process.
+    const topicsTable = page.getByRole("table", { name: "研究课题" });
+    await expect(topicsTable.getByText("螺纹趋势自动研究")).toBeVisible({ timeout: 15000 });
+    await expect(topicsTable.getByText("1 / 10")).toBeVisible();
+    await page.screenshot({
+      path: join(__dirname, "../test-results/research-lab-auto-list.png"),
+    });
+
+    // Open the topic to inspect live seats, funnel, red-team audit, and graveyard.
+    await topicsTable.getByText("螺纹趋势自动研究").click();
     await expect(page.getByText("双均线短周期趋势")).toBeVisible({ timeout: 15000 });
     await expect(page.getByText(/Red-Team ACCEPTED H-e2e-1/)).toBeVisible({ timeout: 15000 });
     await expect(page.getByText("cost_killed")).toBeVisible();

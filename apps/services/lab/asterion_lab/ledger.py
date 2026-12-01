@@ -199,6 +199,14 @@ class ResearchLedger:
                 raise KeyError(f"session not found: {session_id}")
         return self.get_session_summary(session_id)
 
+    def delete_session(self, session_id: str) -> None:
+        """Delete a session and its hypotheses, events, and seats from the ledger."""
+        with self.db:
+            self.db.execute("begin immediate")
+            cur = self.db.execute("delete from sessions where id = ?", (session_id,))
+            if cur.rowcount == 0:
+                raise KeyError(f"session not found: {session_id}")
+
     def get_session_summary(self, session_id: str) -> dict:
         row = self.db.execute("select * from sessions where id = ?", (session_id,)).fetchone()
         if row is None:

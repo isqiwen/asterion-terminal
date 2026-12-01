@@ -27,7 +27,7 @@ function makeContext(navigate = vi.fn(), openSettings = vi.fn()): TerminalContex
   } as unknown as TerminalContext;
 }
 
-test("empty state opens lab MCP settings and allows creating a research session", async () => {
+test("empty state opens lab MCP settings and creating a topic opens its live detail view", async () => {
   const created = create(ResearchSessionSummarySchema, {
     id: "rs-new-1",
     title: "黑色系展期动量",
@@ -60,16 +60,16 @@ test("empty state opens lab MCP settings and allows creating a research session"
   const openSettings = vi.fn();
   render(<AutoResearch {...makeContext(vi.fn(), openSettings)} />);
 
-  expect(await screen.findByText("尚无 AI 研究会话")).toBeTruthy();
+  expect(await screen.findByText("尚无 AI 研究课题")).toBeTruthy();
 
   fireEvent.click(screen.getByRole("button", { name: "MCP 接入设置" }));
   expect(openSettings).toHaveBeenCalledWith("lab");
 
-  fireEvent.click(screen.getByRole("button", { name: "新建会话" }));
-  fireEvent.change(screen.getByLabelText("研究主题"), { target: { value: "黑色系展期动量" } });
+  fireEvent.click(screen.getByRole("button", { name: "新建课题" }));
+  fireEvent.change(screen.getByLabelText("课题主题"), { target: { value: "黑色系展期动量" } });
   fireEvent.change(screen.getByLabelText("留出封存起始日"), { target: { value: "2026-01-20" } });
   fireEvent.change(screen.getByLabelText("试错预算"), { target: { value: "30" } });
-  fireEvent.click(screen.getByRole("button", { name: "创建会话" }));
+  fireEvent.click(screen.getByRole("button", { name: "创建课题" }));
 
   await waitFor(() =>
     expect(lab).toHaveBeenCalledWith({
@@ -84,12 +84,15 @@ test("empty state opens lab MCP settings and allows creating a research session"
       },
     }),
   );
+  // Creating a topic opens its detail view directly; back button returns to list
   expect(await screen.findByText("0 / 30")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "← 课题列表" }));
+  expect(await screen.findByRole("table", { name: "研究课题" })).toBeTruthy();
 });
 
-test("renders live fleet, trial budget, graveyard filter, and navigates to Lab reports", async () => {
+test("topic list filters/deletes topics and opens live detail with fleet, graveyard, and report links", async () => {
   const now = BigInt(Date.now() - 15_000);
-  const summary = {
+  const activeTopic = {
     id: "rs-trend-1",
     title: "金属趋势研究",
     goal: "Explore trend and carry",
@@ -113,15 +116,26 @@ test("renders live fleet, trial budget, graveyard filter, and navigates to Lab r
     checkerAccepted: 3,
     checkerRejected: 1,
   };
+  const doneTopic = {
+    ...activeTopic,
+    id: "rs-old-2",
+    title: "化工反转归档",
+    goal: "Completed archive",
+    status: "completed",
+    seatsActive: 0,
+    trialsUsed: 20,
+    trialBudget: 20,
+  };
+  let stored = [activeTopic, doneTopic];
 
   vi.mocked(lab).mockReset();
   vi.mocked(lab).mockImplementation(async operation => {
     if (operation?.case === "listResearchSessions") {
-      return create(ResearchSessionsSchema, { sessions: [summary] }) as never;
+      return create(ResearchSessionsSchema, { sessions: stored }) as never;
     }
     if (operation?.case === "getResearchSession") {
       return create(ResearchSessionDetailSchema, {
-        session: summary,
+        session: activeTopic,
         seats: [
           {
             seat: "redteam-1",
@@ -207,9 +221,13 @@ test("renders live fleet, trial budget, graveyard filter, and navigates to Lab r
     }
     if (operation?.case === "updateResearchSessionStatus") {
       return create(ResearchSessionSummarySchema, {
-        ...summary,
+        ...activeTopic,
         status: operation.value.status,
       }) as never;
+    }
+    if (operation?.case === "deleteResearchSession") {
+      stored = stored.filter(item => item.id !== operation.value.sessionId);
+      return {} as never;
     }
     throw new Error(`unexpected call: ${String(operation?.case)}`);
   });
@@ -223,9 +241,37 @@ test("renders live fleet, trial budget, graveyard filter, and navigates to Lab r
   const navigate = vi.fn();
   render(<AutoResearch {...makeContext(navigate)} />);
 
-  expect(await screen.findByText("12 / 50")).toBeTruthy();
+  // Topic list shows both topics with status filters
+  const table = await screen.findByRole("table", { name: "研究课题" });
+  expect(within(table).getByText("金属趋势研究")).toBeTruthy();
+  expect(within(table).getByText("化工反转归档")).toBeTruthy();
 
-  // Copy AI brief includes session ID, pinned dataset version, and sealed holdout boundary
+  // Filter list to completed topics only, then back to all
+  fireEvent.click(screen.getByRole("button", { name: "已完成 (1)" }));
+  expect(within(table).queryByText("金属趋势研究")).toBeNull();
+  expect(within(table).getByText("化工反转归档")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "全部 (2)" }));
+
+  // Delete archived topic via two-step confirmation
+  fireEvent.click(screen.getByRole("button", { name: "删除 化工反转归档" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认删除 化工反转归档" }));
+  await waitFor(() =>
+    expect(lab).toHaveBeenCalledWith({
+      case: "deleteResearchSession",
+      value: { sessionId: "rs-old-2" },
+    }),
+  );
+
+  // Open the active topic detail dashboard
+  fireEvent.click(within(table).getByText("金属趋势研究"));
+  expect(await screen.findByText("跨品种展期动量")).toBeTruthy();
+  expect(screen.getByText("12 / 50")).toBeTruthy();
+  expect(screen.getByText("d8574294")).toBeTruthy();
+  expect(screen.getByText("≥ 2026-01-20")).toBeTruthy();
+  expect(screen.getAllByText("redteam-1").length).toBeGreaterThanOrEqual(2);
+  expect(screen.getByText("cost_killed")).toBeTruthy();
+
+  // Copy AI brief includes topic ID, pinned dataset version, and sealed holdout boundary
   fireEvent.click(screen.getByRole("button", { name: "复制给 AI" }));
   await waitFor(() => {
     const prompt = writeText.mock.calls.at(-1)?.[0] as string;
@@ -234,7 +280,7 @@ test("renders live fleet, trial budget, graveyard filter, and navigates to Lab r
     expect(prompt).toContain("d8574294");
   });
 
-  // Pause active session
+  // Pause active topic
   fireEvent.click(screen.getByRole("button", { name: "暂停" }));
   await waitFor(() =>
     expect(lab).toHaveBeenCalledWith({
@@ -242,13 +288,8 @@ test("renders live fleet, trial budget, graveyard filter, and navigates to Lab r
       value: { sessionId: "rs-trend-1", status: "paused" },
     }),
   );
-  expect(screen.getByText("d8574294")).toBeTruthy();
-  expect(screen.getByText("≥ 2026-01-20")).toBeTruthy();
-  expect(screen.getAllByText("redteam-1").length).toBeGreaterThanOrEqual(2);
-  expect(screen.getByText("跨品种展期动量")).toBeTruthy();
-  expect(screen.getByText("cost_killed")).toBeTruthy();
 
-  // Click through to Lab factor report & backtest run
+  // Click through to Lab factor report & sweep
   fireEvent.click(screen.getByRole("button", { name: "因子报告" }));
   expect(navigate).toHaveBeenCalledWith("workspace.lab-factors", {
     params: { factorResult: "fac-001" },
@@ -259,14 +300,11 @@ test("renders live fleet, trial budget, graveyard filter, and navigates to Lab r
     params: { sweep: "sw-001" },
   });
 
-  // Filter table to Graveyard only
+  // Filter table to Graveyard only and expand verdict reason
   fireEvent.click(
     within(screen.getByRole("group", { name: "假设筛选" })).getByRole("button", { name: "墓地" }),
   );
   expect(screen.queryByText("跨品种展期动量")).toBeNull();
-  expect(screen.getByText("高频反转因子")).toBeTruthy();
-
-  // Expand row details to verify verdict reason is displayed
   fireEvent.click(screen.getByText("高频反转因子"));
   expect(screen.getByText("Wiped out at 2-tick slippage")).toBeTruthy();
 
@@ -293,7 +331,7 @@ test("hides MCP setup prompts once at least one external AI client is configured
   });
   try {
     render(<AutoResearch {...makeContext()} />);
-    expect(await screen.findByRole("button", { name: "新建会话" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "新建课题" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "MCP 接入设置" })).toBeNull();
   } finally {
     vi.unstubAllGlobals();

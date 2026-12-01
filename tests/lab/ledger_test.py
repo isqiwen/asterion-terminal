@@ -469,6 +469,18 @@ class LedgerAndRedTeamTest(unittest.TestCase):
         ).update_research_session_status
         self.assertEqual(paused_pb.status, "paused")
 
+        # Deleting a session removes it from the ledger while leaving Lab runs intact
+        del_reply = asyncio.run(
+            self.service.reply(
+                Request(id=14, delete_research_session={"session_id": created_pb.id})
+            )
+        )
+        self.assertEqual(del_reply.WhichOneof("result"), "delete_research_session")
+        after_del = asyncio.run(
+            self.service.reply(Request(id=15, list_research_sessions={"limit": 10}))
+        ).list_research_sessions
+        self.assertEqual([s.id for s in after_del.sessions], ["rs-full"])
+
 
 if __name__ == "__main__":
     unittest.main()
