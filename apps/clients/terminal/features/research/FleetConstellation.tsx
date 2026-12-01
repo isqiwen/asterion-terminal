@@ -173,50 +173,96 @@ function primaryMetricSummary(h: ResearchHypothesis): string {
   return h.family || h.stage;
 }
 
-// Extract the last few cross-role handoffs from chronological session events and active seats, newest first.
-function extractHandoffs(
+const ROLE_ORDER: Record<RoleKey, number> = {
+  thinker: 0,
+  barrier: 1,
+  builder: 2,
+  red_team: 3,
+};
+
+const UPSTREAM_ROLE: Partial<Record<RoleKey, RoleKey>> = {
+  barrier: "thinker",
+  builder: "barrier",
+  red_team: "builder",
+};
+
+// Extract real clockwise pipeline handoffs (Thinker -> Barrier -> Builder -> Red Team) and
+// graveyard feedback (Barrier / Red Team -> Thinker) from per-hypothesis progression, newest first.
+export function extractHandoffs(
   events: ResearchEvent[],
   seats: ResearchSeat[],
+  hypotheses: ResearchHypothesis[],
   seatRoles: Map<string, RoleKey>,
 ): Array<{ from: RoleKey; to: RoleKey }> {
-  const chronological = [...events].sort((a, b) => Number(a.timeMs - b.timeMs));
-  type RoleStamp = { role: RoleKey; timeMs: bigint };
-  const lastByHyp = new Map<string, RoleStamp>();
-  let lastOverall: RoleStamp | null = null;
-  const raw: Array<{ from: RoleKey; to: RoleKey }> = [];
+  type TimedHandoff = { from: RoleKey; to: RoleKey; timeMs: bigint };
+  const raw: TimedHandoff[] = [];
+  const maxOrderByHyp = new Map<string, number>();
+  const rejectedByHyp = new Map<string, { role: RoleKey; timeMs: bigint }>();
+  const rejections: Array<{ role: RoleKey; timeMs: bigint }> = [];
 
+  const chronological = [...events].sort((a, b) =>
+    a.timeMs < b.timeMs ? -1 : a.timeMs > b.timeMs ? 1 : 0,
+  );
   for (const ev of chronological) {
+    if (!ev.hypothesisId) continue;
     const role = seatNameToRole(ev.seat, seatRoles);
     if (!role) continue;
-    const prev: RoleStamp | null =
-      (ev.hypothesisId ? lastByHyp.get(ev.hypothesisId) : undefined) ?? lastOverall;
-    if (prev && prev.role !== role) raw.push({ from: prev.role, to: role });
-    if (ev.hypothesisId) lastByHyp.set(ev.hypothesisId, { role, timeMs: ev.timeMs });
-    lastOverall = { role, timeMs: ev.timeMs };
-  }
-
-  // Reflect an active handoff immediately when a working seat picks up a hypothesis after the last event.
-  const workingSeats = [...seats]
-    .filter(s => s.state === "working")
-    .sort((a, b) => Number(a.updatedMs - b.updatedMs));
-  for (const seat of workingSeats) {
-    const role = normalizeRole(seat.role) ?? seatNameToRole(seat.seat, seatRoles);
-    if (!role) continue;
-    const prev: RoleStamp | null =
-      (seat.hypothesisId ? lastByHyp.get(seat.hypothesisId) : undefined) ?? lastOverall;
-    if (prev && prev.role !== role && seat.updatedMs >= prev.timeMs) {
-      raw.push({ from: prev.role, to: role });
+    const order = ROLE_ORDER[role];
+    const prevOrder = maxOrderByHyp.get(ev.hypothesisId) ?? 0;
+    const upstream = UPSTREAM_ROLE[role];
+    if (upstream && order > prevOrder) {
+      raw.push({ from: upstream, to: role, timeMs: ev.timeMs });
+      maxOrderByHyp.set(ev.hypothesisId, order);
+    }
+    if (ev.accepted === false && (role === "barrier" || role === "red_team")) {
+      const stamp = { role, timeMs: ev.timeMs };
+      rejectedByHyp.set(ev.hypothesisId, stamp);
+      rejections.push(stamp);
     }
   }
 
+  // Record graveyard feedback when Thinker creates a follow-up hypothesis after a rejection.
+  for (const h of [...hypotheses].sort((a, b) =>
+    a.createdMs < b.createdMs ? -1 : a.createdMs > b.createdMs ? 1 : 0,
+  )) {
+    let cause = h.parentId ? rejectedByHyp.get(h.parentId) : undefined;
+    if (!cause) {
+      for (let i = rejections.length - 1; i >= 0; i -= 1) {
+        if (rejections[i]!.timeMs <= h.createdMs) {
+          cause = rejections[i];
+          break;
+        }
+      }
+    }
+    if (cause && h.createdMs >= cause.timeMs) {
+      raw.push({ from: cause.role, to: "thinker", timeMs: h.createdMs });
+    }
+  }
+
+  // Reflect an active forward handoff when a working seat picks up a specific hypothesis.
+  for (const seat of seats) {
+    if (seat.state !== "working" || !seat.hypothesisId) continue;
+    const role = normalizeRole(seat.role) ?? seatNameToRole(seat.seat, seatRoles);
+    if (!role) continue;
+    const order = ROLE_ORDER[role];
+    const upstream = UPSTREAM_ROLE[role];
+    const prevOrder = maxOrderByHyp.get(seat.hypothesisId) ?? 0;
+    if (upstream && order > prevOrder) {
+      raw.push({ from: upstream, to: role, timeMs: seat.updatedMs });
+      maxOrderByHyp.set(seat.hypothesisId, order);
+    }
+  }
+
+  raw.sort((a, b) => (b.timeMs < a.timeMs ? -1 : b.timeMs > a.timeMs ? 1 : 0));
   const recent: Array<{ from: RoleKey; to: RoleKey }> = [];
-  const seen = new Set<string>();
-  for (let i = raw.length - 1; i >= 0 && recent.length < MAX_HANDOFFS; i -= 1) {
-    const pair = raw[i]!;
-    const key = `${pair.from}->${pair.to}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    recent.push(pair);
+  const seenPair = new Set<string>();
+  for (const item of raw) {
+    if (recent.length >= MAX_HANDOFFS) break;
+    // Keep at most one arc per role pair (most recent direction) so lines never double up.
+    const pairKey = item.from < item.to ? `${item.from}--${item.to}` : `${item.to}--${item.from}`;
+    if (seenPair.has(pairKey)) continue;
+    seenPair.add(pairKey);
+    recent.push({ from: item.from, to: item.to });
   }
   return recent;
 }
@@ -387,7 +433,7 @@ export function FleetConstellation({
         candidateItems: nextCandidates,
         candidateOverflow: Math.max(0, candidateHyps.length - MAX_CANDIDATES),
         candidateCount: topic.stageCounts.candidate ?? candidateHyps.length,
-        handoffs: extractHandoffs(events, seats, seatRoleMap),
+        handoffs: extractHandoffs(events, seats, hypotheses, seatRoleMap),
         primarySeatIds: rolePrimary,
       };
     }, [

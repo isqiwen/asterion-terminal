@@ -3,13 +3,17 @@ import { create } from "@bufbuild/protobuf";
 import { expect, test, vi } from "vitest";
 import { lab } from "../../src/bridge/lab";
 import {
+  ResearchEventSchema,
   ResearchGraveyardSchema,
+  ResearchHypothesisSchema,
+  ResearchSeatSchema,
   ResearchSessionDetailSchema,
   ResearchSessionSummarySchema,
   ResearchSessionsSchema,
 } from "../../src/generated/asterion/lab_pb";
 import type { TerminalContext } from "../../src/host/feature-registry";
 import { AutoResearch } from "./AutoResearch";
+import { extractHandoffs } from "./FleetConstellation";
 
 vi.mock("../../src/bridge/lab", () => ({
   lab: vi.fn(),
@@ -727,4 +731,50 @@ test("reopens a budget-exhausted topic in one click with fresh budget and launch
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+test("extractHandoffs emits only clockwise pipeline and graveyard feedback arcs without diagonal artifacts", () => {
+  const seatRoles = new Map([
+    ["thinker", "thinker" as const],
+    ["barrier", "barrier" as const],
+    ["builder", "builder" as const],
+    ["redteam", "red_team" as const],
+  ]);
+  const hyps = [
+    create(ResearchHypothesisSchema, { id: "H-1", createdMs: 100n }),
+    create(ResearchHypothesisSchema, { id: "H-2", createdMs: 500n }),
+  ];
+  const events = [
+    // Unrelated session-level notes interleaved across parallel roles must not create diagonal links
+    create(ResearchEventSchema, { id: 1n, seat: "redteam", hypothesisId: "", timeMs: 110n }),
+    create(ResearchEventSchema, { id: 2n, seat: "barrier", hypothesisId: "H-1", timeMs: 200n }),
+    create(ResearchEventSchema, { id: 3n, seat: "builder", hypothesisId: "H-1", timeMs: 300n }),
+    // Late barrier note on H-1 after builder started must not regress H-1 or link barrier <-> red_team
+    create(ResearchEventSchema, { id: 4n, seat: "barrier", hypothesisId: "H-1", timeMs: 350n }),
+    create(ResearchEventSchema, {
+      id: 5n,
+      seat: "redteam",
+      hypothesisId: "H-1",
+      accepted: false,
+      timeMs: 400n,
+    }),
+    create(ResearchEventSchema, { id: 6n, seat: "barrier", hypothesisId: "", timeMs: 450n }),
+    create(ResearchEventSchema, { id: 7n, seat: "barrier", hypothesisId: "H-2", timeMs: 600n }),
+  ];
+  const seats = [
+    create(ResearchSeatSchema, {
+      seat: "thinker",
+      role: "thinker",
+      state: "working",
+      hypothesisId: "",
+      updatedMs: 480n,
+    }),
+  ];
+
+  expect(extractHandoffs(events, seats, hyps, seatRoles)).toEqual([
+    { from: "thinker", to: "barrier" },
+    { from: "red_team", to: "thinker" },
+    { from: "builder", to: "red_team" },
+    { from: "barrier", to: "builder" },
+  ]);
 });
