@@ -365,6 +365,7 @@ setInterval(() => {}, 1000);
   expect(codexRec.args).toContain('model_reasoning_effort="high"');
   expect(codexRec.args).toContain('mcp_servers.asterion-lab.command="/opt/asterion/python3"');
   expect(codexRec.args).toContain("mcp_servers.asterion-lab.required=true");
+  expect(codexRec.args).toContain('mcp_servers.asterion-lab.default_tools_approval_mode="approve"');
 
   // Rejects invalid model characters and invalid reasoning efforts
   await expect(

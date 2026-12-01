@@ -90,6 +90,7 @@ test("installs, updates, and uninstalls MCP config across Antigravity, Claude Co
   expect(codexToml).toContain('model = "gpt-5"');
   expect(codexToml).toContain("[mcp_servers.other]");
   expect(codexToml).toContain('[mcp_servers."asterion-lab"]');
+  expect(codexToml).toContain('default_tools_approval_mode = "approve"');
 
   // Changing python path marks clients outdated until updated
   const movedOpts = { ...opts, pythonExecutable: "/new/python3" };

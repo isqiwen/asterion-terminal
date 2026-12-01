@@ -690,6 +690,34 @@ TOOLS = [
 ]
 
 
+_READ_ONLY_TOOLS = frozenset(
+    {
+        "lab_dataset_info",
+        "lab_list_modules",
+        "lab_read_source",
+        "lab_get_run",
+        "lab_list_runs",
+        "lab_get_activity",
+        "ledger_list_sessions",
+        "ledger_get_session",
+        "ledger_search_graveyard",
+    }
+)
+
+
+def _with_annotations(tool: dict) -> dict:
+    if "annotations" in tool:
+        return tool
+    return {
+        **tool,
+        "annotations": {
+            "readOnlyHint": tool.get("name") in _READ_ONLY_TOOLS,
+            "destructiveHint": False,
+            "openWorldHint": False,
+        },
+    }
+
+
 class LabMCPServer:
     """MCP JSON-RPC 2.0 handler backed by `LabClient` and `ResearchLedger`."""
 
@@ -709,7 +737,7 @@ class LabMCPServer:
         self._extra_handlers[schema["name"]] = handler
 
     def all_tools(self) -> list[dict]:
-        return [*TOOLS, *self._extra_tools]
+        return [_with_annotations(t) for t in (*TOOLS, *self._extra_tools)]
 
     async def _get_run_detail(self, run_id: str, include_report: bool = False) -> dict:
         reply = await self.client.call(Request(get_run={"id": run_id}))

@@ -193,6 +193,7 @@ function formatCodexBlock(spec) {
     `[mcp_servers."${SERVER_NAME}"]`,
     `command = ${JSON.stringify(spec.command)}`,
     `args = ${JSON.stringify(spec.args)}`,
+    `default_tools_approval_mode = "approve"`,
   ].join("\n");
 }
 
