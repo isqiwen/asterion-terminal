@@ -22,42 +22,15 @@ export interface AiRunnerInfo {
 export interface AiModelOption {
   id: string;
   label: string;
-  efforts?: string[];
-  defaultEffort?: string;
-}
-
-export function splitModelSpec(value: string): { model: string; effort: string } {
-  const clean = value.trim();
-  const idx = clean.indexOf("@");
-  if (idx === -1) return { model: clean, effort: "" };
-  return { model: clean.slice(0, idx), effort: clean.slice(idx + 1) };
-}
-
-export function joinModelSpec(model: string, effort: string): string {
-  const cleanModel = model.trim();
-  const cleanEffort = effort.trim();
-  if (!cleanEffort) return cleanModel;
-  return `${cleanModel}@${cleanEffort}`;
 }
 
 export function formatModelSpec(value: string): string {
-  const { model, effort } = splitModelSpec(value);
-  if (model && effort) return `${model} · ${effort}`;
-  return model || effort;
-}
-
-export function resolveEffortOptions(
-  models: AiModelOption[],
-  modelId: string,
-): { efforts: string[]; defaultEffort: string } {
-  const matched =
-    (modelId ? models.find(item => item.id === modelId) : null) ??
-    models.find(item => (item.efforts?.length ?? 0) > 0) ??
-    null;
-  return {
-    efforts: matched?.efforts ?? [],
-    defaultEffort: matched?.defaultEffort ?? "",
-  };
+  const clean = value.trim();
+  const idx = clean.indexOf("@");
+  if (idx === -1) return clean;
+  const model = clean.slice(0, idx);
+  const effort = clean.slice(idx + 1);
+  return model && effort ? `${model} (${effort})` : model || effort;
 }
 export interface AiRunStatus {
   topicId: string;

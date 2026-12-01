@@ -652,12 +652,8 @@ test("reopens a budget-exhausted topic in one click with fresh budget and launch
     ]),
     aiState: vi.fn().mockResolvedValue({ runners, runs: [] }),
     aiModels: vi.fn().mockResolvedValue([
-      {
-        id: "gpt-5.4",
-        label: "GPT-5.4",
-        efforts: ["low", "medium", "high", "xhigh"],
-        defaultEffort: "medium",
-      },
+      { id: "gpt-5.4@medium", label: "GPT-5.4 (Medium)" },
+      { id: "gpt-5.4@xhigh", label: "GPT-5.4 (XHigh)" },
     ]),
     aiStart,
     aiStop: vi.fn().mockResolvedValue({ runners, runs: [] }),
@@ -679,9 +675,10 @@ test("reopens a budget-exhausted topic in one click with fresh budget and launch
     expect(screen.queryByRole("button", { name: "恢复" })).toBeNull();
     expect(document.querySelectorAll("animateMotion").length).toBe(0);
 
-    // Select Codex model + reasoning effort before reopening
-    fireEvent.change(await screen.findByLabelText("AI 模型"), { target: { value: "gpt-5.4" } });
-    fireEvent.change(await screen.findByLabelText("思考程度"), { target: { value: "xhigh" } });
+    // Select Codex model with reasoning effort from the single model dropdown before reopening
+    fireEvent.change(await screen.findByLabelText("AI 模型"), {
+      target: { value: "gpt-5.4@xhigh" },
+    });
 
     fireEvent.click(detailReopen);
     await waitFor(() =>

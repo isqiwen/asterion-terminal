@@ -8,6 +8,15 @@ const mcpClients = require("./mcp-clients.cjs");
 
 const TOPIC_ID_RE = /^[A-Za-z0-9._-]{1,80}$/;
 const MODEL_ID_RE = /^[A-Za-z0-9._:/-]{1,120}$/;
+const EFFORT_LABELS = {
+  minimal: "Minimal",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "XHigh",
+  max: "Max",
+  ultra: "Ultra",
+};
 const EFFORT_RE = /^(minimal|low|medium|high|xhigh|max|ultra)$/;
 // Matches CSI and OSC terminal escape sequences so status summaries stay plain text.
 const ANSI_RE =
@@ -274,28 +283,16 @@ function readClaudeModels(homeDir) {
 function readCodexModels(homeDir) {
   const out = [];
   const seen = new Set();
-  let configModel = "";
-  let configEffort = "";
-  try {
-    const configPath = path.join(homeDir, ".codex", "config.toml");
-    if (fs.existsSync(configPath)) {
-      const raw = fs.readFileSync(configPath, "utf8");
-      const m = raw.match(/^\s*model\s*=\s*"([^"]+)"/m);
-      if (m) configModel = m[1].trim();
-      const e = raw.match(/^\s*model_reasoning_effort\s*=\s*"([^"]+)"/m);
-      if (e && EFFORT_RE.test(e[1].trim())) configEffort = e[1].trim();
-    }
-  } catch {
-    /* Ignore unreadable codex config. */
-  }
-  const add = (id, label, efforts = [], defaultEffort = "") => {
+  const seenSlugs = new Set();
+  const add = (id, label) => {
     const clean = String(id || "").trim();
-    if (!clean || !MODEL_ID_RE.test(clean) || seen.has(clean)) return;
+    if (!clean || seen.has(clean)) return;
+    const { model, effort } = parseModelSpec(clean);
+    if (!model || !MODEL_ID_RE.test(model)) return;
+    if (effort && !EFFORT_RE.test(effort)) return;
     seen.add(clean);
-    const entry = { id: clean, label: label || clean };
-    if (efforts.length > 0) entry.efforts = efforts;
-    if (defaultEffort) entry.defaultEffort = defaultEffort;
-    out.push(entry);
+    seenSlugs.add(model);
+    out.push({ id: clean, label: label || clean });
   };
   try {
     const cachePath = path.join(homeDir, ".codex", "models_cache.json");
@@ -304,24 +301,37 @@ function readCodexModels(homeDir) {
       if (Array.isArray(parsed?.models)) {
         for (const item of parsed.models) {
           if (!item || typeof item !== "object" || item.visibility === "hide") continue;
+          const slug = String(item.slug || "").trim();
+          const name = String(item.display_name || slug).trim();
+          if (!slug || !MODEL_ID_RE.test(slug)) continue;
           const efforts = Array.isArray(item.supported_reasoning_levels)
             ? item.supported_reasoning_levels
                 .map(level => String(level?.effort || "").trim())
                 .filter(effort => EFFORT_RE.test(effort))
             : [];
-          const modelDefault =
-            typeof item.default_reasoning_level === "string" &&
-            EFFORT_RE.test(item.default_reasoning_level.trim())
-              ? item.default_reasoning_level.trim()
-              : "";
-          add(item.slug, item.display_name || item.slug, efforts, configEffort || modelDefault);
+          if (efforts.length > 0) {
+            for (const effort of efforts) {
+              add(`${slug}@${effort}`, `${name} (${EFFORT_LABELS[effort]})`);
+            }
+          } else {
+            add(slug, name);
+          }
         }
       }
     }
   } catch {
     /* Ignore unreadable codex models cache. */
   }
-  if (configModel) add(configModel, configModel, [], configEffort);
+  try {
+    const configPath = path.join(homeDir, ".codex", "config.toml");
+    if (fs.existsSync(configPath)) {
+      const raw = fs.readFileSync(configPath, "utf8");
+      const m = raw.match(/^\s*model\s*=\s*"([^"]+)"/m);
+      if (m && !seenSlugs.has(m[1].trim())) add(m[1], m[1]);
+    }
+  } catch {
+    /* Ignore unreadable codex config. */
+  }
   return out;
 }
 

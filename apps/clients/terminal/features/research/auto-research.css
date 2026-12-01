@@ -257,21 +257,21 @@
 }
 
 .auto-runner-select {
-  max-width: 132px;
+  width: 124px;
+  flex-shrink: 0;
   min-height: 26px;
   font-size: var(--font-size-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .auto-model-select {
-  max-width: 184px;
+  width: 216px;
+  flex-shrink: 0;
   min-height: 26px;
   font-size: var(--font-size-xs);
-}
-
-.auto-effort-select {
-  max-width: 120px;
-  min-height: 26px;
-  font-size: var(--font-size-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .auto-link-danger {

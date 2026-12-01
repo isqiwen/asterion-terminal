@@ -222,12 +222,9 @@ setInterval(() => {}, 1000);
   expect((await manager.listModels("claude")).map(m => m.id)).toContain("claude-opus-5-5");
   expect((await manager.listModels("claude")).map(m => m.id)).toContain("opus");
   expect(await manager.listModels("codex")).toEqual([
-    {
-      id: "gpt-6.2-sol",
-      label: "GPT-6.2-Sol",
-      efforts: ["low", "medium", "high"],
-      defaultEffort: "medium",
-    },
+    { id: "gpt-6.2-sol@low", label: "GPT-6.2-Sol (Low)" },
+    { id: "gpt-6.2-sol@medium", label: "GPT-6.2-Sol (Medium)" },
+    { id: "gpt-6.2-sol@high", label: "GPT-6.2-Sol (High)" },
   ]);
 
   const topic = {

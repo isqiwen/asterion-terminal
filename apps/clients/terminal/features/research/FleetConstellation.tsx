@@ -766,7 +766,6 @@ export function FleetConstellation({
               <span className="auto-zone-code" data-tone={q.spec.role}>
                 {q.spec.code}
               </span>
-              {q.hypCount > 0 && <span className="auto-zone-count">{q.hypCount}</span>}
             </div>
             <div className="auto-side-stack">
               {q.items.map(renderNode)}

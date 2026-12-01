@@ -11,9 +11,6 @@ import {
 import {
   desktop,
   formatModelSpec,
-  joinModelSpec,
-  resolveEffortOptions,
-  splitModelSpec,
   type AiModelOption,
   type AiRunnerId,
   type AiRunnerInfo,
@@ -190,11 +187,6 @@ function NewTopicDialog({
   const selectedRunnerId = selectedRunner?.id ?? null;
   const selectedModels = selectedRunnerId ? (modelsByRunner[selectedRunnerId] ?? []) : [];
   const selectedModel = selectedRunnerId ? (modelOverrides[selectedRunnerId] ?? "") : "";
-  const { model: dialogModelId, effort: dialogEffort } = splitModelSpec(selectedModel);
-  const { efforts: dialogEfforts, defaultEffort: dialogDefaultEffort } = resolveEffortOptions(
-    selectedModels,
-    dialogModelId,
-  );
 
   useEffect(() => {
     if (selectedRunnerId) onEnsureModels(selectedRunnerId);
@@ -315,20 +307,14 @@ function NewTopicDialog({
               {t("AI 模型")}
               <select
                 aria-label={t("AI 模型")}
-                value={dialogModelId}
-                onChange={e => {
-                  const nextModel = e.target.value;
-                  const nextEfforts = resolveEffortOptions(selectedModels, nextModel).efforts;
-                  const keptEffort = nextEfforts.includes(dialogEffort) ? dialogEffort : "";
-                  setModelOverrides(prev => ({
-                    ...prev,
-                    [selectedRunnerId]: joinModelSpec(nextModel, keptEffort),
-                  }));
-                }}
+                value={selectedModel}
+                onChange={e =>
+                  setModelOverrides(prev => ({ ...prev, [selectedRunnerId]: e.target.value }))
+                }
               >
                 <option value="">{t("默认模型")}</option>
-                {dialogModelId && !selectedModels.some(m => m.id === dialogModelId) && (
-                  <option value={dialogModelId}>{dialogModelId}</option>
+                {selectedModel && !selectedModels.some(m => m.id === selectedModel) && (
+                  <option value={selectedModel}>{formatModelSpec(selectedModel)}</option>
                 )}
                 {selectedModels.map(model => (
                   <option key={model.id} value={model.id}>
@@ -338,30 +324,6 @@ function NewTopicDialog({
               </select>
             </label>
           </div>
-        )}
-        {selectedRunnerId && dialogEfforts.length > 0 && (
-          <label className="auto-dialog-field">
-            {t("思考程度")}
-            <select
-              aria-label={t("思考程度")}
-              value={dialogEffort}
-              onChange={e =>
-                setModelOverrides(prev => ({
-                  ...prev,
-                  [selectedRunnerId]: joinModelSpec(dialogModelId, e.target.value),
-                }))
-              }
-            >
-              <option value="">
-                {dialogDefaultEffort ? `${t("默认")} (${dialogDefaultEffort})` : t("默认")}
-              </option>
-              {dialogEfforts.map(level => (
-                <option key={level} value={level}>
-                  {level}
-                </option>
-              ))}
-            </select>
-          </label>
         )}
         <ActionError error={acted.error} />
         <div className="auto-dialog-actions">
@@ -485,11 +447,6 @@ export function AutoResearch(context: TerminalContext) {
   const activeRunnerId = activeRunner?.id ?? null;
   const activeModels = activeRunnerId ? (modelsByRunner[activeRunnerId] ?? []) : [];
   const activeModel = activeRunnerId ? (preferences.aiModels?.[activeRunnerId] ?? "") : "";
-  const { model: activeModelId, effort: activeEffort } = splitModelSpec(activeModel);
-  const { efforts: activeEfforts, defaultEffort: activeDefaultEffort } = resolveEffortOptions(
-    activeModels,
-    activeModelId,
-  );
   const canLaunchAi =
     typeof window.asterionDesktop?.aiStart === "function" && availableRunners.length > 0;
   const canOpenLogs =
@@ -949,17 +906,12 @@ export function AutoResearch(context: TerminalContext) {
                 <select
                   className="auto-model-select"
                   aria-label={t("AI 模型")}
-                  value={activeModelId}
-                  onChange={e => {
-                    const nextModel = e.target.value;
-                    const nextEfforts = resolveEffortOptions(activeModels, nextModel).efforts;
-                    const keptEffort = nextEfforts.includes(activeEffort) ? activeEffort : "";
-                    selectModel(activeRunner.id, joinModelSpec(nextModel, keptEffort));
-                  }}
+                  value={activeModel}
+                  onChange={e => selectModel(activeRunner.id, e.target.value)}
                 >
                   <option value="">{t("默认模型")}</option>
-                  {activeModelId && !activeModels.some(m => m.id === activeModelId) && (
-                    <option value={activeModelId}>{activeModelId}</option>
+                  {activeModel && !activeModels.some(m => m.id === activeModel) && (
+                    <option value={activeModel}>{formatModelSpec(activeModel)}</option>
                   )}
                   {activeModels.map(model => (
                     <option key={model.id} value={model.id}>
@@ -967,25 +919,6 @@ export function AutoResearch(context: TerminalContext) {
                     </option>
                   ))}
                 </select>
-                {activeEfforts.length > 0 && (
-                  <select
-                    className="auto-effort-select"
-                    aria-label={t("思考程度")}
-                    value={activeEffort}
-                    onChange={e =>
-                      selectModel(activeRunner.id, joinModelSpec(activeModelId, e.target.value))
-                    }
-                  >
-                    <option value="">
-                      {activeDefaultEffort ? `${t("默认")} (${activeDefaultEffort})` : t("默认")}
-                    </option>
-                    {activeEfforts.map(level => (
-                      <option key={level} value={level}>
-                        {level}
-                      </option>
-                    ))}
-                  </select>
-                )}
               </>
             )}
             {needsMcpSetup && (
@@ -1255,17 +1188,12 @@ export function AutoResearch(context: TerminalContext) {
                       <select
                         className="auto-model-select"
                         aria-label={t("AI 模型")}
-                        value={activeModelId}
-                        onChange={e => {
-                          const nextModel = e.target.value;
-                          const nextEfforts = resolveEffortOptions(activeModels, nextModel).efforts;
-                          const keptEffort = nextEfforts.includes(activeEffort) ? activeEffort : "";
-                          selectModel(activeRunner.id, joinModelSpec(nextModel, keptEffort));
-                        }}
+                        value={activeModel}
+                        onChange={e => selectModel(activeRunner.id, e.target.value)}
                       >
                         <option value="">{t("默认模型")}</option>
-                        {activeModelId && !activeModels.some(m => m.id === activeModelId) && (
-                          <option value={activeModelId}>{activeModelId}</option>
+                        {activeModel && !activeModels.some(m => m.id === activeModel) && (
+                          <option value={activeModel}>{formatModelSpec(activeModel)}</option>
                         )}
                         {activeModels.map(model => (
                           <option key={model.id} value={model.id}>
@@ -1273,30 +1201,6 @@ export function AutoResearch(context: TerminalContext) {
                           </option>
                         ))}
                       </select>
-                      {activeEfforts.length > 0 && (
-                        <select
-                          className="auto-effort-select"
-                          aria-label={t("思考程度")}
-                          value={activeEffort}
-                          onChange={e =>
-                            selectModel(
-                              activeRunner.id,
-                              joinModelSpec(activeModelId, e.target.value),
-                            )
-                          }
-                        >
-                          <option value="">
-                            {activeDefaultEffort
-                              ? `${t("默认")} (${activeDefaultEffort})`
-                              : t("默认")}
-                          </option>
-                          {activeEfforts.map(level => (
-                            <option key={level} value={level}>
-                              {level}
-                            </option>
-                          ))}
-                        </select>
-                      )}
                       <button
                         type="button"
                         className="primary"
