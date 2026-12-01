@@ -3,6 +3,8 @@ import { call, type LabInfo, type Snapshot } from "../bridge/client";
 import type { CommandHandler } from "../bridge/commands";
 import {
   desktop,
+  readCachedAiModels,
+  writeCachedAiModels,
   type AiModelOption,
   type AiRunnerId,
   type AiRunnerInfo,
@@ -10,7 +12,7 @@ import {
 } from "../bridge/desktop";
 import { ActionError, useActionError } from "../host/action-error";
 import { getLocale, translate, type MessageValues } from "../i18n";
-import { maxLabCores, savePreferences, usePreferences } from "../ui/preferences";
+import { maxLabCores, readPreferences, savePreferences, usePreferences } from "../ui/preferences";
 import { StatusBadge, type Tone } from "../ui/StatusBadge";
 import { SettingsSection } from "./Section";
 
@@ -64,9 +66,8 @@ export function LabService({
   const [working, setWorking] = useState(false);
   const [mcpClients, setMcpClients] = useState<McpClientStatus[] | null>(null);
   const [aiRunners, setAiRunners] = useState<AiRunnerInfo[] | null>(null);
-  const [aiModelsByRunner, setAiModelsByRunner] = useState<
-    Partial<Record<AiRunnerId, AiModelOption[]>>
-  >({});
+  const [aiModelsByRunner, setAiModelsByRunner] =
+    useState<Partial<Record<AiRunnerId, AiModelOption[]>>>(readCachedAiModels);
   const [mcpBusy, setMcpBusy] = useState(false);
   const { error, attempt } = useActionError();
   const { error: openError, attempt: attemptOpen } = useActionError();
@@ -184,8 +185,15 @@ export function LabService({
     let active = true;
     void readModels(effectiveRunnerId)
       .then(models => {
-        if (active) {
-          setAiModelsByRunner(prev => ({ ...prev, [effectiveRunnerId]: models }));
+        if (!active || models.length === 0) return;
+        setAiModelsByRunner(prev => ({ ...prev, [effectiveRunnerId]: models }));
+        writeCachedAiModels(effectiveRunnerId, models);
+        const current = readPreferences();
+        const saved = current.aiModels?.[effectiveRunnerId];
+        if (saved && !models.some(m => m.id === saved)) {
+          const next = { ...(current.aiModels ?? {}) };
+          delete next[effectiveRunnerId];
+          savePreferences({ ...current, aiModels: next });
         }
       })
       .catch(() => {});
@@ -194,25 +202,9 @@ export function LabService({
     };
   }, [effectiveRunnerId]);
 
-  const loadedModels = effectiveRunnerId ? aiModelsByRunner[effectiveRunnerId] : undefined;
-  const effectiveModels = loadedModels ?? [];
+  const effectiveModels = effectiveRunnerId ? (aiModelsByRunner[effectiveRunnerId] ?? []) : [];
   const savedModel = effectiveRunnerId ? (preferences.aiModels?.[effectiveRunnerId] ?? "") : "";
   const selectedModel = effectiveModels.some(m => m.id === savedModel) ? savedModel : "";
-
-  useEffect(() => {
-    if (
-      !effectiveRunnerId ||
-      !loadedModels ||
-      loadedModels.length === 0 ||
-      !savedModel ||
-      loadedModels.some(m => m.id === savedModel)
-    ) {
-      return;
-    }
-    const next = { ...(preferences.aiModels ?? {}) };
-    delete next[effectiveRunnerId];
-    savePreferences({ ...preferences, aiModels: next });
-  }, [effectiveRunnerId, loadedModels, savedModel, preferences]);
 
   return (
     <>

@@ -390,6 +390,8 @@ function createAiRunnerManager({
 } = {}) {
   const runs = new Map();
   const modelCache = new Map();
+  const inflightModels = new Map();
+  const modelProcs = new Set();
 
   function listRuns() {
     return Array.from(runs.values())
@@ -419,34 +421,49 @@ function createAiRunnerManager({
     if (!force && cached && Date.now() - cached.fetchedMs < MODEL_CACHE_TTL_MS) {
       return cached.models;
     }
-
-    let models = [];
-    if (cleanId === "antigravity") {
-      models = await new Promise(resolve => {
-        execFileFn(
-          runner.executable,
-          ["models"],
-          {
-            env: buildChildEnv(),
-            timeout: MODEL_QUERY_TIMEOUT_MS,
-            maxBuffer: 2 * 1024 * 1024,
-          },
-          (error, stdout) => {
-            if (error) {
-              resolve(cached?.models ?? []);
-              return;
-            }
-            resolve(parseAgyModelsOutput(stdout));
-          },
-        );
-      });
-    } else if (cleanId === "claude") {
-      models = readClaudeModels(homeDir);
-    } else if (cleanId === "codex") {
-      models = readCodexModels(homeDir);
+    if (!force && inflightModels.has(cleanId)) {
+      return inflightModels.get(cleanId);
     }
-    modelCache.set(cleanId, { models, fetchedMs: Date.now() });
-    return models;
+
+    const fetchModels = async () => {
+      let models = [];
+      if (cleanId === "antigravity") {
+        models = await new Promise(resolve => {
+          const proc = execFileFn(
+            runner.executable,
+            ["models"],
+            {
+              env: buildChildEnv(),
+              timeout: MODEL_QUERY_TIMEOUT_MS,
+              maxBuffer: 2 * 1024 * 1024,
+            },
+            (error, stdout) => {
+              if (proc) modelProcs.delete(proc);
+              if (error) {
+                resolve(cached?.models ?? []);
+                return;
+              }
+              resolve(parseAgyModelsOutput(stdout));
+            },
+          );
+          if (proc) modelProcs.add(proc);
+        });
+      } else if (cleanId === "claude") {
+        models = readClaudeModels(homeDir);
+      } else if (cleanId === "codex") {
+        models = readCodexModels(homeDir);
+      }
+      if (models.length > 0 || cleanId !== "antigravity") {
+        modelCache.set(cleanId, { models, fetchedMs: Date.now() });
+      }
+      return models;
+    };
+
+    const pending = fetchModels().finally(() => {
+      if (inflightModels.get(cleanId) === pending) inflightModels.delete(cleanId);
+    });
+    inflightModels.set(cleanId, pending);
+    return pending;
   }
 
   async function start({
@@ -702,6 +719,14 @@ function createAiRunnerManager({
   }
 
   function stopAll() {
+    for (const proc of modelProcs) {
+      try {
+        proc.kill("SIGTERM");
+      } catch {
+        /* Ignore already-exited model query children during shutdown. */
+      }
+    }
+    modelProcs.clear();
     for (const entry of runs.values()) {
       if (entry.killTimer) {
         clearTimeout(entry.killTimer);

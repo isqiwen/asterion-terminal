@@ -405,6 +405,16 @@ test("hides MCP setup prompts once at least one external AI client is configured
 
 test("starts and stops CLI runners with selected model and can restart completed topics", async () => {
   localStorage.clear();
+  localStorage.setItem(
+    "asterion.preferences",
+    JSON.stringify({ aiRunner: "antigravity", aiModels: { antigravity: "gemini-4-neon-high" } }),
+  );
+  localStorage.setItem(
+    "asterion.ai-models-cache",
+    JSON.stringify({
+      antigravity: [{ id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" }],
+    }),
+  );
   const now = BigInt(Date.now());
   const topic = create(ResearchSessionSummarySchema, {
     id: "rs-launch-1",

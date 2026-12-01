@@ -214,11 +214,16 @@ setInterval(() => {}, 1000);
     { id: "claude-opus-5-5-high", label: "Claude Opus 5.5 (High)" },
   ]);
 
-  // Dynamic model discovery across all 3 CLIs
-  expect(await manager.listModels("antigravity")).toEqual([
+  // Dynamic model discovery across all 3 CLIs (concurrent agy calls coalesce)
+  const [agyFirst, agySecond] = await Promise.all([
+    manager.listModels("antigravity"),
+    manager.listModels("antigravity"),
+  ]);
+  expect(agyFirst).toEqual([
     { id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" },
     { id: "claude-opus-5-5-high", label: "Claude Opus 5.5 (High)" },
   ]);
+  expect(agySecond).toEqual(agyFirst);
   const claudeModels = await manager.listModels("claude");
   expect(claudeModels).toContainEqual({
     id: "claude-opus-5-5@xhigh",

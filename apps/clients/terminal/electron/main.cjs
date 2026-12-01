@@ -602,6 +602,8 @@ app
     // Opens filling the screen; it can still be resized or restored.
     main.maximize();
     main.show();
+    // Pre-warm slow network-backed model discovery (`agy models`) in the background.
+    void aiRunner.listModels("antigravity").catch(() => {});
   })
   .catch(error => {
     report("startup.failed", error);

@@ -11,6 +11,8 @@ import {
 import {
   desktop,
   formatModelSpec,
+  readCachedAiModels,
+  writeCachedAiModels,
   type AiModelOption,
   type AiRunnerId,
   type AiRunnerInfo,
@@ -30,7 +32,12 @@ import type { TerminalContext } from "../../src/host/feature-registry";
 import { useSequentialPoll, useWorkspaceActive } from "../../src/host/polling";
 import { getLocale, type MessageValues, translate } from "../../src/i18n";
 import { backdropDismiss, useModalDialog } from "../../src/ui/dialog";
-import { savePreferences, usePreferences, type AiModelPreferences } from "../../src/ui/preferences";
+import {
+  readPreferences,
+  savePreferences,
+  usePreferences,
+  type AiModelPreferences,
+} from "../../src/ui/preferences";
 import { StatusBadge, type Tone } from "../../src/ui/StatusBadge";
 import { Tag } from "../../src/ui/Tag";
 import { FleetConstellation } from "./FleetConstellation";
@@ -367,9 +374,8 @@ export function AutoResearch(context: TerminalContext) {
   const [runnerBusyId, setRunnerBusyId] = useState<string>("");
   const [aiRunners, setAiRunners] = useState<AiRunnerInfo[]>([]);
   const [aiRuns, setAiRuns] = useState<Record<string, AiRunStatus>>({});
-  const [modelsByRunner, setModelsByRunner] = useState<
-    Partial<Record<AiRunnerId, AiModelOption[]>>
-  >({});
+  const [modelsByRunner, setModelsByRunner] =
+    useState<Partial<Record<AiRunnerId, AiModelOption[]>>>(readCachedAiModels);
   const modelsLoadedRef = useRef<Set<AiRunnerId>>(new Set());
   const [copiedId, setCopiedId] = useState<string>("");
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -443,8 +449,7 @@ export function AutoResearch(context: TerminalContext) {
     [aiRunners, preferences.aiRunner],
   );
   const activeRunnerId = activeRunner?.id ?? null;
-  const loadedActiveModels = activeRunnerId ? modelsByRunner[activeRunnerId] : undefined;
-  const activeModels = loadedActiveModels ?? [];
+  const activeModels = activeRunnerId ? (modelsByRunner[activeRunnerId] ?? []) : [];
   const savedActiveModel = activeRunnerId ? (preferences.aiModels?.[activeRunnerId] ?? "") : "";
   const activeModel = activeModels.some(m => m.id === savedActiveModel) ? savedActiveModel : "";
   const canLaunchAi =
@@ -459,7 +464,16 @@ export function AutoResearch(context: TerminalContext) {
     modelsLoadedRef.current.add(runnerId);
     void readModels(runnerId)
       .then(models => {
+        if (models.length === 0) return;
         setModelsByRunner(prev => ({ ...prev, [runnerId]: models }));
+        writeCachedAiModels(runnerId, models);
+        const current = readPreferences();
+        const saved = current.aiModels?.[runnerId];
+        if (saved && !models.some(m => m.id === saved)) {
+          const next = { ...(current.aiModels ?? {}) };
+          delete next[runnerId];
+          savePreferences({ ...current, aiModels: next });
+        }
       })
       .catch(() => {
         modelsLoadedRef.current.delete(runnerId);
@@ -469,21 +483,6 @@ export function AutoResearch(context: TerminalContext) {
   useEffect(() => {
     if (activeRunnerId) ensureModels(activeRunnerId);
   }, [activeRunnerId, ensureModels]);
-
-  useEffect(() => {
-    if (
-      !activeRunnerId ||
-      !loadedActiveModels ||
-      loadedActiveModels.length === 0 ||
-      !savedActiveModel ||
-      loadedActiveModels.some(m => m.id === savedActiveModel)
-    ) {
-      return;
-    }
-    const next = { ...(preferences.aiModels ?? {}) };
-    delete next[activeRunnerId];
-    savePreferences({ ...preferences, aiModels: next });
-  }, [activeRunnerId, loadedActiveModels, savedActiveModel, preferences]);
 
   const selectRunner = (runnerId: AiRunnerId) => {
     savePreferences({ ...preferences, aiRunner: runnerId });

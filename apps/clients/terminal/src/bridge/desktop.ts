@@ -32,6 +32,41 @@ export function formatModelSpec(value: string): string {
   const effort = clean.slice(idx + 1);
   return model && effort ? `${model} (${effort})` : model || effort;
 }
+
+const AI_MODELS_CACHE_KEY = "asterion.ai-models-cache";
+
+export function readCachedAiModels(): Partial<Record<AiRunnerId, AiModelOption[]>> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(AI_MODELS_CACHE_KEY) ?? "{}");
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+    const out: Partial<Record<AiRunnerId, AiModelOption[]>> = {};
+    for (const id of ["antigravity", "claude", "codex"] as const) {
+      const list = (raw as Record<string, unknown>)[id];
+      if (!Array.isArray(list)) continue;
+      const items = list.filter(
+        (m): m is AiModelOption =>
+          Boolean(m) &&
+          typeof m === "object" &&
+          typeof (m as AiModelOption).id === "string" &&
+          typeof (m as AiModelOption).label === "string",
+      );
+      if (items.length > 0) out[id] = items;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function writeCachedAiModels(runnerId: AiRunnerId, models: AiModelOption[]): void {
+  if (models.length === 0) return;
+  try {
+    const next = { ...readCachedAiModels(), [runnerId]: models };
+    localStorage.setItem(AI_MODELS_CACHE_KEY, JSON.stringify(next));
+  } catch {
+    /* Storage may be unavailable in restricted contexts. */
+  }
+}
 export interface AiRunStatus {
   topicId: string;
   runnerId: AiRunnerId;
