@@ -371,7 +371,9 @@ export function Runs(context: TerminalContext) {
               {t("取消")}
             </button>
           ) : (
-            sweepAnchor && <DeleteRecord name={sweepTitle} remove={() => remove(sweepAnchor)} />
+            sweepAnchor && (
+              <DeleteRecord name={sweepTitle} remove={() => remove(sweepAnchor)} variant="link" />
+            )
           )}
         </header>
         <ActionError error={acted.error} namespace="asterion.terminal.research" />
@@ -686,7 +688,11 @@ export function Runs(context: TerminalContext) {
                           {t("取消")}
                         </button>
                       ) : (
-                        <DeleteRecord name={group || runName(run)} remove={() => remove(run.id)} />
+                        <DeleteRecord
+                          name={group || runName(run)}
+                          remove={() => remove(run.id)}
+                          variant="link"
+                        />
                       )}
                     </td>
                   </tr>
@@ -814,7 +820,7 @@ function RunHeader({
           {t("取消")}
         </button>
       ) : (
-        <DeleteRecord name={run ? runName(run) : recordName(id)} remove={remove} />
+        <DeleteRecord name={run ? runName(run) : recordName(id)} remove={remove} variant="link" />
       )}
       <ActionError error={failure.error} namespace="asterion.terminal.research" />
     </header>

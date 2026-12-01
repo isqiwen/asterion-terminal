@@ -575,3 +575,124 @@ test("starts and stops CLI runners with selected model and can restart completed
     vi.unstubAllGlobals();
   }
 });
+
+test("reopens a budget-exhausted topic in one click with fresh budget and launches the active CLI", async () => {
+  localStorage.clear();
+  const now = BigInt(Date.now());
+  const exhausted = create(ResearchSessionSummarySchema, {
+    id: "rs-exhausted-1",
+    title: "黑色与有色截面展期动量融合",
+    goal: "探索展期收益与动量复合因子",
+    datasetVersion: "774d4eb912345678",
+    holdoutBegin: "2026-01-01",
+    trialBudget: 25,
+    trialsUsed: 25,
+    status: "completed",
+    createdMs: now,
+    updatedMs: now,
+  });
+  const reopened = create(ResearchSessionSummarySchema, {
+    ...exhausted,
+    id: "rs-reopened-2",
+    trialsUsed: 0,
+    status: "active",
+  });
+  const runners = [
+    {
+      id: "codex" as const,
+      name: "Codex",
+      available: true,
+      mcpConfigured: true,
+      executable: "/usr/local/bin/codex",
+    },
+  ];
+  const aiStart = vi.fn().mockImplementation(async params => {
+    const started = {
+      topicId: params.topic.id,
+      runnerId: "codex" as const,
+      runnerName: "Codex",
+      model: params.model || "",
+      state: "running" as const,
+      pid: 5150,
+      startedMs: Date.now(),
+      finishedMs: 0,
+      exitCode: null,
+      logPath: "/tmp/ai-reopen.log",
+      lastLine: "",
+      error: "",
+    };
+    return { runners, runs: [started], started };
+  });
+
+  vi.mocked(lab).mockReset();
+  vi.mocked(lab).mockImplementation(async operation => {
+    if (operation?.case === "listResearchSessions") {
+      return create(ResearchSessionsSchema, { sessions: [exhausted] }) as never;
+    }
+    if (operation?.case === "getResearchSession") {
+      const target = operation.value.sessionId === reopened.id ? reopened : exhausted;
+      return create(ResearchSessionDetailSchema, { session: target }) as never;
+    }
+    if (operation?.case === "createResearchSession") {
+      return reopened as never;
+    }
+    throw new Error(`unexpected call: ${String(operation?.case)}`);
+  });
+
+  vi.stubGlobal("asterionDesktop", {
+    mcpStatus: vi.fn().mockResolvedValue([
+      {
+        id: "codex",
+        name: "Codex",
+        configPath: "/home/test/.codex/config.toml",
+        detected: true,
+        state: "configured",
+        error: "",
+      },
+    ]),
+    aiState: vi.fn().mockResolvedValue({ runners, runs: [] }),
+    aiModels: vi.fn().mockResolvedValue([{ id: "gpt-5.4", label: "GPT-5.4" }]),
+    aiStart,
+    aiStop: vi.fn().mockResolvedValue({ runners, runs: [] }),
+    aiOpenLog: vi.fn().mockResolvedValue(undefined),
+    openLogs: vi.fn().mockResolvedValue(undefined),
+  });
+
+  try {
+    render(<AutoResearch {...makeContext()} />);
+
+    // Exhausted topic in list shows Reopen instead of Start
+    expect(await screen.findByRole("button", { name: "重开" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "启动" })).toBeNull();
+
+    // Open detail: replaces Start with Reopen and hides Reset/Resume
+    fireEvent.click(screen.getByText("黑色与有色截面展期动量融合"));
+    const detailReopen = await screen.findByRole("button", { name: "重开" });
+    expect(screen.queryByRole("button", { name: "启动" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "恢复" })).toBeNull();
+
+    fireEvent.click(detailReopen);
+    await waitFor(() =>
+      expect(lab).toHaveBeenCalledWith({
+        case: "createResearchSession",
+        value: {
+          title: exhausted.title,
+          goal: exhausted.goal,
+          datasetVersion: exhausted.datasetVersion,
+          holdoutBegin: exhausted.holdoutBegin,
+          trialBudget: 25,
+        },
+      }),
+    );
+    await waitFor(() =>
+      expect(aiStart).toHaveBeenCalledWith(
+        expect.objectContaining({
+          runnerId: "codex",
+          topic: expect.objectContaining({ id: "rs-reopened-2", trialsUsed: 0, trialBudget: 25 }),
+        }),
+      ),
+    );
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

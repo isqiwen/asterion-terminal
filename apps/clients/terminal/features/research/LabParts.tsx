@@ -453,12 +453,20 @@ export function ConfigFold({ folded, fold }: { folded: boolean; fold: (folded: b
 }
 
 // Deleting a record takes a second click; its results and code copy go with it.
-export function DeleteRecord({ name, remove }: { name: string; remove: () => void }) {
+export function DeleteRecord({
+  name,
+  remove,
+  variant = "button",
+}: {
+  name: string;
+  remove: () => void;
+  variant?: "button" | "link";
+}) {
   const [armed, setArmed] = useState(false);
   return (
     <button
       type="button"
-      className={armed ? "danger" : "lab-link lab-delete"}
+      className={armed ? "danger" : variant === "link" ? "lab-link lab-delete" : "danger-quiet"}
       aria-label={armed ? undefined : t("删除 {name}", { name })}
       onClick={() => {
         if (!armed) {

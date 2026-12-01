@@ -631,7 +631,6 @@ export function FactorLab(context: TerminalContext) {
           {showsResult && shownResult?.evaluation && (
             <button
               type="button"
-              className="lab-link"
               onClick={() => {
                 const next = factorFormFromResult(shownResult);
                 setForm(next);

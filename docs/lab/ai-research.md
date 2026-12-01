@@ -17,7 +17,7 @@ Lab 通过标准 MCP stdio 协议（`asterion_lab.mcp`）作为外部 AI 助手�
 }
 ```
 
-内置 Python 运行时已在 `site-packages` 中写入源码路径指针（`.pth`），无论安装版还是开发环境均无需手工配置 `PYTHONPATH`。在 Terminal 的 **「研究 → AI」** 中可直接选择本机 CLI 与具体模型，新建并一键「启动 / 停止」任意课题（暂停或已完成的课题点「启动」会自动恢复为进行中）：
+内置 Python 运行时已在 `site-packages` 中写入源码路径指针（`.pth`），无论安装版还是开发环境均无需手工配置 `PYTHONPATH`。在 Terminal 的 **「研究 → AI」** 中可直接选择本机 CLI 与具体模型，新建并一键「启动 / 停止」任意课题（暂停或已完成的课题在预算未耗尽时点「启动」会自动恢复为进行中；预算耗尽或已完成的课题可一键「重开」，沿用原课题配置以全新预算开启新一轮并保留原记录与墓地）：
 
 - **Antigravity CLI（`agy`）**：从 `~/.gemini/bin` 与 `PATH` 发现，以 `-p --sandbox --disable-slash-commands --settings <内联权限JSON>` 后台执行，仅放行 `mcp(asterion-lab/*)` 并禁止 shell 与外网抓取；可用模型通过 `agy models` 实时读取并传 `--model`。
 - **Claude Code（`claude`）**：以 `-p --restricted --strict-mcp-config --mcp-config <内联MCP JSON> --allowedTools mcp__asterion-lab__*,Agent --permission-mode dontAsk` 开放 `asterion-lab` MCP 与原生子代理委派，传 `--model`。

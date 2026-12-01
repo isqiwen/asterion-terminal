@@ -647,6 +647,7 @@ export function AutoResearch(context: TerminalContext) {
     setCreating(false);
     setTopics(prev => [created, ...(prev ?? []).filter(item => item.id !== created.id)]);
     setOpenedId(created.id);
+    setDetail(null);
     setDetailTab("live");
     setSelectedHypId("");
     setStageFilter("all");
@@ -658,6 +659,30 @@ export function AutoResearch(context: TerminalContext) {
       selectModel(launch.runnerId, launch.model);
       void startTopicRunner(created, launch.runnerId, launch.model);
     }
+  };
+
+  // Start a fresh round with the same configuration so prior trials and graveyard stay intact.
+  const reopenTopic = async (source: ResearchSessionSummary) => {
+    setRunnerBusyId(source.id);
+    let created: ResearchSessionSummary | null = null;
+    const ok = await acted.attempt(async () => {
+      created = await lab({
+        case: "createResearchSession",
+        value: {
+          title: source.title,
+          goal: source.goal,
+          datasetVersion: source.datasetVersion,
+          holdoutBegin: source.holdoutBegin,
+          trialBudget: source.trialBudget || 50,
+        },
+      });
+    });
+    setRunnerBusyId("");
+    if (!ok || !created) return;
+    handleCreated(
+      created,
+      canLaunchAi && activeRunner ? { runnerId: activeRunner.id, model: activeModel } : undefined,
+    );
   };
 
   const openTopic = (id: string) => {
@@ -896,11 +921,7 @@ export function AutoResearch(context: TerminalContext) {
               </>
             )}
             {needsMcpSetup && (
-              <button
-                type="button"
-                className="lab-link"
-                onClick={() => context.openSettings("lab")}
-              >
+              <button type="button" onClick={() => context.openSettings("lab")}>
                 {t("MCP 接入")}
               </button>
             )}
@@ -938,6 +959,8 @@ export function AutoResearch(context: TerminalContext) {
                 {filteredTopics.map(item => {
                   const ratio =
                     item.trialBudget > 0 ? Math.min(1, item.trialsUsed / item.trialBudget) : 0;
+                  const budgetExhausted =
+                    item.trialBudget > 0 && item.trialsUsed >= item.trialBudget;
                   const run = aiRuns[item.id];
                   const runnerRunning = run?.state === "running";
                   const live = runnerRunning || (item.status === "active" && item.seatsActive > 0);
@@ -1017,29 +1040,53 @@ export function AutoResearch(context: TerminalContext) {
                             >
                               {t("停止")}
                             </button>
-                          ) : canLaunchAi && activeRunner ? (
+                          ) : budgetExhausted ? (
                             <button
                               type="button"
                               className="lab-link"
                               disabled={runnerBusyId === item.id}
-                              onClick={() =>
-                                void startTopicRunner(item, activeRunner.id, activeModel)
-                              }
+                              onClick={() => void reopenTopic(item)}
                             >
-                              {t("启动")}
+                              {t("重开")}
                             </button>
                           ) : (
-                            <button
-                              type="button"
-                              className="lab-link"
-                              onClick={() => void copyPrompt(item)}
-                            >
-                              {copiedId === item.id ? t("已复制") : t("复制指令")}
-                            </button>
+                            <>
+                              {canLaunchAi && activeRunner ? (
+                                <button
+                                  type="button"
+                                  className="lab-link"
+                                  disabled={runnerBusyId === item.id}
+                                  onClick={() =>
+                                    void startTopicRunner(item, activeRunner.id, activeModel)
+                                  }
+                                >
+                                  {t("启动")}
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="lab-link"
+                                  onClick={() => void copyPrompt(item)}
+                                >
+                                  {copiedId === item.id ? t("已复制") : t("复制指令")}
+                                </button>
+                              )}
+                              {item.status === "completed" && (
+                                <button
+                                  type="button"
+                                  className="lab-link"
+                                  disabled={runnerBusyId === item.id}
+                                  onClick={() => void reopenTopic(item)}
+                                >
+                                  {t("重开")}
+                                </button>
+                              )}
+                            </>
                           )}
                           <DeleteRecord
                             name={item.title}
                             remove={() => void deleteTopic(item.id)}
+                            variant="link"
                           />
                         </div>
                       </td>
@@ -1071,6 +1118,9 @@ export function AutoResearch(context: TerminalContext) {
   // 3. Topic detail view
   const budgetRatio =
     topic && topic.trialBudget > 0 ? Math.min(1, topic.trialsUsed / topic.trialBudget) : 0;
+  const topicBudgetExhausted = Boolean(
+    topic && topic.trialBudget > 0 && topic.trialsUsed >= topic.trialBudget,
+  );
   const topicRun = topic ? (aiRuns[topic.id] ?? null) : null;
   const topicRunnerRunning = topicRun?.state === "running";
   const isLive = Boolean(
@@ -1154,19 +1204,33 @@ export function AutoResearch(context: TerminalContext) {
                         type="button"
                         className="primary"
                         disabled={runnerBusyId === topic.id}
-                        onClick={() => void startTopicRunner(topic, activeRunner.id, activeModel)}
+                        onClick={() =>
+                          void (topicBudgetExhausted
+                            ? reopenTopic(topic)
+                            : startTopicRunner(topic, activeRunner.id, activeModel))
+                        }
                       >
-                        {t("启动")}
+                        {topicBudgetExhausted ? t("重开") : t("启动")}
                       </button>
                     </>
                   )
                 )}
-                {!canLaunchAi && (
-                  <button type="button" onClick={() => void copyPrompt(topic)}>
-                    {copiedId === topic.id ? t("已复制") : t("复制指令")}
-                  </button>
-                )}
-                {topic.status === "active" && (
+                {!canLaunchAi &&
+                  (topicBudgetExhausted ? (
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={runnerBusyId === topic.id}
+                      onClick={() => void reopenTopic(topic)}
+                    >
+                      {t("重开")}
+                    </button>
+                  ) : (
+                    <button type="button" onClick={() => void copyPrompt(topic)}>
+                      {copiedId === topic.id ? t("已复制") : t("复制指令")}
+                    </button>
+                  ))}
+                {!topicBudgetExhausted && topic.status === "active" && (
                   <button
                     type="button"
                     disabled={updatingStatus}
@@ -1175,13 +1239,22 @@ export function AutoResearch(context: TerminalContext) {
                     {t("暂停")}
                   </button>
                 )}
-                {topic.status !== "active" && (
+                {!topicBudgetExhausted && topic.status !== "active" && (
                   <button
                     type="button"
                     disabled={updatingStatus}
                     onClick={() => void changeStatus("active")}
                   >
                     {t("恢复")}
+                  </button>
+                )}
+                {!topicBudgetExhausted && topic.status === "completed" && !topicRunnerRunning && (
+                  <button
+                    type="button"
+                    disabled={runnerBusyId === topic.id}
+                    onClick={() => void reopenTopic(topic)}
+                  >
+                    {t("重开")}
                   </button>
                 )}
                 {topic.status !== "completed" && (
@@ -1195,11 +1268,7 @@ export function AutoResearch(context: TerminalContext) {
                 )}
                 <DeleteRecord name={topic.title} remove={() => void deleteTopic(topic.id)} />
                 {needsMcpSetup && (
-                  <button
-                    type="button"
-                    className="lab-link"
-                    onClick={() => context.openSettings("lab")}
-                  >
+                  <button type="button" onClick={() => context.openSettings("lab")}>
                     {t("MCP 接入")}
                   </button>
                 )}
