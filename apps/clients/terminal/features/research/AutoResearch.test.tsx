@@ -742,6 +742,9 @@ test("extractHandoffs emits only clockwise pipeline and graveyard feedback arcs 
   ]);
   const hyps = [
     create(ResearchHypothesisSchema, { id: "H-1", createdMs: 100n }),
+    create(ResearchHypothesisSchema, { id: "H-pass", createdMs: 120n }),
+    // Deriving from a non-rejected parent must not be misattributed to an unrelated rejection
+    create(ResearchHypothesisSchema, { id: "H-child", parentId: "H-pass", createdMs: 420n }),
     create(ResearchHypothesisSchema, { id: "H-2", createdMs: 500n }),
   ];
   const events = [
@@ -776,5 +779,19 @@ test("extractHandoffs emits only clockwise pipeline and graveyard feedback arcs 
     { from: "red_team", to: "thinker" },
     { from: "builder", to: "red_team" },
     { from: "barrier", to: "builder" },
+  ]);
+
+  // Passing parent derivation alone (without an unparented post-rejection wave) emits no false graveyard arc
+  expect(
+    extractHandoffs(
+      events.filter(ev => ev.hypothesisId !== "H-2"),
+      seats,
+      hyps.filter(h => h.id !== "H-2"),
+      seatRoles,
+    ),
+  ).toEqual([
+    { from: "builder", to: "red_team" },
+    { from: "barrier", to: "builder" },
+    { from: "thinker", to: "barrier" },
   ]);
 });

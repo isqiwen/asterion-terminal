@@ -119,8 +119,8 @@ interface OrbitGeometry {
 
 const MAX_HYPS_PER_ROLE = 2;
 const MAX_CANDIDATES = 8;
-const MAX_HANDOFFS = 5;
-const PULSE_FADE = [0.82, 0.5, 0.34, 0.22, 0.13];
+const MAX_HANDOFFS = 4;
+const PULSE_FADE = [0.82, 0.5, 0.32, 0.18];
 
 function formatCompactAge(ms: bigint): string {
   const n = Number(ms);
@@ -226,7 +226,7 @@ export function extractHandoffs(
     a.createdMs < b.createdMs ? -1 : a.createdMs > b.createdMs ? 1 : 0,
   )) {
     let cause = h.parentId ? rejectedByHyp.get(h.parentId) : undefined;
-    if (!cause) {
+    if (!h.parentId) {
       for (let i = rejections.length - 1; i >= 0; i -= 1) {
         if (rejections[i]!.timeMs <= h.createdMs) {
           cause = rejections[i];
@@ -580,7 +580,7 @@ export function FleetConstellation({
             ? 0
             : liveActive || highlighted
               ? Math.max(1, Math.min(3, Math.round(spokeLen / 72)))
-              : 1;
+              : 0;
       const dotDur = Math.max(2.2, spokeLen / (liveActive || highlighted ? 42 : 26));
       const dotRadius = liveActive || highlighted ? 2.1 : booting && item.standby ? 1.8 : 1.5;
       const dotOpacity = liveActive || highlighted ? 0.92 : booting && item.standby ? 0.6 : 0.45;
