@@ -78,6 +78,7 @@
   display: grid;
   gap: 2px;
   min-width: 220px;
+  max-width: 520px;
 }
 
 .auto-topic-row-head {
@@ -117,11 +118,13 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  min-width: 124px;
 }
 
 .auto-budget-inline .auto-budget-track {
-  width: 64px;
+  width: 56px;
+  height: 4px;
+  border: 0;
+  background: color-mix(in oklab, var(--line-strong) 55%, transparent);
   flex-shrink: 0;
 }
 
@@ -170,7 +173,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 12px;
+  gap: 14px;
   white-space: nowrap;
 }
 
@@ -183,16 +186,17 @@
 }
 
 .auto-topics-table :is(th, td) {
-  padding-inline: 14px;
+  padding-inline: 16px;
 }
 
 .auto-topics-table :is(th, td):not(:first-child) {
-  width: 1%;
   white-space: nowrap;
 }
 
 .auto-topics-table :is(th, td):first-child {
+  width: 38%;
   padding-left: var(--space-page);
+  padding-right: 28px;
 }
 
 .auto-topics-table :is(th, td):last-child {
@@ -204,8 +208,8 @@
   vertical-align: middle;
 }
 
-.auto-table th.auto-align-right,
-.auto-table td.auto-align-right {
+.auto-topics-table .auto-col-actions {
+  width: 1%;
   text-align: right;
 }
 

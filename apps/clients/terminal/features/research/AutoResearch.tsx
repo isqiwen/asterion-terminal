@@ -925,12 +925,14 @@ export function AutoResearch(context: TerminalContext) {
                 <tr>
                   <th>{t("课题")}</th>
                   <th>{t("状态")}</th>
-                  <th className="auto-align-right">{t("席位")}</th>
+                  <th>{t("席位")}</th>
                   <th>{t("试错预算")}</th>
-                  <th className="auto-align-right">{t("候选 / 墓地")}</th>
+                  <th>{t("候选 / 墓地")}</th>
                   <th>{t("版本 / 封存")}</th>
-                  <th className="auto-align-right">{t("更新")}</th>
-                  <th className="auto-align-right">{t("操作")}</th>
+                  <th>{t("更新")}</th>
+                  <th className="auto-col-actions">
+                    <span className="sr-only">{t("操作")}</span>
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -970,7 +972,7 @@ export function AutoResearch(context: TerminalContext) {
                           )}
                         </span>
                       </td>
-                      <td className="auto-align-right">
+                      <td>
                         <span className="auto-num">
                           {item.seatsActive}
                           <span className="auto-num-muted"> / {item.seatsTotal}</span>
@@ -978,6 +980,9 @@ export function AutoResearch(context: TerminalContext) {
                       </td>
                       <td>
                         <div className="auto-budget-inline">
+                          <span className="auto-budget-inline-val">
+                            {item.trialsUsed} / {item.trialBudget}
+                          </span>
                           <div className="auto-budget-track">
                             <div
                               className="auto-budget-fill"
@@ -985,12 +990,9 @@ export function AutoResearch(context: TerminalContext) {
                               style={{ width: `${Math.round(ratio * 100)}%` }}
                             />
                           </div>
-                          <span className="auto-budget-inline-val">
-                            {item.trialsUsed} / {item.trialBudget}
-                          </span>
                         </div>
                       </td>
-                      <td className="auto-align-right">
+                      <td>
                         <span className="auto-num">
                           <span className={candidates > 0 ? "auto-num-ok" : "auto-num-muted"}>
                             {candidates}
@@ -1007,12 +1009,12 @@ export function AutoResearch(context: TerminalContext) {
                           {item.holdoutBegin && <span>≥ {item.holdoutBegin}</span>}
                         </span>
                       </td>
-                      <td className="auto-align-right">
+                      <td>
                         <span className="auto-num auto-num-muted">
                           {formatRelative(item.updatedMs)}
                         </span>
                       </td>
-                      <td className="auto-align-right" onClick={e => e.stopPropagation()}>
+                      <td className="auto-col-actions" onClick={e => e.stopPropagation()}>
                         <div className="auto-row-actions">
                           {runnerRunning ? (
                             <button
