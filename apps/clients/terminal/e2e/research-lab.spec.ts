@@ -3,21 +3,33 @@ import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { openView } from "./navigation-helper";
 import { test, expect, type Page } from "./test";
+import type { Locator } from "@playwright/test";
 
 const source = join(__dirname, "../../../..");
 
-let prepared: boolean | undefined;
-function prepare(rising = false) {
-  if (prepared === rising) return;
-  prepared = rising;
+let prepared: "default" | "rising" | "missing-settlement" | undefined;
+function prepare(sample: typeof prepared = "default") {
+  if (prepared === sample) return;
+  prepared = sample;
   execFileSync(join(source, "build/electron-resources/python/bin/python3"), [
     "-I",
     "-B",
     join(source, "tests/lab/warehouse_fixture.py"),
     join(source, "apps/services/lab"),
     join(process.env.ASTERION_TEST_WAREHOUSE_TLS!, "../../data"),
-    ...(rising ? ["--rising"] : []),
+    ...(sample === "default" ? [] : [`--${sample}`]),
   ]);
+}
+
+async function selectScope(scope: Locator, symbol: string) {
+  await scope.getByRole("combobox", { name: "品种" }).fill(symbol);
+  await scope.getByRole("combobox", { name: "品种" }).press("Escape");
+  await scope.getByLabel("开始日").fill("2026-01-05");
+  await scope.getByLabel("结束日").fill("2026-02-13");
+  await scope.getByLabel("单笔手数").fill("10");
+  await scope.getByLabel("单合约持仓手数").fill("10");
+  await scope.getByLabel("账户总持仓手数").fill("10");
+  await scope.getByRole("button", { name: "完成", exact: true }).click();
 }
 
 async function backtest(page: Page, fast: string, slow: string) {
@@ -41,14 +53,7 @@ test(
     ).toBeVisible({ timeout: 15000 });
     await page.getByRole("button", { name: "设置回测条件", exact: true }).click();
     const scope = page.getByRole("dialog", { name: "回测条件" });
-    await scope.getByRole("combobox", { name: "品种" }).fill("SHFE/rb");
-    await scope.getByRole("combobox", { name: "品种" }).press("Escape");
-    await scope.getByLabel("开始日").fill("2026-01-05");
-    await scope.getByLabel("结束日").fill("2026-02-13");
-    await scope.getByLabel("单笔手数").fill("10");
-    await scope.getByLabel("单合约持仓手数").fill("10");
-    await scope.getByLabel("账户总持仓手数").fill("10");
-    await scope.getByRole("button", { name: "完成", exact: true }).click();
+    await selectScope(scope, "SHFE/rb");
     await page.getByRole("button", { name: "MaCross", exact: true }).click();
 
     await backtest(page, "2", "4");
@@ -83,6 +88,36 @@ test(
     ).toHaveCount(2);
     await expect(comparison.getByRole("row", { name: /^总收益 / })).toBeVisible();
     await page.screenshot({ path: join(__dirname, "../test-results/research-lab-comparison.png") });
+  },
+);
+
+test(
+  "a failed run follows its missing settlement into Warehouse and replays the published repair",
+  { tag: "@journey" },
+  async ({ page }) => {
+    prepare("missing-settlement");
+    try {
+      await page.goto("/");
+      await openView(page, "research");
+      await page.getByRole("button", { name: "设置回测条件", exact: true }).click();
+      const scope = page.getByRole("dialog", { name: "回测条件" });
+      await selectScope(scope, "SHFE/rb/2026-05");
+      await page.getByRole("button", { name: "MaCross", exact: true }).click();
+      await page
+        .locator(".lab-research:visible")
+        .getByRole("button", { name: "运行", exact: true })
+        .click();
+      await page.getByRole("button", { name: "去采集" }).click();
+      await expect(page.getByRole("button", { name: "补采结算参数" })).toBeEnabled();
+      const rerun = page.getByRole("button", { name: "用此版本复跑" });
+      await expect(page.getByText("已发布版本仍缺所需参数")).toBeVisible();
+      await expect(rerun).toBeDisabled();
+      prepare();
+      await rerun.click();
+      await expect(page.getByRole("heading", { name: "月度收益" })).toBeVisible({ timeout: 30000 });
+    } finally {
+      prepare();
+    }
   },
 );
 
@@ -138,7 +173,7 @@ test(
   { tag: "@journey" },
   async ({ page }) => {
     test.setTimeout(90000);
-    prepare(true);
+    prepare("rising");
     await page.goto("/");
     await openView(page, "autoResearch");
     await expect(page.getByText("尚无 AI 研究课题")).toBeVisible({ timeout: 15000 });

@@ -653,6 +653,44 @@ class LedgerAndRedTeamTest(unittest.TestCase):
         self.assertIn("outside", self._call_error("lab_get_run", {"kind": "run", "id": "short-dev"}))
         self.assertIn("bound", self._call_error("lab_run_backtest", base))
 
+    def test_stopping_runner_waits_for_its_trial_record_and_leaves_other_work_running(self):
+        import os
+        from asterion.lab_pb2 import Request
+        from asterion_lab.__main__ import run as serve
+        first, last = DAYS[0].isoformat(), DAYS[-1].isoformat()
+        (self.repo / "strategies/slow.py").write_text(
+            "from asterion_strategy import Strategy\nimport time\n"
+            "class Slow(Strategy):\n    def on_bar(self, ctx, bar): time.sleep(45)\n"
+        )
+        self._call("ledger_create_session", {"session_id": "managed", "title": "work",
+                                            "dataset_version": self.dataset_version})
+        self._call("ledger_upsert_hypothesis", {
+            "session_id": "managed", "hypothesis_id": "H-slow", "title": "slow",
+            "plan": {"first_day": first, "development_end": last, "period": "day", "primary_horizon": 1},
+        })
+
+        async def run():
+            args = dict(strategy="slow.Slow", first_day=first, last_day=last, symbols=["SHFE/rb"], wait=False)
+            await self.server.call_tool("lab_run_backtest", {**args, "id": "independent"})
+            await self.server.call_tool("lab_run_backtest", {
+                **args, "id": "owned", "session_id": "managed", "hypothesis_id": "H-slow",
+            })
+            empty = await self.service.reply(Request(reset_research_seats={"cancel_trials": True}))
+            self.assertTrue(empty.HasField("error"))
+            stopped = await self.client.call(Request(reset_research_seats={
+                "session_id": "managed", "reason": "Codex stopped", "cancel_trials": True,
+            }))
+            self.assertEqual(stopped.reset_research_seats.trials_used, 1)
+            self.assertEqual(self.service.runs.get("owned")["state"], "interrupted")
+            self.assertEqual(self.service.runs.get("independent")["state"], "running")
+            monitor = self.service.recording["independent"]
+            await serve(self.service, os.getpid(), [])
+            independent = self.service.runs.get("independent")
+            self.assertEqual((independent["state"], independent["error"]), ("interrupted", "the lab service stopped"))
+            await monitor
+
+        asyncio.run(run())
+
     def test_seat_recovery_on_restart_reset_rpc_and_stale_expiry(self):
         from asterion.lab_pb2 import Request
         from asterion_lab.ledger import SEAT_STALE_MS

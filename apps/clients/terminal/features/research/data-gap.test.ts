@@ -41,10 +41,11 @@ test("parseDataGap maps acquirable minute and daily diagnostics to dataset cover
   });
 
   expect(parseDataGap("no settlement parameters of SHFE/cu/2026-04 on 2026-01-05")).toEqual({
-    kind: "daily",
+    kind: "settlement",
+    contract: "SHFE/cu/2026-04",
+    day: "2026-01-05",
+    closeToday: false,
     exchange: "SHFE",
-    product: "SHFE/cu",
-    search: "cu2604",
   });
 
   expect(dataGapParams(dataGapForSymbol("minutes", "SHFE/rb"))).toEqual({

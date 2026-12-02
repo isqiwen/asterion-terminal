@@ -53,6 +53,7 @@ message Request {
     ResetResearchSeats reset_research_seats = 66;
     GetReconcilePage get_reconcile_page = 67;
     RunId start_research_replay = 68;
+    RerunBacktest rerun_backtest = 69;
   }
 }
 
@@ -102,6 +103,7 @@ message Response {
     ResearchSessionSummary reset_research_seats = 66;
     ReconcileResult get_reconcile_page = 67;
     common.Empty start_research_replay = 68;
+    common.Empty rerun_backtest = 69;
   }
 }
 
@@ -425,6 +427,12 @@ message ResearchTrial {
   string hypothesis_id = 2;
 }
 
+message RerunBacktest {
+  string id = 1;
+  string original_id = 2;
+  string dataset_version = 3;
+}
+
 message RunId {
   string id = 1;
 }
@@ -622,6 +630,7 @@ message AdmittedRun {
   Pinned pinned = 2;
   // The copy of the repository's Python files the strategy is imported from.
   string source = 3;
+  string original_id = 4;
 }
 
 message RollingRun {
@@ -772,6 +781,7 @@ message ResetResearchSeats {
   string reason = 3;
   // When > 0, only seats last updated at or before this timestamp (ms) are reset.
   int64 before_ms = 4;
+  bool cancel_trials = 5;
 }
 
 message DeleteResearchSession {

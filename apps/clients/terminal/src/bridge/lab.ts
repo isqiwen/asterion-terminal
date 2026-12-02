@@ -12,6 +12,7 @@ type Reply<C> = Extract<Result, { case: C }> extends { value: infer V } ? V : ne
 let sequence = 0n;
 const mutationCases = new Set<Call["case"]>([
   "startBacktest",
+  "rerunBacktest",
   "startSweep",
   "cancelRun",
   "cancelSweep",
@@ -66,4 +67,10 @@ export async function lab<C extends NonNullable<Call["case"]>>(
   if (mutationCases.has(reply.result.case as Call["case"]))
     mutationListeners.forEach(listener => listener());
   return reply.result.value as Reply<C>;
+}
+
+export async function rerunBacktest(originalId: string, datasetVersion: string) {
+  const id = `rerun-${crypto.randomUUID()}`;
+  await lab({ case: "rerunBacktest", value: { id, originalId, datasetVersion } });
+  return id;
 }

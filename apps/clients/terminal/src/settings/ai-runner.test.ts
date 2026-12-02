@@ -1,3 +1,4 @@
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -20,6 +21,7 @@ const aiRunner = require("../../electron/ai-runner.cjs") as {
   }>;
   parseAgyModelsOutput: (stdout: string) => Array<{ id: string; label: string }>;
   createAiRunnerManager: (opts: {
+    spawnFn?: typeof spawn;
     env: Record<string, string>;
     homeDir: string;
     platform?: string;
@@ -66,9 +68,9 @@ const aiRunner = require("../../electron/ai-runner.cjs") as {
       logPath: string;
       lastLine: string;
     }>;
-    stop: (topicId: string) => { state: string } | null;
+    stop: (topicId: string) => Promise<{ state: string } | null>;
     logPathFor: (topicId: string) => string;
-    stopAll: () => void;
+    stopAll: () => Promise<unknown>;
   };
 };
 
@@ -189,7 +191,37 @@ setInterval(() => {}, 1000);
   );
 
   const env = { PATH: binDir };
-  const manager = aiRunner.createAiRunnerManager({ env, homeDir: root, platform: "linux" });
+  const pythonEnv = { ...process.env, PYTHONPATH: path.resolve("apps/services/lab") };
+  execFileSync(
+    "python3",
+    [
+      "-c",
+      [
+        "from asterion_lab.ledger import ResearchLedger",
+        "import sys",
+        "ledger = ResearchLedger(sys.argv[1])",
+        "for i in (1, 2, 3):",
+        "    session = ledger.create_session(title='test', dataset_version='abc', session_id=f'rs-test-{i}')",
+        "    ledger.update_seat(session_id=session['id'], seat='builder', role='builder', state='working')",
+      ].join("\n"),
+      path.join(root, "data/lab/data"),
+    ],
+    { env: pythonEnv },
+  );
+  const manager = aiRunner.createAiRunnerManager({
+    env,
+    homeDir: root,
+    platform: "linux",
+    spawnFn: ((_executable, args, options) =>
+      spawn(
+        "python3",
+        (args ?? []).filter(arg => arg !== "-I"),
+        {
+          ...options,
+          env: { ...options?.env, ...pythonEnv },
+        },
+      )) as typeof spawn,
+  });
 
   // Detects ~/.gemini/bin/agy even when not in PATH
   const detected = aiRunner.detectRunners({
@@ -313,10 +345,23 @@ setInterval(() => {}, 1000);
   await waitForCondition(
     () => manager.state().runs.find(r => r.topicId === "rs-test-3")?.lastLine === "codex-started",
   );
-  manager.stop("rs-test-3");
-  await waitForCondition(
-    () => manager.state().runs.find(r => r.topicId === "rs-test-3")?.state === "stopped",
+  expect((await manager.stop("rs-test-3"))?.state).toBe("stopped");
+  const recorded = execFileSync(
+    "python3",
+    [
+      "-c",
+      [
+        "from asterion_lab.ledger import ResearchLedger",
+        "import sys",
+        "db = ResearchLedger(sys.argv[1]).db",
+        "print(db.execute('select count(*) from seats where state != ?',(\"idle\",)).fetchone()[0])",
+        'print(db.execute(\'select summary from events where session_id = ? and kind = ?\',("rs-test-3","hub")).fetchone()[0])',
+      ].join("\n"),
+      path.join(root, "data/lab/data"),
+    ],
+    { env: pythonEnv, encoding: "utf8" },
   );
+  expect(recorded.trim()).toBe("0\nCodex stopped");
 
   // Verify exact inline CLI flags, zero stray JSON files in logDir, and logPathFor lookup
   const records = fs
@@ -400,6 +445,6 @@ setInterval(() => {}, 1000);
     }),
   ).rejects.toThrow("Invalid AI reasoning effort");
 
-  manager.stopAll();
+  await manager.stopAll();
   vi.restoreAllMocks();
 });

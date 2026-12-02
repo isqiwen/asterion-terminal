@@ -23,7 +23,7 @@ Lab 通过标准 MCP stdio 协议（`asterion_lab.mcp`）作为外部 AI 助手�
 - **Claude Code（`claude`）**：以 `-p --restricted --strict-mcp-config --mcp-config <内联MCP JSON> --allowedTools mcp__asterion-lab__*,Agent --permission-mode dontAsk` 开放 `asterion-lab` MCP 与原生子代理委派，传 `--model`。
 - **Codex（`codex`）**：以 `codex exec --skip-git-repo-check --trust -s read-only -c agents.max_threads=4` 注入必选的 `asterion-lab` MCP（`required=true`），原生启用 `collaboration.spawn_agent` 四子代理并行（含主代理共 5 并发槽位），从 `~/.codex/models_cache.json` 与 `~/.codex/config.toml` 读取可用模型与支持的思考程度（`supported_reasoning_levels`），启动时传 `-m` 与 `-c model_reasoning_effort=...`（未指定时沿用 `~/.codex/config.toml` 的 `model_reasoning_effort` 或模型默认档位）。
 - **多代理对抗协作**。启动指令要求 Thinker、Barrier、Builder 和 Red Team 各用独立上下文。开发期间可并行提出和筛查假设，结束开发后选定一个候选交红队审计。桌面席位显示执行器上报的活动，Checker 计数来自 Lab 的因子筛查与红队裁决。
-- **默认配置与日志**：可在 **「设置 → 研究服务 → 外部 AI 接入（MCP）」** 或「研究 → AI」顶栏直接切换 CLI 与按 CLI 记住的默认模型；运行日志落在 `<根>/terminal/logs/ai/`（与 `crashes/` 并列，点击状态条「日志」直接打开当前日志文件），不向磁盘写入临时配置 JSON，关闭 Terminal 时自动终止运行中的子进程。Lab 重启、本机执行器停止/异常退出时会自动将残留席位复位为 `idle`（异常退出同步写入 Hub 记录），外部 MCP 客户端失联超期（30 分钟无席位或事件更新）亦按 `idle` 展示，防止进程终止后残留虚假活跃态。删除课题仅清理账本记录，保留已生成的因子与回测报告。
+- **默认配置与日志**：可在 **「设置 → 研究服务 → 外部 AI 接入（MCP）」** 或「研究 → AI」顶栏直接切换 CLI 与按 CLI 记住的默认模型；运行日志落在 `<根>/terminal/logs/ai/`（与 `crashes/` 并列，点击状态条「日志」直接打开当前日志文件），不向磁盘写入临时配置 JSON。停止托管任务或确认退出桌面时，执行器结束该 CLI 与同组的 MCP 子进程。Lab 中断该课题仍在运行的试验，保留已用预算和已有报告，将席位归为空闲，并把执行器终态写入课题动态。手工停止一个课题时，其他课题继续运行。桌面进程异常退出时，Lab 在退出前把仍在运行的回测记为中断。Lab 重启会复位遗留席位。外部 MCP 客户端失联超过 30 分钟后，席位按空闲展示。删除课题仅清理账本记录，保留已生成的因子与回测报告。
 
 Terminal 托管的执行器通过 `<根>/lab/endpoint.json` 连接已启动的 Lab，运行与进度可在桌面查看。独立启动的 MCP 客户端在没有在线 Lab 时可使用本地研究服务。
 

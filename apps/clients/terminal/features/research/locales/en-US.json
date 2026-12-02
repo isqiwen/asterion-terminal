@@ -780,9 +780,13 @@
   "通过": "Passed",
   "驳回": "Rejected",
   "本轮执行已结束": "Run finished",
-  "{name} 异常退出：{error}": "{name} exited unexpectedly: {error}",
+  "{name} 已停止": "{name} stopped",
+  "{name} 已结束": "{name} finished",
+  "{name} 异常退出（{code}）": "{name} exited with code {code}",
   "{name} 正在连接并调度席位…": "{name} connecting & dispatching seats…",
   "{count} 个席位已接入，等待首条事件…": "{count} seats online, awaiting first event…",
   "席位运行中，等待首条 Checker 验收…": "Seats running, awaiting first Checker verdict…",
-  "席位运行中，等待首条 Hub 动态…": "Seats running, awaiting first Hub update…"
+  "席位运行中，等待首条 Hub 动态…": "Seats running, awaiting first Hub update…",
+  "原回测": "Original run",
+  "复跑定位缺费合约": "Rerun to locate missing fee"
 }

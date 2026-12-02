@@ -314,7 +314,7 @@ void Replay::size_weights(
 }
 
 const std::vector<Replay::Bar>& Replay::next(Observer& observer, std::stop_token stop)
-{
+try {
     if (finished() || day_done())
         throw std::logic_error("the trading day has no more bars");
     bars_.clear();
@@ -401,6 +401,8 @@ const std::vector<Replay::Bar>& Replay::next(Observer& observer, std::stop_token
     settled_at_ = timestamp;
     observer.marked(bars_.back().index);
     return bars_;
+} catch (const MissingCloseTodayFee& error) {
+    throw std::invalid_argument(std::string(error.what()) + " on " + day().trading_day);
 }
 
 void Replay::want(std::size_t unit, std::optional<Decimal> lots)

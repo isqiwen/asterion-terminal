@@ -57,6 +57,18 @@ const t = (key: string, values?: MessageValues) =>
 
 const POLL_MS = 2500;
 
+function eventSummary(event: ResearchEvent) {
+  if (event.kind !== "hub" || !event.detailJson?.includes('"runner_finished_ms"'))
+    return event.summary;
+  const name = event.seat;
+  if (event.summary === `${name} stopped`) return t("{name} 已停止", { name });
+  if (event.summary === `${name} finished`) return t("{name} 已结束", { name });
+  const exit = /^(.*) exited with code (-?\d+)$/.exec(event.summary);
+  return exit && exit[1] === name
+    ? t("{name} 异常退出（{code}）", { name, code: exit[2]! })
+    : event.summary;
+}
+
 type StageKey = "proposed" | "screening" | "building" | "red_team" | "candidate" | "rejected";
 type StageFilter = "all" | "active" | StageKey;
 type TopicStatusFilter = "all" | "active" | "paused" | "completed";
@@ -386,7 +398,6 @@ export function AutoResearch(context: TerminalContext) {
   const [modelsByRunner, setModelsByRunner] =
     useState<Partial<Record<AiRunnerId, AiModelOption[]>>>(readCachedAiModels);
   const modelsLoadedRef = useRef<Set<AiRunnerId>>(new Set());
-  const reconciledRunsRef = useRef<Map<string, number>>(new Map());
   const [copiedId, setCopiedId] = useState<string>("");
   const [reloadNonce, setReloadNonce] = useState(0);
   const [mcpConfigured, setMcpConfigured] = useState<boolean | null>(() =>
@@ -526,49 +537,8 @@ export function AutoResearch(context: TerminalContext) {
             : Promise.resolve(null),
         ]);
         if (!isActive()) return false;
-        let sessions = listed.sessions;
-        if (runnerState) {
-          applyAiState(runnerState);
-          const sessionIds = new Set(sessions.map(item => item.id));
-          const pendingReset = runnerState.runs.filter(
-            run =>
-              run.state !== "running" &&
-              run.finishedMs > 0 &&
-              sessionIds.has(run.topicId) &&
-              reconciledRunsRef.current.get(run.topicId) !== run.finishedMs,
-          );
-          if (pendingReset.length > 0) {
-            const updated = new Map<string, ResearchSessionSummary>();
-            for (const run of pendingReset) {
-              reconciledRunsRef.current.set(run.topicId, run.finishedMs);
-              const reason =
-                run.state === "failed"
-                  ? t("{name} 异常退出：{error}", {
-                      name: run.runnerName,
-                      error: run.error || `exit ${run.exitCode ?? "?"}`,
-                    })
-                  : "";
-              try {
-                const nextSummary = await lab({
-                  case: "resetResearchSeats",
-                  value: {
-                    sessionId: run.topicId,
-                    seat: run.runnerName,
-                    reason,
-                    beforeMs: BigInt(run.finishedMs),
-                  },
-                });
-                updated.set(run.topicId, nextSummary);
-              } catch {
-                reconciledRunsRef.current.delete(run.topicId);
-              }
-            }
-            if (!isActive()) return false;
-            if (updated.size > 0) {
-              sessions = sessions.map(item => updated.get(item.id) ?? item);
-            }
-          }
-        }
+        const sessions = listed.sessions;
+        if (runnerState) applyAiState(runnerState);
         setTopics(sessions);
         acted.clear();
         if (!openedId) {
@@ -672,10 +642,6 @@ export function AutoResearch(context: TerminalContext) {
     setRunnerBusyId(topicId);
     const ok = await acted.attempt(async () => {
       applyAiState(await stop(topicId));
-      await lab({
-        case: "resetResearchSeats",
-        value: { sessionId: topicId, seat: "", reason: "", beforeMs: 0n },
-      });
     });
     setRunnerBusyId("");
     if (ok) setReloadNonce(n => n + 1);
@@ -1620,7 +1586,7 @@ export function AutoResearch(context: TerminalContext) {
                                 </span>
                               )}
                             </div>
-                            <div className="auto-event-summary">{ev.summary}</div>
+                            <div className="auto-event-summary">{eventSummary(ev)}</div>
                           </li>
                         );
                       })}

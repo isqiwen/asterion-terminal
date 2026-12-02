@@ -1,12 +1,22 @@
 import { Period } from "../../src/generated/asterion/common_pb";
 import { BackendError, type DisplayError } from "../../src/i18n/errors";
 
-export type DataGapTarget = {
+type CoverageTarget = {
   kind: "daily" | "minutes";
   exchange: string;
   product: string;
   search: string;
 };
+
+export type DataGapTarget =
+  | CoverageTarget
+  | {
+      kind: "settlement";
+      contract: string;
+      exchange: string;
+      day: string;
+      closeToday: boolean;
+    };
 
 export function isMinutePeriod(period: Period | undefined): boolean {
   return (
@@ -19,7 +29,7 @@ export function isMinutePeriod(period: Period | undefined): boolean {
   );
 }
 
-export function dataGapForSymbol(kind: "daily" | "minutes", symbol = ""): DataGapTarget {
+export function dataGapForSymbol(kind: "daily" | "minutes", symbol = ""): CoverageTarget {
   const trimmed = symbol.trim();
   const contract = /^([A-Z]+)\/([A-Za-z0-9]+)\/(\d{4})-(\d{2})$/.exec(trimmed);
   if (contract) {
@@ -49,13 +59,17 @@ export function dataGapForSymbol(kind: "daily" | "minutes", symbol = ""): DataGa
   return { kind, exchange: "", product: "", search: "" };
 }
 
-export function dataGapParams(target: DataGapTarget): Record<string, string> {
-  return {
-    kind: target.kind,
-    exchange: target.exchange,
-    product: target.product,
-    search: target.search,
-  };
+export function dataGapParams(target: DataGapTarget, run?: string): Record<string, string> {
+  if (target.kind === "settlement")
+    return {
+      kind: target.kind,
+      exchange: target.exchange,
+      contract: target.contract,
+      day: target.day,
+      fee: target.closeToday ? "today" : "regular",
+      ...(run ? { run } : {}),
+    };
+  return { ...target };
 }
 
 const SYMBOL_TOKEN = "([A-Z]+(?:/[A-Za-z0-9]+(?:/\\d{4}-\\d{2})?)?)";
@@ -68,7 +82,6 @@ const DAILY_PATTERNS = [
   new RegExp(`^daily bars of ${SYMBOL_TOKEN} are not stored on `),
   new RegExp(`^no stored daily bars for ${SYMBOL_TOKEN}$`),
   /^the calendar of ([A-Z]+) is (?:not stored|incomplete)/,
-  new RegExp(`^no settlement parameters of ${SYMBOL_TOKEN} on `),
   new RegExp(`^the contract table has no (?:unique listed life of )?${SYMBOL_TOKEN}$`),
 ];
 const OUTGOING_PATTERN = new RegExp(
@@ -87,6 +100,20 @@ export function parseDataGap(
         ? error.message
         : error;
   if (!message) return null;
+  const settlement =
+    /^(no settlement parameters|missing fees|missing close-today fee) of ([A-Z]+\/[A-Za-z0-9]+\/\d{4}-\d{2}) on (\d{4}-\d{2}-\d{2})$/.exec(
+      message,
+    );
+  if (settlement) {
+    const contract = settlement[2]!;
+    return {
+      kind: "settlement",
+      exchange: contract.split("/")[0]!,
+      contract,
+      day: settlement[3]!,
+      closeToday: settlement[1] === "missing close-today fee",
+    };
+  }
   for (const pattern of MINUTE_PATTERNS) {
     const match = pattern.exec(message);
     if (match) return dataGapForSymbol("minutes", match[1]);

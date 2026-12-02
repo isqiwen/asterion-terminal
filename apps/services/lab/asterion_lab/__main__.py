@@ -97,6 +97,7 @@ async def run(service: Service, owner: int, endpoints):
             _clear_endpoint(pointer)
         for server in servers:
             server.close()
+        service.stop_workers()
         service.log.write("info", MODULE, "service.stopped")
 
 

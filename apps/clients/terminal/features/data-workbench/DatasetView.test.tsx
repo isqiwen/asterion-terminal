@@ -969,3 +969,65 @@ test("settled contracts bridge trailing weekend closed days cleanly up to future
     ),
   ).toBeLessThan(0.05);
 });
+
+test("a close-today fee gap requests only its exchange and date range, including existing partitions", async () => {
+  const contract = "CFFEX/ic/2026-11";
+  const day = "2026-10-12";
+  request.mockImplementation(async ({ case: name, value }) => {
+    if (name === "getAcquisitionOptions")
+      return { tables: [{ table: Table.SETTLEMENT, exchanges: ["CFFEX"] }] };
+    if (name === "getDatasetSummary") return { dataset: { version: current } };
+    if (name === "getTableRows")
+      return {
+        columns: [
+          "contract",
+          "long_margin_rate",
+          "short_margin_rate",
+          "fee_rate",
+          "fee_per_lot",
+          "close_today_fee_rate",
+          "close_today_fee_per_lot",
+        ],
+        rows: [{ values: [contract, "0.12", "0.12", "0.000023", "0", "", ""] }],
+      };
+    if (name === "startAcquisition") throw new Error("connection lost after submission");
+    if (name === "getAcquisitionTask") return { request: value, state: TaskState.SUCCEEDED };
+    throw new Error(name);
+  });
+  view(
+    context({
+      kind: "settlement",
+      exchange: "CFFEX",
+      contract,
+      day,
+      fee: "today",
+      run: "original",
+    }),
+  );
+  await screen.findByText("已发布版本仍缺所需参数");
+  fireEvent.change(screen.getByLabelText("补采至"), { target: { value: "2026-10-16" } });
+  fireEvent.click(screen.getByRole("button", { name: "补采结算参数" }));
+  await waitFor(() =>
+    expect(request).toHaveBeenCalledWith({
+      case: "startAcquisition",
+      value: {
+        id: expect.stringMatching(/^repair-/),
+        table: Table.SETTLEMENT,
+        exchanges: ["CFFEX"],
+        instruments: [],
+        refetch: true,
+        firstDay: day,
+        lastDay: "2026-10-16",
+      },
+    }),
+  );
+  await waitFor(() =>
+    expect(request).toHaveBeenCalledWith({
+      case: "getAcquisitionTask",
+      value: { id: expect.stringMatching(/^repair-/) },
+    }),
+  );
+  expect((screen.getByRole("button", { name: "用此版本复跑" }) as HTMLButtonElement).disabled).toBe(
+    true,
+  );
+});

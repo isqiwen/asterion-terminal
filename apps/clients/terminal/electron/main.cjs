@@ -82,7 +82,7 @@ let main, settings, native, lab, aiRunner;
 let sleepBlockerId = null;
 let quitting = false;
 let forceQuit = false;
-let hostStopped = false;
+let stoppingHost;
 function setPreventSleep(active) {
   if (active) {
     if (sleepBlockerId === null || !powerSaveBlocker.isStarted(sleepBlockerId))
@@ -93,40 +93,37 @@ function setPreventSleep(active) {
   }
 }
 function shutdownHost() {
-  if (hostStopped) return;
-  hostStopped = true;
-  setPreventSleep(false);
-  crashParsing.abort();
-  try {
-    aiRunner?.stopAll();
-  } catch {
-    // Stopping external runners during exit must not mask quit completion.
-  }
-  try {
-    lab?.close();
-  } catch {
-    // Closing sockets during exit must not mask quit completion.
-  }
-  try {
-    native?.shutdown();
-  } catch {
-    // Native teardown still runs on environment exit if shutdown threw.
-  }
+  return (stoppingHost ??= (async () => {
+    setPreventSleep(false);
+    crashParsing.abort();
+    await aiRunner?.stopAll();
+    try {
+      lab?.close();
+    } catch {
+      // Closing sockets during exit must not mask quit completion.
+    }
+    try {
+      native?.shutdown();
+    } catch {
+      // Native teardown still runs on environment exit if shutdown threw.
+    }
+  })());
 }
 const crashParsing = new AbortController();
-app.once("will-quit", shutdownHost);
+app.once("will-quit", event => {
+  event.preventDefault();
+  void shutdownHost().then(() => app.exit(0));
+});
 void processCrashReports(dumps, resources, report, crashParsing.signal).catch(error =>
   report("crash.report.failed", error),
 );
 process.on("uncaughtException", error => {
   report("uncaughtException", error);
-  shutdownHost();
-  app.exit(1);
+  void shutdownHost().finally(() => app.exit(1));
 });
 process.on("unhandledRejection", error => {
   report("unhandledRejection", error);
-  shutdownHost();
-  app.exit(1);
+  void shutdownHost().finally(() => app.exit(1));
 });
 app.on("child-process-gone", (_event, details) =>
   report("child-process-gone", JSON.stringify(details)),
@@ -493,7 +490,7 @@ app
       if (typeof topicId !== "string" || !topicId.trim()) {
         throw new Error("Invalid AI stop request");
       }
-      aiRunner.stop(topicId);
+      await aiRunner.stop(topicId);
       return aiRunner.state(await readMcpStatusesSafe());
     });
     ipcMain.handle("asterion:ai-open-log", async (event, topicId) => {
@@ -576,11 +573,7 @@ app
       webPreferences: preferences(),
     });
     configure(main);
-    main.webContents.on("will-prevent-unload", event => {
-      if (forceQuit) {
-        event.preventDefault();
-        return;
-      }
+    const confirmResearchClose = () => {
       const zh = /^zh/i.test(app.getLocale());
       const choice = dialog.showMessageBoxSync(main, {
         type: "warning",
@@ -592,9 +585,19 @@ app
           ? "仍有研究任务正在运行，关闭窗口会中断这些任务。"
           : "Research tasks are still running. Closing the window will interrupt them.",
       });
-      if (choice === 1) event.preventDefault();
+      return choice === 1;
+    };
+    main.webContents.on("will-prevent-unload", event => {
+      if (forceQuit || confirmResearchClose()) event.preventDefault();
     });
-    main.on("close", () => {
+    main.on("close", event => {
+      if (!forceQuit && aiRunner.hasActive()) {
+        if (!confirmResearchClose()) {
+          event.preventDefault();
+          return;
+        }
+        forceQuit = true;
+      }
       quitting = true;
       settings?.destroy();
     });
@@ -607,6 +610,5 @@ app
   })
   .catch(error => {
     report("startup.failed", error);
-    shutdownHost();
-    app.exit(1);
+    void shutdownHost().finally(() => app.exit(1));
   });

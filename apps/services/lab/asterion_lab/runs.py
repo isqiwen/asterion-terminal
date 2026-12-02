@@ -66,6 +66,7 @@ class Plan:
     statistics: dict
     # The bars a run reads: days, or minutes of a period from a source.
     bars: dict = field(default_factory=lambda: {"period": "day"})
+    original_id: str = ""
 
 
 # A batch's run names its strategy here among its swept values.
@@ -141,6 +142,8 @@ class Runs:
                            "end_day": plan.end_day, "bars": plan.bars},
                   "engine": {"version": VERSION, "commit": COMMIT},
                   "costs": plan.costs, "risk": plan.risk, "statistics": plan.statistics}
+        if plan.original_id:
+            record["data"]["original_run"] = plan.original_id
         write_durably(self.root / identity / "run.json",
                       json.dumps(record, indent=2, ensure_ascii=False).encode() + b"\n")
         return record
@@ -240,14 +243,17 @@ class Runs:
             if (self.root / run).exists():
                 shutil.rmtree(self.root / run)
 
-    def interrupt(self):
-        """Marks the runs a stopped service left running as interrupted; they
-        are not run again."""
+    def interrupt(self, identities=None):
+        """End active runs on shutdown or recover them at the next startup."""
         if self._schema_error:
             return
-        self.index.execute(
-            "update runs set state = 'interrupted', error = 'the lab service stopped',"
-            " finished_ns = ? where state = 'running'", (time.time_ns(),))
+        update = ("update runs set state = 'interrupted', error = 'the lab service stopped',"
+                  " finished_ns = ? where state = 'running'")
+        now = time.time_ns()
+        if identities is None:
+            self.index.execute(update, (now,))
+        else:
+            self.index.executemany(update + " and id = ?", ((now, key) for key in identities))
 
     def plan_sweep(self, sweep: str, runs: list):
         """The runs of a sweep, each (run id, parameter values), before any starts."""

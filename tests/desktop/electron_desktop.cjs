@@ -5,6 +5,7 @@ const { _electron: electron, expect } = require("@playwright/test");
 const assert = require("node:assert/strict");
 const { enterWorkbench, testNode } = require("./electron_startup.cjs");
 const fs = require("node:fs/promises");
+const { execFileSync } = require("node:child_process");
 const os = require("node:os");
 const path = require("node:path");
 async function closeDesktop(application) {
@@ -33,6 +34,92 @@ async function closeDesktop(application) {
       path.join(process.env.ASTERION_TEST_WAREHOUSE_TLS, `reader.${extension}`),
       path.join(identity, `client.${extension}`),
     );
+  const python = path.resolve("build/electron-resources/python/bin/python3");
+  const cli = path.join(temp, "bin");
+  await fs.mkdir(cli);
+  await fs.writeFile(
+    path.join(cli, "codex"),
+    `#!${python}\n` + (await fs.readFile(path.join(__dirname, "research_runner.py"), "utf8")),
+    { mode: 0o755 },
+  );
+  const node = path.join(temp, "node");
+  const session = (topic, operation) =>
+    execFileSync(
+      python,
+      [
+        "-I",
+        "-B",
+        "-c",
+        [
+          "from asterion_lab.ledger import ResearchLedger",
+          "import sys, json",
+          "ledger = ResearchLedger(sys.argv[1])",
+          operation,
+        ].join("\n"),
+        path.join(node, "lab/data"),
+        topic,
+      ],
+      { encoding: "utf8" },
+    ).trim();
+  const startRunner = async (page, id) => {
+    session(
+      id,
+      "ledger.create_session(session_id=sys.argv[2], title='Process lifetime', dataset_version='test')",
+    );
+    await page.evaluate(
+      id =>
+        window.asterionDesktop.aiStart({
+          topic: { id, title: "Process lifetime" },
+          runnerId: "codex",
+          locale: "en-US",
+        }),
+      id,
+    );
+    const record = path.join(node, id + ".json");
+    await expect
+      .poll(
+        () =>
+          fs.access(record).then(
+            () => true,
+            () => false,
+          ),
+        { timeout: 10000 },
+      )
+      .toBe(true);
+    return JSON.parse(await fs.readFile(record, "utf8"));
+  };
+  const checkStopped = async (id, pids) => {
+    await expect
+      .poll(
+        () =>
+          pids.every(pid => {
+            try {
+              process.kill(pid, 0);
+              return false;
+            } catch (error) {
+              if (error.code === "ESRCH") return true;
+              throw error;
+            }
+          }),
+        { timeout: 12000 },
+      )
+      .toBe(true);
+    await expect
+      .poll(
+        () =>
+          JSON.parse(
+            session(
+              id,
+              [
+                "data = ledger.get_session(sys.argv[2])",
+                "print(json.dumps([[s['state'] for s in data['seats']], [e['summary'] for e in data['events'] if e['kind']=='hub']]))",
+              ].join("\n"),
+            ),
+          ),
+        { timeout: 10000 },
+      )
+      .toEqual([["idle"], ["Codex stopped"]]);
+  };
   let application;
   const capture = async (page, name) => {
     if (!process.env.ASTERION_UI_SCREENSHOTS) return;
@@ -62,7 +149,8 @@ async function closeDesktop(application) {
       args: [path.resolve("apps/clients/terminal/electron"), `--user-data-dir=${temp}/ui`],
       env: {
         ...process.env,
-        ASTERION_ROOT: `${temp}/node`,
+        ASTERION_ROOT: node,
+        PATH: cli + path.delimiter + process.env.PATH,
         ...testNode,
       },
       timeout: 30000,
@@ -330,8 +418,24 @@ async function closeDesktop(application) {
     await page.reload();
     await enterWorkbench(page);
     await openView(page, "research");
+    const stoppedPids = await startRunner(page, "stop-runner");
+    const closePids = await startRunner(page, "close-runner");
+    await page.evaluate(() => window.asterionDesktop.aiStop("stop-runner"));
+    await checkStopped("stop-runner", stoppedPids);
+    closePids.forEach(pid => process.kill(pid, 0));
+    const mainWindow = await application.browserWindow(page);
+    await application.evaluate(({ dialog }) => {
+      dialog.showMessageBoxSync = () => 0;
+    });
+    await mainWindow.evaluate(win => win.close());
+    assert.equal(await mainWindow.evaluate(win => win.isDestroyed()), false);
+    closePids.forEach(pid => process.kill(pid, 0));
+    await application.evaluate(({ dialog }) => {
+      dialog.showMessageBoxSync = () => 1;
+    });
     await closeDesktop(application);
     application = undefined;
+    await checkStopped("close-runner", closePids);
     application = await launch();
     const restored = await application.firstWindow();
     await enterWorkbench(restored);
@@ -344,6 +448,12 @@ async function closeDesktop(application) {
     await openMarketSection(restored, "自选");
     await expect(restored.locator(".market-workspace")).toBeVisible();
     await capture(restored, "native-watchlist");
+    const orphanPids = await startRunner(restored, "lost-owner");
+    const closed = application.waitForEvent("close");
+    application.process().kill("SIGKILL");
+    await closed;
+    application = undefined;
+    await checkStopped("lost-owner", orphanPids);
     console.log(
       "Electron: direct startup without Cloud, no authentication IPC, startup, real C++ bridge, renderer isolation, settings ownership/reuse/bounds, cross-window locale, retained draft, shortcuts and workspace restore after desktop restart passed",
     );

@@ -41,7 +41,8 @@ const tableLabel: Partial<Record<Table, string>> = {
 
 // Everything but market bars follows them without being asked for.
 export const automaticTable = (table: Table) => table !== Table.DAILY && table !== Table.MINUTES;
-export const automaticTask = (task: AcquisitionTask) => automaticTable(task.request!.table);
+export const automaticTask = (task: AcquisitionTask) =>
+  automaticTable(task.request!.table) && !task.request!.id.startsWith("repair-");
 
 export type WarehouseActivity = {
   done: bigint;

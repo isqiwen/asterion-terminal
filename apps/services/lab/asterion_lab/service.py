@@ -23,6 +23,7 @@ from asterion.lab_pb2 import (
     ReconcileResult,
     Request,
     Response,
+    RunId,
     RunState,
 )
 
@@ -90,6 +91,7 @@ class Service:
         self.bayes = {}  # sweep -> active BayesSweep state across waves
         self.activity = {}  # run, sweep or factor task id -> metadata while active
         self.run_task = {}  # child run id -> owning sweep id
+        self.recording = {}
         self.recent_tasks = collections.deque(maxlen=12)  # session-completed tasks, newest first
         # Checks, version selection and child startup form one admission. Reads
         # stay independent while filesystem/process work awaits.
@@ -108,6 +110,7 @@ class Service:
             if call in (
                 "start_backtest",
                 "start_research_replay",
+                "rerun_backtest",
                 "start_sweep",
                 "cancel_run",
                 "cancel_sweep",
@@ -153,7 +156,7 @@ class Service:
                 or len(job.strategies)
                 or len(parsed["symbol_items"]) * math.prod(parsed["axis_lengths"])
             )
-        if not IDENTITY.fullmatch(job.id) or self.has_research_artifact(kind, job.id):
+        if not IDENTITY.fullmatch(job.id) or self.task_id_active(job.id) or self.has_research_artifact(kind, job.id):
             raise ValueError("research artifact id is invalid or already used")
         sid, hid = base.research.session_id, base.research.hypothesis_id
         period = PERIODS.get(base.period, "day")
@@ -249,12 +252,12 @@ class Service:
                 raise ValueError(f"research version {version.identity} has no {table} partitions")
         return version.identity
 
-    def _factor_id_active(self, identity: str) -> bool:
+    def task_id_active(self, identity: str) -> bool:
         return (
-            identity in self.factors
-            or identity in self.activity
+            identity in self.activity
+            or identity in self.recording
+            or identity in self.run_task
             or identity in self.factor_task
-            or any(item[1].evaluation.id == identity for item in self.factor_waiting)
         )
 
     def pin_factor(self, request, *, version: str = "", span_cache: dict | None = None):
@@ -263,7 +266,7 @@ class Service:
         if (
             not IDENTITY.fullmatch(request.id)
             or self.factor_path(request.id).exists()
-            or self._factor_id_active(request.id)
+            or self.task_id_active(request.id)
         ):
             raise ValueError("factor result id is invalid or already used")
         is_minutes = request.period not in (Period.PERIOD_UNSPECIFIED, Period.PERIOD_DAY)
@@ -528,7 +531,7 @@ class Service:
                 await asyncio.to_thread(shutil.rmtree, admitted.source, True)
                 raise
             self.factors[identity] = pooled
-            asyncio.create_task(self.watch_pooled_factor(batch_id, admitted, pooled))
+            self.track_recording(identity, self.watch_pooled_factor(batch_id, admitted, pooled))
             self.log.write("info", MODULE, "factor.started", factor=identity)
             return
         process = None
@@ -551,7 +554,7 @@ class Service:
             await asyncio.to_thread(shutil.rmtree, admitted.source, True)
             raise
         self.factors[identity] = process
-        asyncio.create_task(self.watch_factor(admitted, process))
+        self.track_recording(identity, self.watch_factor(admitted, process))
         self.log.write("info", MODULE, "factor.started", factor=identity)
 
     async def watch_pooled_factor(self, batch_id: str, admitted, pooled: _PooledWorker):
@@ -676,6 +679,7 @@ class Service:
         self.activity[request.id] = dict(
             id=request.id,
             kind="factor",
+            session_id=request.research.session_id,
             strategy=factor_label(request),
             symbols=list(admitted.evaluation.symbols),
             total=1,
@@ -688,7 +692,7 @@ class Service:
             raise
 
     def pin_factor_batch(self, request):
-        if not IDENTITY.fullmatch(request.id) or self._factor_id_active(request.id):
+        if not IDENTITY.fullmatch(request.id) or self.task_id_active(request.id):
             raise ValueError("factor batch id is invalid or already used")
         if not request.evaluations:
             raise ValueError("a factor batch requires one or more evaluations")
@@ -852,9 +856,8 @@ class Service:
     def check_run_id(self, identity):
         if (
             not IDENTITY.fullmatch(identity)
-            or identity in self.backtests
+            or self.task_id_active(identity)
             or self.runs.used(identity)
-            or any(pending.request.id == identity for pending in self.rolling.values())
         ):
             raise ValueError("run id is invalid or already used")
 
@@ -929,9 +932,25 @@ class Service:
             raise
         self.backtests[identity] = process
         started = asyncio.get_running_loop().create_future()
-        asyncio.create_task(self.watch(identity, process, started, plan))
+        self.track_recording(identity, self.watch(identity, process, started, plan))
         self.log.write("info", MODULE, "backtest.started", run=identity)
         return started
+
+    def track_recording(self, identity, watch):
+        task = asyncio.create_task(watch)
+        self.recording[identity] = task
+        task.add_done_callback(lambda _: self.recording.pop(identity, None))
+
+    @staticmethod
+    def kill_worker(proc):
+        child = proc.process if isinstance(proc, _PooledWorker) else proc
+        if child.returncode is None:
+            child.kill()
+
+    def stop_workers(self):
+        for proc in (*self.backtests.values(), *self.factors.values()):
+            self.kill_worker(proc)
+        self.runs.interrupt(self.backtests)
 
     async def pump(self):
         async with self.admission:
@@ -955,7 +974,7 @@ class Service:
             self.finish_child(identity, plan, "failed", str(error))
             raise
         self.backtests[identity] = pooled
-        asyncio.create_task(self.watch_pooled_backtest(sweep_id, identity, pooled, plan))
+        self.track_recording(identity, self.watch_pooled_backtest(sweep_id, identity, pooled, plan))
         self.log.write("info", MODULE, "backtest.started", run=identity)
 
     async def watch_pooled_backtest(self, sweep_id: str, identity: str, pooled: _PooledWorker, plan):
@@ -1141,36 +1160,57 @@ class Service:
         await self.checked_run(request)
         admitted = await self.read(self.pin_backtest, request)
         admitted = await asyncio.to_thread(self.with_source, admitted, f"run-{request.id}")
-        await self.start_admitted_backtest(admitted)
+        await self.start_admitted_backtest(admitted, request.research.session_id)
 
     def research_replay(self, used):
         row = self.runs.get(used["run_id"])
         if row is None or row["state"] != "succeeded":
             raise ValueError("a research replay requires a successful development run")
-        record = self.runs.record(row["id"])
-        if record["started_ns"] != used["started_ns"] or "rolling" in record["statistics"]:
-            raise ValueError("development record has changed or is a rolling selector")
+        if row["started_ns"] != used["started_ns"]:
+            raise ValueError("development record has changed")
         if not row["end_day"] < used["first_day"] <= used["last_day"]:
             raise ValueError("holdout must follow development")
+        admitted = self.copy_run(row, used["replay_id"], row["dataset_version"])
+        admitted.backtest.last_day = used["last_day"]
+        admitted.backtest.holdout_day = used["first_day"]
+        return admitted
+
+    def copy_run(self, row, identity, version):
         admitted = AdmittedRun()
         bt = admitted.backtest
-        bt.id, bt.strategy, bt.repository = (
-            used["replay_id"],
-            row["strategy"],
-            record["strategy"]["repository"],
-        )
-        bt.first_day, bt.last_day = row["begin_day"], used["last_day"]
+        bt.id, bt.strategy = identity, row["strategy"]
+        record = self.runs.record(row["id"])
+        if record["started_ns"] != row["started_ns"] or "rolling" in record["statistics"]:
+            raise ValueError("the frozen run record has changed or is a rolling selector")
+        bt.repository = record["strategy"]["repository"]
+        bt.first_day, bt.last_day = row["begin_day"], row["end_day"]
         bt.symbols.extend(row["symbols"])
         bt.period = next(k for k, v in PERIODS.items() if str(v) == row["period"].removesuffix("m"))
         parameters(bt.params, record["params"])
         wire.run_settings(bt, row["settings"])
-        bt.holdout_day = used["first_day"]
-        admitted.pinned.dataset_version = row["dataset_version"]
+        admitted.pinned.dataset_version = version
         admitted.pinned.commit, admitted.pinned.changes = row["commit"], row["changes"]
         source = self.frozen_source(row)
         admitted.source = tempfile.mkdtemp(prefix=f"run-{bt.id}-", dir=source.parent)
-        shutil.copytree(source, admitted.source, dirs_exist_ok=True)
+        try:
+            shutil.copytree(source, admitted.source, dirs_exist_ok=True)
+        except OSError:
+            shutil.rmtree(admitted.source)
+            raise
         return admitted
+
+    async def on_rerun_backtest(self, request, _):
+        self.check_run_id(request.id)
+        row = await self.read(self.runs.get, request.original_id)
+        if not row or row["state"] != "failed":
+            raise ValueError("a failed strategy backtest is required")
+        if not request.dataset_version:
+            raise ValueError("a fixed dataset version is required")
+        tables = ("daily",) if row["period"] == "day" else ("daily", "minutes")
+        version = await self.read(self.data_version, request.dataset_version, tables)
+        admitted = await self.read(self.copy_run, row, request.id, version)
+        admitted.original_id = request.original_id
+        await self.start_admitted_backtest(admitted)
 
     async def on_start_research_replay(self, request, _):
         # Concurrent audit readers resume the single run allocated by the ledger.
@@ -1181,13 +1221,14 @@ class Service:
         if await self.read(self.runs.get, request.id) is not None:
             return
         self.check_run_id(request.id)
-        await self.start_admitted_backtest(await self.read(self.research_replay, used))
+        await self.start_admitted_backtest(await self.read(self.research_replay, used), used["session_id"])
 
-    async def start_admitted_backtest(self, admitted):
+    async def start_admitted_backtest(self, admitted, session_id=None):
         request = admitted.backtest
         self.activity[request.id] = dict(
             id=request.id,
             kind="backtest",
+            session_id=session_id,
             strategy=request.strategy,
             symbols=list(admitted.backtest.symbols),
             total=1,
@@ -1205,6 +1246,8 @@ class Service:
             raise ValueError(error)
 
     async def on_start_sweep(self, request, _):
+        if self.task_id_active(request.id):
+            raise ValueError("sweep id is invalid or already used")
         parsed = sweeps.validate_sweep(request, self.waiting)
         symbols, batch, slippages = parsed["symbols"], parsed["batch"], parsed["slippages"]
         base = await self.read(self.pin_backtest, request.base, "", not symbols)
@@ -1238,6 +1281,7 @@ class Service:
         self.activity[request.id] = dict(
             id=request.id,
             kind=kind,
+            session_id=request.base.research.session_id,
             strategy="" if batch else request.base.strategy,
             symbols=list(symbols or request.base.symbols),
             total=total_planned + (1 if rolling_run else 0),
@@ -1605,7 +1649,7 @@ class Service:
 
     async def on_delete_factor_result(self, request, _):
         async with self.admission:
-            if self._factor_id_active(request.id):
+            if self.task_id_active(request.id):
                 raise ValueError("a running or waiting factor evaluation cannot be deleted")
             path = self.factor_path(request.id)
             if not IDENTITY.fullmatch(request.id) or not path.exists():
@@ -1834,8 +1878,22 @@ class Service:
 
     async def on_reset_research_seats(self, request, result):
         ledger = self._open_ledger()
-        if ledger is None:
+        if not request.session_id or ledger is None:
             raise ValueError(f"session not found: {request.session_id}")
+        if request.cancel_trials:
+            async with self.admission:
+                owned = {key for key, task in self.activity.items() if task.get("session_id") == request.session_id}
+                sweeps = {key for key in owned if self.activity[key]["kind"] in ("sweep", "slippage", "batch")}
+                members = owned | {key for key, owner in self.run_task.items() if owner in sweeps}
+                recording = [self.recording[key] for key in members if key in self.recording]
+                workers = [
+                    proc for key in members if (proc := self.backtests.get(key) or self.factors.get(key))
+                ]
+                for key in sweeps:
+                    await self.on_cancel_sweep(RunId(id=key), None)
+                for proc in workers:
+                    self.kill_worker(proc)
+            await asyncio.gather(*recording)
         try:
             item = await self.read(
                 lambda: ledger.interrupt_seats(

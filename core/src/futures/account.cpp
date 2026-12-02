@@ -136,14 +136,19 @@ void FuturesCosts::validate() const
         throw std::invalid_argument("margin per lot or margin rate must be positive");
 }
 
-Decimal FuturesCosts::fee(Offset bucket, Decimal quantity, Decimal price, Decimal multiplier) const
+Decimal FuturesCosts::fee(
+    Offset bucket,
+    Decimal quantity,
+    Decimal price,
+    const Instrument& instrument) const
 {
+    const auto multiplier = instrument.multiplier;
     switch (bucket) {
         case Offset::open:
             return quantity * open_fee + notional_part(quantity, price, multiplier, open_fee_rate);
         case Offset::close_today:
             if (!has_close_today_fee)
-                throw std::invalid_argument("missing close-today fee");
+                throw MissingCloseTodayFee(instrument);
             return quantity * close_today_fee
                 + notional_part(quantity, price, multiplier, close_today_fee_rate);
         case Offset::close_yesterday:
@@ -335,10 +340,10 @@ Decimal FuturesAccount::reserved(const AccountOrder& item) const
     switch (item.offset) {
         case Offset::open:
             return terms.costs.margin(item.order.request().side, quantity, price, multiplier)
-                + terms.costs.fee(Offset::open, quantity, price, multiplier);
+                + terms.costs.fee(Offset::open, quantity, price, terms.instrument);
         case Offset::close_today:
         case Offset::close_yesterday:
-            return terms.costs.fee(item.offset, quantity, price, multiplier);
+            return terms.costs.fee(item.offset, quantity, price, terms.instrument);
         case Offset::close: {
             // A fill takes buckets in the venue's order; only a reachable today lot costs close-today.
             Decimal today, yesterday;
@@ -354,10 +359,10 @@ Decimal FuturesAccount::reserved(const AccountOrder& item) const
             if (today == Decimal{}
                 || (asterion::close_policy(terms.instrument.id.venue) != ClosePolicy::today_first
                     && yesterday >= quantity))
-                return terms.costs.fee(Offset::close_yesterday, quantity, price, multiplier);
+                return terms.costs.fee(Offset::close_yesterday, quantity, price, terms.instrument);
             return std::max(
-                terms.costs.fee(Offset::close_today, quantity, price, multiplier),
-                terms.costs.fee(Offset::close_yesterday, quantity, price, multiplier));
+                terms.costs.fee(Offset::close_today, quantity, price, terms.instrument),
+                terms.costs.fee(Offset::close_yesterday, quantity, price, terms.instrument));
         }
     }
     throw std::invalid_argument("invalid open/close offset");
@@ -484,7 +489,7 @@ bool FuturesAccount::fill(const Fill& report)
     auto realized = realized_;
     auto lots = lots_;
     const auto charge = [&](Offset bucket, Decimal quantity) {
-        const auto fee = terms.costs.fee(bucket, quantity, report.price, multiplier);
+        const auto fee = terms.costs.fee(bucket, quantity, report.price, terms.instrument);
         fees = fees + fee;
         balance = balance - fee;
     };

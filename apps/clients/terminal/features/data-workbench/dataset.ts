@@ -24,6 +24,7 @@ export const beijingDay = (offset = 0) =>
   new Date(Date.now() + 8 * 3600_000 + offset * 86_400_000).toISOString().slice(0, 10);
 
 export const startAcquisition = (request: {
+  id?: string;
   table: Table;
   refetch: boolean;
   exchanges: string[];

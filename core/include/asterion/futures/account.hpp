@@ -11,6 +11,14 @@
 
 namespace asterion {
 
+class MissingCloseTodayFee final : public std::invalid_argument
+{
+public:
+    explicit MissingCloseTodayFee(const Instrument& instrument)
+        : std::invalid_argument("missing close-today fee of " + instrument.id.symbol)
+    {}
+};
+
 // A normal account admission refusal, distinct from malformed orders or ledger failures.
 class InsufficientAvailableFunds final : public std::invalid_argument
 {
@@ -48,7 +56,7 @@ struct FuturesCosts
 {
     void validate() const;
     // bucket is open, close_today or close_yesterday (never the generic close).
-    Decimal fee(Offset bucket, Decimal quantity, Decimal price, Decimal multiplier) const;
+    Decimal fee(Offset bucket, Decimal quantity, Decimal price, const Instrument& instrument) const;
     Decimal margin(Decimal quantity, Decimal price, Decimal multiplier) const;
     Decimal margin(Side side, Decimal quantity, Decimal price, Decimal multiplier) const;
 

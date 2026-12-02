@@ -19,6 +19,7 @@ import { getLocale } from "../../src/i18n";
 import { type DisplayError, asDisplayError } from "../../src/i18n/errors";
 import { warehouseName } from "../../src/ui/contract-names";
 import { ContractHistory } from "../futures-market/ContractHistory";
+import { SettlementRepair } from "./SettlementRepair";
 import { Activity, activeTask } from "./Activity";
 import {
   contractCode,
@@ -46,7 +47,13 @@ const rowNeedsAttention = (row: ProductRow, kind: Kind) => {
 export function Dataset(context: TerminalContext) {
   return (
     <WarehousePage context={context} label={t("采集")}>
-      {address => <DatasetBody context={context} address={address} />}
+      {address =>
+        context.workspaceParams?.kind === "settlement" ? (
+          <SettlementRepair key={JSON.stringify(context.workspaceParams)} context={context} />
+        ) : (
+          <DatasetBody context={context} address={address} />
+        )
+      }
     </WarehousePage>
   );
 }

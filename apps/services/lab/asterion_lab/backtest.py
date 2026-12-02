@@ -103,6 +103,7 @@ class Config:
     minutes: int = 0
     roll_hysteresis: Decimal = Decimal(0)
     dataset_version: str = ""
+    original_id: str = ""
     # The copy of the repository's code taken at admission, and its revision.
     source: str = ""
     commit: str = ""
@@ -670,6 +671,7 @@ def plan(config: Config, version: str) -> Plan:
         costs=costs_record(config),
         risk=risk_record(config),
         statistics=statistics_record(config),
+        original_id=config.original_id,
         bars=bars_record(config),
     )
 
@@ -851,6 +853,7 @@ def config_of(admitted) -> Config:
         annual_periods=request.periods_per_year or None,
         zero_risk_free=request.zero_risk_free_rate,
         holdout_day=request.holdout_day,
+        original_id=admitted.original_id,
         minutes=minutes_of(request.period),
         dataset_version=admitted.pinned.dataset_version,
         source=admitted.source,

@@ -6,10 +6,10 @@ import {
   type VerticalMarker,
 } from "@asterion/terminal/charts/PriceChart";
 import { groupedText } from "../../src/bridge/decimal";
-import { lab } from "../../src/bridge/lab";
+import { lab, rerunBacktest } from "../../src/bridge/lab";
 import { Offset, Side } from "../../src/generated/asterion/common_pb";
 import type { ChartBars, RunDetail, RunSummary } from "../../src/generated/asterion/lab_pb";
-import { useErrorNotification } from "../../src/host/notifications";
+import { notify, useErrorNotification } from "../../src/host/notifications";
 import { getLocale, listSeparator, type MessageValues, translate } from "../../src/i18n";
 import { type DisplayError, asDisplayError, diagnosticSummary } from "../../src/i18n/errors";
 import { protocolPeriod } from "../../src/ui/periods";
@@ -400,6 +400,24 @@ function RunDetails({
           · {value.data.symbols.join(listSeparator())} · {value.data.begin_day} →{" "}
           {value.data.end_day}
         </dd>
+        {value.data.original_run && (
+          <>
+            <dt>{t("原回测")}</dt>
+            <dd>
+              {openRun ? (
+                <button
+                  type="button"
+                  className="lab-link"
+                  onClick={() => openRun(value.data.original_run)}
+                >
+                  {value.data.original_run}
+                </button>
+              ) : (
+                value.data.original_run
+              )}
+            </dd>
+          </>
+        )}
         <dt>{t("引擎")}</dt>
         <dd>{value.engine.version}</dd>
         {trials?.strategy_runs ? (
@@ -494,6 +512,7 @@ export function RunResult({
   const [tab, setTab] = useState<"overview" | "diagnostics" | "bars" | "fills" | "days" | "record">(
     "overview",
   );
+  const [locatingFee, setLocatingFee] = useState(false);
   const [focusedDay, setFocusedDay] = useState<string | null>(null);
   const [showBenchmark, setShowBenchmark] = useState(true);
   const annotations = useAnnotations();
@@ -637,9 +656,28 @@ export function RunResult({
             <button
               type="button"
               className="lab-link lab-skipped-action"
-              onClick={() => openDataset!(dataGapParams(missingData))}
+              onClick={() => openDataset!(dataGapParams(missingData, id))}
             >
               {t("去采集")}
+            </button>
+          )}
+          {failed && summary.error === "missing close-today fee" && openRun && (
+            <button
+              type="button"
+              className="lab-link"
+              disabled={locatingFee}
+              onClick={async () => {
+                setLocatingFee(true);
+                try {
+                  openRun(await rerunBacktest(id, summary.pinned!.datasetVersion));
+                } catch (failure) {
+                  notify(failure, { namespace: "asterion.terminal.research" });
+                } finally {
+                  setLocatingFee(false);
+                }
+              }}
+            >
+              {t("复跑定位缺费合约")}
             </button>
           )}
           {failed && summary.error && (

@@ -82,7 +82,7 @@ def closes(count):
     return result
 
 
-def warehouse(directory: Path, *, fundamentals=False, rising=False):
+def warehouse(directory: Path, *, fundamentals=False, rising=False, missing_settlement=False):
     """SHFE/rb with two months: 2605 most held until day 15, then 2610."""
     rows = []
     prices = [3000 + 10*i for i in range(len(DAYS))] if rising else closes(len(DAYS))
@@ -102,6 +102,8 @@ def warehouse(directory: Path, *, fundamentals=False, rising=False):
     writer.put_rows("price_ticks/SHFE", "price_ticks",
                     [price_tick("SHFE/rb/2026-05"), price_tick("SHFE/rb/2026-10")])
     for day in DAYS:
+        if missing_settlement and day == DAYS[0]:
+            continue
         writer.put_rows(f"settlement/SHFE/{day.isoformat()}", "settlement",
                         [settlement("SHFE/rb/2026-05", day), settlement("SHFE/rb/2026-10", day)])
     writer.add_days("SHFE", "2026-01", [row for row in rows if row["day"] < "2026-02"],
@@ -123,4 +125,5 @@ def warehouse(directory: Path, *, fundamentals=False, rising=False):
 if __name__ == "__main__":
     target = Path(sys.argv[1])
     target.mkdir(parents=True, exist_ok=True)
-    warehouse(target, fundamentals='--fundamentals' in sys.argv[2:], rising='--rising' in sys.argv[2:])
+    warehouse(target, fundamentals='--fundamentals' in sys.argv[2:], rising='--rising' in sys.argv[2:],
+              missing_settlement='--missing-settlement' in sys.argv[2:])

@@ -3,10 +3,11 @@
 const childProcess = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
+const { createInterface } = require("node:readline");
 const path = require("node:path");
 const mcpClients = require("./mcp-clients.cjs");
 
-const TOPIC_ID_RE = /^[A-Za-z0-9._-]{1,80}$/;
+const TOPIC_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const MODEL_ID_RE = /^[A-Za-z0-9._:/-]{1,120}$/;
 const EFFORT_LABELS = {
   minimal: "Minimal",
@@ -23,7 +24,6 @@ const ANSI_RE =
   // eslint-disable-next-line no-control-regex
   /\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\)|[@-Z\\-_])/g;
 const MAX_LINE_LEN = 240;
-const KILL_GRACE_MS = 5000;
 const MODEL_CACHE_TTL_MS = 5 * 60 * 1000;
 const MODEL_QUERY_TIMEOUT_MS = 12_000;
 
@@ -389,6 +389,7 @@ function createAiRunnerManager({
   platform = process.platform,
 } = {}) {
   const runs = new Map();
+  let closing = false;
   const modelCache = new Map();
   const inflightModels = new Map();
   const modelProcs = new Set();
@@ -477,6 +478,7 @@ function createAiRunnerManager({
     locale = "zh-CN",
     mcpStatuses = [],
   }) {
+    if (closing) throw new Error("Terminal is closing");
     const cleanTopic = validateTopic(topic);
     const cleanModel = validateModel(model);
     const runners = detectRunners({ env, homeDir, platform, mcpStatuses });
@@ -600,10 +602,11 @@ function createAiRunnerManager({
       throw new Error(`Unsupported AI runner: ${runner.id}`);
     }
 
-    const child = spawnFn(runner.executable, args, {
+    const child = spawnFn(spec.command, ["-I", "-B", "-m", "asterion_lab.runner"], {
       cwd: workDir,
       env: childEnv,
-      stdio: ["pipe", "pipe", "pipe"],
+      detached: true,
+      stdio: ["pipe", "pipe", "pipe", "pipe"],
       shell: false,
     });
 
@@ -613,7 +616,7 @@ function createAiRunnerManager({
       runnerName: runner.name,
       model: cleanModel,
       state: "running",
-      pid: child.pid || 0,
+      pid: 0,
       startedMs,
       finishedMs: 0,
       exitCode: null,
@@ -622,19 +625,20 @@ function createAiRunnerManager({
       error: "",
       child,
       logStream,
-      killTimer: null,
+      done: null,
       stopRequested: false,
     };
     runs.set(cleanTopic.id, entry);
 
+    let stopped = false;
+    createInterface({ input: child.stdio[3] }).on("line", line => {
+      if (line === "stopped") stopped = true;
+      else entry.pid = Number(line);
+    });
     let outBuf = "";
     let errBuf = "";
     const finish = (code, err) => {
       if (entry.state !== "running") return;
-      if (entry.killTimer) {
-        clearTimeout(entry.killTimer);
-        entry.killTimer = null;
-      }
       const trailingOut = cleanLine(outBuf);
       const trailingErr = cleanLine(errBuf);
       if (trailingOut) entry.lastLine = trailingOut;
@@ -649,7 +653,7 @@ function createAiRunnerManager({
       }
       entry.logStream = null;
 
-      if (entry.stopRequested) {
+      if (stopped && !err && code === 0) {
         entry.state = "stopped";
         entry.error = "";
       } else if (err) {
@@ -676,47 +680,38 @@ function createAiRunnerManager({
         entry.lastLine = line;
       });
     });
-    child.once("error", err => finish(null, err));
-    child.once("close", code => finish(code, null));
-
-    child.stdin?.on("error", () => {
-      /* Child may close stdin early on fast failure; close/error handlers record the outcome. */
+    entry.done = new Promise(resolve => {
+      child.once("error", err => finish(null, err));
+      child.once("close", code => {
+        finish(code, null);
+        resolve();
+      });
     });
-    if (sendPromptOnStdin) {
-      child.stdin?.end(`${prompt}\n`);
-    } else {
-      child.stdin?.end();
-    }
+
+    child.stdin.on("error", () => {
+      /* Spawn and exit failures are reported by the child events. */
+    });
+    child.stdin.write(
+      JSON.stringify({
+        root: asterionRoot,
+        name: runner.name,
+        topic: cleanTopic.id,
+        args: [runner.executable, ...args],
+        input: sendPromptOnStdin ? prompt + "\n" : "",
+      }) + "\n",
+    );
 
     return serializeRun(entry);
   }
 
-  function stop(topicId) {
-    const cleanId = String(topicId || "").trim();
-    const entry = runs.get(cleanId);
+  async function stop(topicId) {
+    const entry = runs.get(String(topicId || "").trim());
     if (!entry) return null;
-    if (entry.state === "running" && entry.child) {
+    if (entry.state === "running" && !entry.stopRequested) {
       entry.stopRequested = true;
-      const proc = entry.child;
-      try {
-        proc.kill("SIGTERM");
-      } catch {
-        /* Child may have already exited. */
-      }
-      if (!entry.killTimer) {
-        entry.killTimer = setTimeout(() => {
-          entry.killTimer = null;
-          if (entry.state === "running" && entry.child === proc) {
-            try {
-              proc.kill("SIGKILL");
-            } catch {
-              /* Ignore if process already exited. */
-            }
-          }
-        }, KILL_GRACE_MS);
-        entry.killTimer.unref?.();
-      }
+      entry.child.stdin.end();
     }
+    await entry.done;
     return serializeRun(entry);
   }
 
@@ -726,6 +721,7 @@ function createAiRunnerManager({
   }
 
   function stopAll() {
+    closing = true;
     for (const proc of modelProcs) {
       try {
         proc.kill("SIGTERM");
@@ -734,32 +730,11 @@ function createAiRunnerManager({
       }
     }
     modelProcs.clear();
-    for (const entry of runs.values()) {
-      if (entry.killTimer) {
-        clearTimeout(entry.killTimer);
-        entry.killTimer = null;
-      }
-      if (entry.state === "running" && entry.child) {
-        entry.stopRequested = true;
-        try {
-          entry.child.kill("SIGTERM");
-        } catch {
-          /* Ignore already-exited children during shutdown. */
-        }
-        entry.state = "stopped";
-        entry.finishedMs = Date.now();
-        entry.child = null;
-      }
-      try {
-        entry.logStream?.end();
-      } catch {
-        /* Ignore log stream close errors during shutdown. */
-      }
-      entry.logStream = null;
-    }
+    return Promise.all(Array.from(runs.keys(), stop));
   }
 
-  return { state, listModels, start, stop, logPathFor, stopAll };
+  const hasActive = () => Array.from(runs.values()).some(entry => entry.state === "running");
+  return { state, listModels, start, stop, logPathFor, hasActive, stopAll };
 }
 
 module.exports = {
