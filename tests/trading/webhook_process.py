@@ -164,6 +164,11 @@ def main():
             )
 
             # 1. Slow/failing webhook must never block order submission or cancellation.
+            account_rpc(host, trading.Request(query_costs={}))
+            until(
+                lambda: account_rpc(host, trading.Request(get_account={})).get_account.session.costs,
+                lambda rows: len(rows) == 1 and rows[0].state == trading.COSTS_STATE_READY,
+            )
             reject_flag = host.root / "data/account/ctp-flow/reject"
             mode["behavior"] = "stall"
             started = time.monotonic()

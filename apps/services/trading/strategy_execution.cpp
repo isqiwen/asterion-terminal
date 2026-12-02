@@ -308,8 +308,17 @@ StrategyAuthorityPtr LiveAccountState::register_strategy(
     strategy_->budget = budget;
     strategy_->execution = execution;
     strategy_->active_series = std::move(active_series);
+    trader_->observe([&](const BrokerSnapshot& state) {
+        strategy_->connection_generation = state.connection_generation;
+    });
+    prepare_strategy_costs();
+    return authority;
+}
+
+void LiveAccountState::prepare_strategy_costs()
+{
     std::vector<std::pair<InstrumentId, std::string>> cost_contracts;
-    for (const auto& id : authority->contracts_)
+    for (const auto& id : strategy_->authority->contracts_)
         if (const auto* terms = policy_->find(id))
             cost_contracts.emplace_back(id, terms->product);
     for (const auto& id : strategy_->active_series)
@@ -317,10 +326,6 @@ StrategyAuthorityPtr LiveAccountState::register_strategy(
             cost_contracts.emplace_back(id, terms->product);
     if (!cost_contracts.empty())
         trader_->query_costs(cost_contracts, false);
-    trader_->observe([&](const BrokerSnapshot& state) {
-        strategy_->connection_generation = state.connection_generation;
-    });
-    return authority;
 }
 
 void LiveAccountState::roll_strategy_series(

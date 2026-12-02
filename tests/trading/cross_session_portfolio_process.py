@@ -302,6 +302,15 @@ def roll_trader_day(trader_flow: Path, next_day: str, host):
     account_ready(host)
 
 
+def wait_strategy_rates(host):
+    until(
+        lambda: account_snapshot(host).costs,
+        lambda rows: len(rows) == len(ALL_CONTRACTS)
+        and all(row.state == trading.COSTS_STATE_READY for row in rows),
+        seconds=100,
+    )
+
+
 def net_positions(host) -> dict[tuple[str, str], int]:
     snap = account_snapshot(host)
     if not snap.positions_reconciled:
@@ -339,6 +348,7 @@ def run_daily_portfolio(base_dir: Path):
 
         # Roll counter to 20260930; at 21:00 ONLY night contracts open!
         roll_trader_day(trader_flow, "20260930", host)
+        wait_strategy_rates(host)
         stream_opening_ticks(md_flow, NIGHT_CONTRACTS, "20260930", 100)
         append_ticks(md_flow, NIGHT_CONTRACTS, "20260930", 150)
 
@@ -375,6 +385,7 @@ def run_daily_portfolio(base_dir: Path):
         )
         disconnect_gate.unlink()
         account_ready(host)
+        wait_strategy_rates(host)
         morning_quoted = [c for c in MORNING_CONTRACTS if c[1] != "lc2701"]
         append_ticks(md_flow, morning_quoted, "20260930", 100)
         expected_after_morning = {
@@ -429,7 +440,7 @@ def run_minute_portfolio(base_dir: Path):
     try:
         open_and_seed(host)
         publish_and_start(host, "minute-32", common.PERIOD_MINUTES_1, once=True)
-        time.sleep(0.4)
+        wait_strategy_rates(host)
 
         # Minute M0: initialize partial first minute bucket on night contracts ONLY.
         m0 = minute_bucket_id()

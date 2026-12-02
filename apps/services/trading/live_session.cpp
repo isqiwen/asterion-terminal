@@ -1219,6 +1219,7 @@ void LiveAccountState::poll_broker()
     trader_->poll();
     std::vector<std::pair<InstrumentId, std::string>> contract_abandons;
     bool refresh_strategy_funds = false;
+    bool prepare_rates = false;
     trader_->observe([&](const BrokerSnapshot& state) {
         if (state.phase == BrokerPhase::ready) {
             was_ready_ = true;
@@ -1236,6 +1237,7 @@ void LiveAccountState::poll_broker()
         if (strategy_
             && (state.phase != BrokerPhase::ready
                 || state.connection_generation != strategy_->connection_generation)) {
+            prepare_rates = state.phase == BrokerPhase::ready;
             interrupt_strategy_connection(state, contract_abandons, refresh_strategy_funds);
         }
         if (strategy_ && strategy_->batch) {
@@ -1408,6 +1410,8 @@ void LiveAccountState::poll_broker()
         abandon_strategy_contract(contract, reason);
     if (refresh_strategy_funds)
         trader_->refresh_account();
+    if (prepare_rates)
+        prepare_strategy_costs();
 }
 
 void LiveAccountState::check_terminal(const TerminalOrder& order, const Intent& intent)

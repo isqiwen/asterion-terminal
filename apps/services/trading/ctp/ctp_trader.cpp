@@ -2123,8 +2123,11 @@ void Trader::query_costs(
 {
     {
         std::lock_guard lock(impl_->mutex);
-        if (impl_->closing || impl_->state.phase != BrokerPhase::ready)
+        if (impl_->closing || impl_->state.phase != BrokerPhase::ready) {
+            if (!refresh)
+                return; // Prefetch resumes when the strategy's next connection is ready.
             throw Error(ErrorCode::unavailable, "CTP trading session is not ready");
+        }
         for (const auto& [instrument, product] : contracts) {
             instrument.validate();
             if (impl_->rates.contains(instrument))

@@ -356,6 +356,7 @@ private:
     void check_order_source(
         const SubmitOrder& submission,
         const std::optional<StrategyOrderBasis>& strategy) const;
+    void prepare_strategy_costs();
     void check_strategy(const StrategyOrderBasis& basis) const;
     AccountCommand cancel(const AccountRequest& request, const std::string& order_id);
 
