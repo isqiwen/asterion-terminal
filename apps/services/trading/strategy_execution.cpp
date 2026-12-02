@@ -308,17 +308,15 @@ StrategyAuthorityPtr LiveAccountState::register_strategy(
     strategy_->budget = budget;
     strategy_->execution = execution;
     strategy_->active_series = std::move(active_series);
-    if (budget && budget->max_margin_ratio > Decimal{}) {
-        std::vector<std::pair<InstrumentId, std::string>> cost_contracts;
-        for (const auto& id : authority->contracts_)
-            if (const auto* terms = policy_->find(id))
-                cost_contracts.emplace_back(id, terms->product);
-        for (const auto& id : strategy_->active_series)
-            if (const auto* terms = policy_->find(id))
-                cost_contracts.emplace_back(id, terms->product);
-        if (!cost_contracts.empty())
-            trader_->query_costs(cost_contracts);
-    }
+    std::vector<std::pair<InstrumentId, std::string>> cost_contracts;
+    for (const auto& id : authority->contracts_)
+        if (const auto* terms = policy_->find(id))
+            cost_contracts.emplace_back(id, terms->product);
+    for (const auto& id : strategy_->active_series)
+        if (const auto* terms = policy_->find(id))
+            cost_contracts.emplace_back(id, terms->product);
+    if (!cost_contracts.empty())
+        trader_->query_costs(cost_contracts, false);
     trader_->observe([&](const BrokerSnapshot& state) {
         strategy_->connection_generation = state.connection_generation;
     });
@@ -351,9 +349,8 @@ void LiveAccountState::roll_strategy_series(
     }
     const auto previous = strategy_->active_series[series_index];
     strategy_->active_series[series_index] = next_contract;
-    if (strategy_->budget && strategy_->budget->max_margin_ratio > Decimal{})
-        if (const auto* terms = policy_->find(next_contract))
-            trader_->query_costs({{next_contract, terms->product}});
+    if (const auto* terms = policy_->find(next_contract))
+        trader_->query_costs({{next_contract, terms->product}}, false);
     auto old_held = std::ranges::find_if(strategy_->held, [&](const auto& item) {
         return item.instrument == previous;
     });

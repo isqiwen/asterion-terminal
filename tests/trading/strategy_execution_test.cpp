@@ -264,6 +264,7 @@ TEST_F(StrategyExecution, TargetExpiryDuringDurableSubmissionDoesNotBorrowTheQuo
     ASSERT_EQ(ready(session).at("phase"), "ready");
     act(session, authorize());
     auto owner = session.register_strategy().get();
+    ASSERT_TRUE(costs_ready(session));
     auto target = basis(owner);
     target.expires_at = steady_now(*clock) + 3s;
     HeldCommit held;
@@ -282,6 +283,7 @@ TEST_F(StrategyExecution, TargetExpiryDuringQuoteQueryProducesNoOrderIntent)
     ASSERT_EQ(ready(session).at("phase"), "ready");
     act(session, authorize());
     auto owner = session.register_strategy().get();
+    ASSERT_TRUE(costs_ready(session));
 
     struct Release
     {

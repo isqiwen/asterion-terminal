@@ -59,7 +59,9 @@ public:
     void observe(const std::function<void(const BrokerSnapshot&)>& reader) const;
     // Queries the account's margin and commission rates for each contract with
     // its product code; results arrive in snapshot().costs. Requires ready.
-    void query_costs(const std::vector<std::pair<InstrumentId, std::string>>& contracts);
+    void query_costs(
+        const std::vector<std::pair<InstrumentId, std::string>>& contracts,
+        bool refresh = true);
     // One coalesced positions/funds refresh; funds_completed_at advances only
     // after a complete response containing the account's actual funds.
     void refresh_account();

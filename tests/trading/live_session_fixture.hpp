@@ -523,9 +523,13 @@ inline bool order_has_status(const Json& state, const std::string& id, std::stri
 }
 
 template <class F>
-Json wait_for(const LiveSession& session, F done, std::chrono::milliseconds step = 50ms)
+Json wait_for(
+    const LiveSession& session,
+    F done,
+    std::chrono::milliseconds step = 50ms,
+    std::chrono::seconds timeout = 15s)
 {
-    const auto deadline = std::chrono::steady_clock::now() + 15s;
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
     auto state = session.snapshot();
     while (!done(state) && std::chrono::steady_clock::now() < deadline) {
         if (test_clock)
@@ -581,6 +585,20 @@ inline Json ready(LiveSession& session)
     if (test_clock)
         test_clock->advance(1100ms);
     return state;
+}
+
+inline bool costs_ready(LiveSession& session, std::size_t count = 1)
+{
+    const auto ready = [count](const Json& state) {
+        const auto& costs = state.at("costs");
+        return costs.size() == count && std::ranges::all_of(costs, [](const auto& row) {
+            return row.at("state") == "ready";
+        });
+    };
+    const auto state = wait_for(session, ready, 250ms, 15s + 3s * count);
+    if (test_clock)
+        test_clock->advance(1100ms);
+    return ready(state);
 }
 
 struct HeldCommit

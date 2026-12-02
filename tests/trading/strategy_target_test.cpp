@@ -878,6 +878,7 @@ TEST_F(
     ASSERT_EQ(ready(session).at("phase"), "ready");
     act(session, authorize());
     auto owner = session.register_strategy("portfolio-10", selected).get();
+    ASSERT_TRUE(costs_ready(session, selected.size()));
 
     // First bar: opposite-side ask deviates beyond max_price_deviation (2%).
     auto deviated = quote();

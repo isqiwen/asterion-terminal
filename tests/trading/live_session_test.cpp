@@ -266,7 +266,7 @@ TEST_F(Live, NewBrokerValuationSupersedesAnEarlierMarkOnAnotherContract)
 {
     auto definition = manifest();
     definition["policy"]["max_daily_loss"] = "1000";
-    definition["policy"]["contracts"].push_back(contract("rb2611"));
+    definition["policy"]["contracts"].push_back(contract("rb2611", "rb", "2026-11"));
     LiveSession session(directory.path, ASTERION_TEST_CTP_TRADER, owners.path, definition);
     ready(session);
     act(session, authorize());
@@ -307,6 +307,22 @@ TEST_F(Live, MissingFundsRejectOpeningWithoutOptionalCapitalLimits)
     act(session, authorize());
     EXPECT_THROW(act(session, submit("no.funds", "1")), Error);
     EXPECT_EQ(session.orders().orders_size(), 0);
+}
+
+TEST_F(Live, MissingContractMarginRejectsOpeningWithoutACap)
+{
+    auto definition = manifest();
+    definition["policy"]["contracts"].push_back(contract("rel2610", "rel"));
+    LiveSession session(directory.path, ASTERION_TEST_CTP_TRADER, owners.path, definition);
+    ready(session);
+    act(session, authorize());
+    try {
+        act(session, submit("missing.rate", "1", "3500", "rel2610"));
+        FAIL() << "an opening order needs an absolute broker margin rate";
+    } catch (const Error& error) {
+        EXPECT_NE(std::string(error.what()).find("margin rate"), std::string::npos);
+    }
+    EXPECT_TRUE(session.snapshot().at("orders").empty());
 }
 
 TEST_F(Live, FilledOrdersDoNotCreateRiskHeadroomBeforePositionsAreReconciled)
@@ -717,6 +733,8 @@ TEST_F(Live, ConcurrentRetriesHaveOneDurableIntentAndOneBrokerOrder)
     const auto before = session.snapshot();
     const auto record = before.at("account_id").get<std::string>();
     const auto policy = before.at("policy_revision").get<std::string>();
+    session.query_costs();
+    ASSERT_TRUE(costs_ready(session));
     const auto command = submit("concurrent", "2");
     std::barrier start(5);
     std::vector<std::future<void>> callers;

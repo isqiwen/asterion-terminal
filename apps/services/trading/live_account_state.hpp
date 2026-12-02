@@ -367,8 +367,7 @@ private:
         const BrokerSnapshot& state,
         const Instrument& terms,
         const LimitOrder& order,
-        Offset offset,
-        bool check_margin) const;
+        Offset offset) const;
     std::vector<std::pair<std::string, const Intent*>> unconfirmed(
         const BrokerSnapshot& state) const;
 

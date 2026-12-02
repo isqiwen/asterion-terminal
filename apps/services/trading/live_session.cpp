@@ -692,7 +692,8 @@ bool LiveAccountState::MarginDataWait::await_ready() const
     return account.observed([&](const BrokerSnapshot& state) {
         if (state.phase != BrokerPhase::ready)
             return true;
-        if (!state.margin_snapshot && state.refreshing_funds)
+        if (account.policy_->definition.limits.max_margin_ratio > Decimal{}
+            && !state.margin_snapshot && state.refreshing_funds)
             return false;
         return std::ranges::none_of(state.costs, [&](const BrokerCosts& row) {
             return row.state == BrokerCostsState::querying
@@ -718,18 +719,22 @@ AccountCommand LiveAccountState::query_margin_rates(const InstrumentId& instrume
 {
     co_await MarginDataWait{*this, {}};
     const auto state = trader_->snapshot();
-    if (!state.margin_snapshot)
-        throw Error(ErrorCode::unavailable, "opening orders require synchronized account margin");
     std::set<InstrumentId> needed{instrument};
-    for (const auto& order : state.orders)
-        if (order.offset == Offset::open && working(order.status))
-            needed.insert(order.instrument);
-    for (std::size_t i = state.margin_snapshot->trade_count; i < state.trades.size(); ++i)
-        if (state.trades[i].offset == Offset::open)
-            needed.insert(state.trades[i].instrument);
-    for (const auto& [_, intent] : unconfirmed(state))
-        if (intent->offset == Offset::open)
-            needed.insert(intent->instrument);
+    if (policy_->definition.limits.max_margin_ratio > Decimal{}) {
+        if (!state.margin_snapshot)
+            throw Error(
+                ErrorCode::unavailable,
+                "opening orders require synchronized account margin");
+        for (const auto& order : state.orders)
+            if (order.offset == Offset::open && working(order.status))
+                needed.insert(order.instrument);
+        for (std::size_t i = state.margin_snapshot->trade_count; i < state.trades.size(); ++i)
+            if (state.trades[i].offset == Offset::open)
+                needed.insert(state.trades[i].instrument);
+        for (const auto& [_, intent] : unconfirmed(state))
+            if (intent->offset == Offset::open)
+                needed.insert(intent->instrument);
+    }
 
     std::vector<std::pair<InstrumentId, std::string>> missing;
     for (const auto& id : needed) {
@@ -750,8 +755,6 @@ AccountCommand LiveAccountState::query_margin_rates(const InstrumentId& instrume
 Decimal
 LiveAccountState::projected_margin(const BrokerSnapshot& state, const LimitOrder& order) const
 {
-    if (!state.margin_snapshot || !state.funds)
-        throw Error(ErrorCode::unavailable, "opening orders require synchronized account margin");
     const auto margin = [&](const InstrumentId& id, Side side, Decimal quantity, Decimal price) {
         const auto cost = std::ranges::find(state.costs, id, &BrokerCosts::instrument);
         const auto* terms = policy_->find(id);
@@ -764,6 +767,12 @@ LiveAccountState::projected_margin(const BrokerSnapshot& state, const LimitOrder
         return cost->costs->margin(side, quantity, price, terms->instrument.multiplier);
     };
 
+    const auto order_margin =
+        margin(order.instrument, order.side, order.quantity, order.limit_price);
+    if (policy_->definition.limits.max_margin_ratio == Decimal{})
+        return state.funds->margin + state.funds->frozen_margin + order_margin;
+    if (!state.margin_snapshot)
+        throw Error(ErrorCode::unavailable, "opening orders require synchronized account margin");
     const auto& basis = *state.margin_snapshot;
     const auto unknown = unconfirmed(state);
     Decimal previously_working, additional;
@@ -819,8 +828,7 @@ LiveAccountState::projected_margin(const BrokerSnapshot& state, const LimitOrder
                 + margin(intent->instrument, intent->side, intent->quantity, intent->limit_price);
 
     // Only orders already at the counter during the funds query share its frozen margin.
-    return basis.held + std::max(previously_working, basis.frozen) + additional
-        + margin(order.instrument, order.side, order.quantity, order.limit_price);
+    return basis.held + std::max(previously_working, basis.frozen) + additional + order_margin;
 }
 
 void LiveAccountState::check_closable_lots(
@@ -911,8 +919,7 @@ void LiveAccountState::check_pre_trade_risk(
     const BrokerSnapshot& state,
     const Instrument& terms,
     const LimitOrder& order,
-    Offset offset,
-    bool check_margin) const
+    Offset offset) const
 {
     // Exposure from broker reports, plus recorded orders the broker has not
     // confirmed: they may still reach the exchange.
@@ -941,7 +948,7 @@ void LiveAccountState::check_pre_trade_risk(
     context.daily_loss = val.daily_loss;
     context.drawdown = val.drawdown;
     context.account_equity = val.dynamic_equity;
-    context.account_margin = check_margin ? projected_margin(state, order) : Decimal{};
+    context.account_margin = offset == Offset::open ? projected_margin(state, order) : Decimal{};
     context.contract_daily_cancels = contract_cancels;
     const auto decision = policy_->risk.evaluate(context);
     if (!decision.allowed()) {
@@ -1002,9 +1009,7 @@ AccountCommand LiveAccountState::submit(
         throw std::invalid_argument("order quantity must be a positive multiple of the lot size");
     if (order.limit_price <= Decimal{} || !order.limit_price.multiple_of(terms.price_increment))
         throw std::invalid_argument("limit price must be a positive multiple of the price tick");
-    const bool check_margin =
-        offset == Offset::open && policy_->definition.limits.max_margin_ratio > Decimal{};
-    if (check_margin)
+    if (offset == Offset::open)
         co_await query_margin_rates(id);
     if (strategy && strategy->quote) {
         co_await finish_submit(request, submission, control, strategy->quote, strategy);
@@ -1054,9 +1059,7 @@ AccountCommand LiveAccountState::finish_submit(
     const auto& order_id = order.id;
     const auto& id = order.instrument;
     const auto offset = submission.offset;
-    const bool check_margin =
-        offset == Offset::open && policy_->definition.limits.max_margin_ratio > Decimal{};
-    if (check_margin)
+    if (offset == Offset::open && policy_->definition.limits.max_margin_ratio > Decimal{})
         co_await MarginDataWait{*this, {}};
     check_order_source(submission, strategy);
     const auto terms = allowed(id);
@@ -1076,7 +1079,7 @@ AccountCommand LiveAccountState::finish_submit(
         check_closable_lots(state, order, offset);
     check_delivery_month(id, offset, state.trading_day);
     check_self_trade(state, order);
-    check_pre_trade_risk(state, terms, order, offset, check_margin);
+    check_pre_trade_risk(state, terms, order, offset);
     if (control != send_gate_.revision())
         throw Error(
             ErrorCode::conflict,

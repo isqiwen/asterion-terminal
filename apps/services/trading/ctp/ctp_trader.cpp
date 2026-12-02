@@ -2117,7 +2117,9 @@ void Trader::refresh_account()
     impl_->wake.notify_all();
 }
 
-void Trader::query_costs(const std::vector<std::pair<InstrumentId, std::string>>& contracts)
+void Trader::query_costs(
+    const std::vector<std::pair<InstrumentId, std::string>>& contracts,
+    bool refresh)
 {
     {
         std::lock_guard lock(impl_->mutex);
@@ -2127,9 +2129,11 @@ void Trader::query_costs(const std::vector<std::pair<InstrumentId, std::string>>
             instrument.validate();
             if (impl_->rates.contains(instrument))
                 continue; // already being queried
-            impl_->rates[instrument].product = product;
             auto& costs = impl_->costs_for(instrument);
-            if (impl_->guard_margin.load() && costs.state == BrokerCostsState::ready)
+            if (!refresh && costs.state == BrokerCostsState::ready)
+                continue;
+            impl_->rates[instrument].product = product;
+            if (costs.state == BrokerCostsState::ready)
                 impl_->send_gate.invalidate();
             costs = BrokerCosts{};
             costs.instrument = instrument;
