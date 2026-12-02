@@ -8,7 +8,6 @@
 #include <asterion/system/log.hpp>
 #include <charconv>
 #include <chrono>
-#include <cstdio>
 #include <condition_variable>
 #include <deque>
 #include <future>
@@ -58,34 +57,6 @@ bool is_query(Kind kind)
 bool is_rate_query(Kind kind)
 {
     return kind == Kind::query_margin || kind == Kind::query_commission;
-}
-
-// CZCE reports a night session's quotes under their civil date, not the
-// trading day. Such a quote is of the session when its night is the latest one
-// begun: today's after 20:00 Beijing, otherwise yesterday's.
-bool czce_night_of_session(
-    const std::string& venue,
-    const std::string& day,
-    const std::string& time,
-    std::int64_t received_ms)
-{
-    if (venue != "CZCE" || time < "20:00:00")
-        return false;
-    using namespace std::chrono;
-    const auto now = sys_time<milliseconds>{milliseconds{received_ms}} + hours(8);
-    auto night = floor<days>(now);
-    if (now - night < hours(20))
-        night -= days(1);
-    const year_month_day date{night};
-    char text[9];
-    std::snprintf(
-        text,
-        sizeof(text),
-        "%04d%02u%02u",
-        static_cast<int>(date.year()),
-        static_cast<unsigned>(date.month()),
-        static_cast<unsigned>(date.day()));
-    return day == text;
 }
 
 struct FrontConnectedEvent

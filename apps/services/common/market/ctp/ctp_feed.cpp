@@ -152,6 +152,24 @@ std::string next_weekday_trading_day(std::string_view day)
     return text;
 }
 
+bool czce_night_of_session(
+    std::string_view venue,
+    std::string_view day,
+    std::string_view time,
+    std::int64_t received_ms)
+{
+    if (venue != "CZCE" || time < "20:00:00")
+        return false;
+    using namespace std::chrono;
+    const auto now = sys_time<milliseconds>{milliseconds{received_ms}} + hours(8);
+    auto night = floor<days>(now);
+    if (now - night < hours(20))
+        night -= days(1);
+    auto latest_night = format_trading_date(year_month_day{night});
+    std::erase(latest_night, '-');
+    return day == latest_night;
+}
+
 std::string resolve_quote_trading_day(
     std::string_view venue,
     std::string_view tick_day,
@@ -163,17 +181,8 @@ std::string resolve_quote_trading_day(
     if (!valid_trading_day(tick_day))
         return resolved;
     std::string candidate(tick_day);
-    if (venue == "CZCE" && update_time >= "20:00:00" && resolved <= candidate) {
-        using namespace std::chrono;
-        const auto now = sys_time<milliseconds>{milliseconds{received_ms}} + hours(8);
-        auto night = floor<days>(now);
-        if (now - night < hours(20))
-            night -= days(1);
-        auto latest_night = format_trading_date(year_month_day{night});
-        std::erase(latest_night, '-');
-        if (candidate == latest_night)
-            candidate = next_weekday_trading_day(candidate);
-    }
+    if (resolved <= candidate && czce_night_of_session(venue, candidate, update_time, received_ms))
+        candidate = next_weekday_trading_day(candidate);
     if (candidate > resolved)
         resolved = std::move(candidate);
     return resolved;
