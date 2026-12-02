@@ -89,29 +89,33 @@ beforeEach(() => {
   marketCatalog = undefined;
   read = () => live(session);
   vi.mocked(tradingRequest).mockReset();
-  vi.mocked(tradingRequest).mockImplementation(async (_account, operation) =>
-    operation?.case === "getStrategies" ||
-    operation?.case === "getDay" ||
-    operation?.case === "getOrders" ||
-    operation?.case === "getCatalog"
+  vi.mocked(tradingRequest).mockImplementation(async (_account, operation) => {
+    if (operation.case === "getOrderReceipts") {
+      const selection = operation.value.selection;
+      return create(ResponseSchema, {
+        result: {
+          case: "getOrderReceipts",
+          value: { receipts: selection?.case === "leg" ? [{ reference: selection.value }] : [] },
+        },
+      });
+    }
+    return operation?.case === "getStrategies" ||
+      operation?.case === "getDay" ||
+      operation?.case === "getOrders" ||
+      operation?.case === "getCatalog"
       ? create(ResponseSchema, { result: { case: operation.case, value: {} } })
       : operation?.case === "getAccount" || operation?.case === "getHealth"
         ? read()
         : new Promise((resolve, reject) => {
             answer = resolve;
             rejectCommand = reject;
-          }),
-  );
+          });
+  });
 });
 const commands = () =>
   vi
     .mocked(tradingRequest)
-    .mock.calls.filter(
-      ([, operation]) =>
-        !["getAccount", "getHealth", "getStrategies", "getDay", "getOrders", "getCatalog"].includes(
-          operation.case!,
-        ),
-    );
+    .mock.calls.filter(([, operation]) => !operation.case?.startsWith("get"));
 const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
 const show = (namespace: string) =>
   render(
@@ -170,6 +174,7 @@ test("a buy order names the account, the reviewed policy and exact decimals", as
     target: { value: "3561.5" },
   });
   fireEvent.click(button("买入 rb2610 · account-b"));
+  await waitFor(() => expect(commands()).toHaveLength(1));
   expect(commands()).toEqual([
     [
       "account",
@@ -222,7 +227,7 @@ test("a real-money order is sent only after its summary is confirmed", async () 
   expect(commands()).toEqual([]);
   fireEvent.click(button("买入 rb2610 · account-b"));
   fireEvent.click(button("确认发送"));
-  expect(commands()).toHaveLength(1);
+  await waitFor(() => expect(commands()).toHaveLength(1));
   expect(commands()[0][1]).toMatchObject({
     case: "sendCommand",
     value: { action: { case: "submitOrder", value: { side: Side.BUY } } },
@@ -776,6 +781,19 @@ test("a split close keeps only remaining lots when a middle leg fails, and switc
     },
   };
   expect(commands().map(([, operation]) => operation)).toMatchObject([leg, leg]);
+  const second = commands()[1][1];
+  if (second.case !== "sendCommand" || second.value.action?.case !== "submitOrder")
+    throw new Error("expected the second close leg");
+  expect(vi.mocked(tradingRequest)).toHaveBeenCalledWith("account", {
+    case: "getOrderReceipts",
+    value: {
+      accountId: "record",
+      selection: {
+        case: "leg",
+        value: { requestId: second.value.requestId, orderId: second.value.action.value.orderId },
+      },
+    },
+  });
   await waitFor(() =>
     expect((screen.getByRole("textbox", { name: "委托手数" }) as HTMLInputElement).value).toBe("7"),
   );

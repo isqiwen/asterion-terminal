@@ -24,6 +24,8 @@ import { AccountIdentityBar } from "./AccountIdentityBar";
 import { AccountRecords } from "./AccountRecords";
 import { AccountSummary } from "./AccountSummary";
 import { type Activity } from "./ActivityTabs";
+import { ticketDestination } from "./manual-ticket";
+import { ManualReceipts, InstanceOrderReceipts } from "./OrderReceipts";
 import { LiveOrderBook, OrderTicket, type Preset } from "./OrderTicket";
 import { StrategyCard } from "./StrategyCard";
 import { TradeMarket } from "./TradeMarket";
@@ -370,6 +372,15 @@ export function LiveAccount({
               </div>
             </section>
           )}
+          <ManualReceipts key={record.id} record={record} connection={account.id} />
+          {strategy?.instance && !strategyRunning && (
+            <InstanceOrderReceipts
+              key={strategy.instance.id}
+              instance={strategy.instance.id}
+              accountId={record.id}
+              connection={account.id}
+            />
+          )}
           {strategyRunning && openStrategies && (
             <>
               <StrategyCard
@@ -390,6 +401,7 @@ export function LiveAccount({
           {stage === "trade" && !strategyRunning && (
             <OrderTicket
               connection={account.id}
+              destination={ticketDestination(account)}
               record={record}
               snapshot={snapshot}
               busy={busy}

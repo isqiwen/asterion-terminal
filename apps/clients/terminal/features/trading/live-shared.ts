@@ -144,11 +144,16 @@ export function useTradingCatalog(connection: string) {
 export type Run = (operation: TradingCall | (() => TradingCall)) => Promise<boolean>;
 export type CommandAction = MessageInitShape<typeof CommandSchema>["action"];
 // A trading command names the account and the policy revision the owner reviewed.
-export const command = (run: Run, account: Account, action: () => CommandAction) =>
+export const command = (
+  run: Run,
+  account: Account,
+  action: () => CommandAction,
+  requestId?: string,
+) =>
   run(() => ({
     case: "sendCommand",
     value: {
-      requestId: crypto.randomUUID(),
+      requestId: requestId ?? crypto.randomUUID(),
       accountId: account.id,
       policyRevision: account.session?.policyRevision ?? "",
       action: action(),

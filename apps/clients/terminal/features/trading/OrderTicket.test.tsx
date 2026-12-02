@@ -1,6 +1,8 @@
 import { create } from "@bufbuild/protobuf";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, test, vi } from "vitest";
+import { WorkspaceActiveContext } from "../../src/host/polling";
+import { ManualReceipts } from "./OrderReceipts";
 import { OrderTicket } from "./OrderTicket";
 import { feature } from "./feature";
 import { registerTerminalFeatures } from "../../src/host/feature-registry";
@@ -92,8 +94,9 @@ test("disconnected or aged quotes cannot fill prices while manual limit orders r
   fireEvent.click(bid());
   expect(price.value).toBe("");
   fireEvent.change(price, { target: { value: "2998" } });
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: /卖出/ })));
-  expect(run).toHaveBeenCalledOnce();
+  vi.useRealTimers();
+  fireEvent.click(screen.getByRole("button", { name: /卖出/ }));
+  await waitFor(() => expect(run).toHaveBeenCalledOnce());
 });
 
 test("the contract selected from Market is the contract sent by the ticket", async () => {
@@ -329,6 +332,7 @@ test("a split order still going out keeps its remaining lots off another contrac
   const page = render(<OrderTicket {...props} initialContract="SHFE.rb2610" />);
   fireEvent.change(screen.getByRole("textbox", { name: "限价" }), { target: { value: "3500" } });
   fireEvent.click(screen.getByRole("button", { name: "卖出 rb2610 · sim" }));
+  await waitFor(() => expect(run).toHaveBeenCalledOnce());
   page.rerender(<OrderTicket {...props} initialContract="DCE.i2701" />);
   await act(async () => release(true));
   await waitFor(() => expect(run).toHaveBeenCalledTimes(2));
@@ -543,4 +547,98 @@ test("all-closable shortcut uses the selected SHFE close_today or close_yesterda
   expect(screen.getByLabelText("可开与可平手数").textContent).toContain("可平多 3 (今 2 / 昨 3)");
   fireEvent.click(screen.getByRole("button", { name: "全部可平" }));
   expect((screen.getByLabelText("委托手数") as HTMLInputElement).value).toBe("3");
+});
+
+test("leaving a split close ends dispatch after the in-flight leg and preserves the unsent balance", async () => {
+  const record = create(AccountSchema, {
+    id: "sim",
+    session: {
+      policyRevision: "p1",
+      policy: {
+        contracts: [{ instrument: { exchange: "DCE", symbol: "i2701" } }],
+        limits: { maxOrderLots: { text: "2" } },
+      },
+    },
+  });
+  let release!: (ok: boolean) => void;
+  const run = vi.fn(
+    () =>
+      new Promise<boolean>(done => {
+        release = done;
+      }),
+  );
+  const props = {
+    record,
+    snapshot: null,
+    busy: false,
+    accountName: "sim",
+    confirm: false,
+    run,
+    onSent: vi.fn(),
+    preset: { contract: "DCE.i2701", offset: "close" as const, quantity: "5", side: Side.SELL },
+  };
+  const first = render(
+    <WorkspaceActiveContext.Provider value={true}>
+      <OrderTicket {...props} />
+    </WorkspaceActiveContext.Provider>,
+  );
+  fireEvent.change(screen.getByLabelText("限价"), { target: { value: "700" } });
+  fireEvent.click(screen.getByRole("button", { name: /卖出 i2701/ }));
+  await waitFor(() => expect(run).toHaveBeenCalledOnce());
+  first.rerender(
+    <WorkspaceActiveContext.Provider value={false}>
+      <OrderTicket {...props} />
+      <ManualReceipts connection="sim" record={record} />
+    </WorkspaceActiveContext.Provider>,
+  );
+  await act(async () => release(true));
+  const interrupted = await screen.findByRole("region", { name: "手工委托回执" });
+  await within(interrupted).findByRole("checkbox");
+  expect(interrupted.textContent).toContain("已回执 2 手 · 待核对 0 手 · 未发送 3 手");
+  first.unmount();
+  render(
+    <>
+      <ManualReceipts connection="sim" record={record} />
+      <OrderTicket {...props} />
+    </>,
+  );
+  const ledger = await screen.findByRole("region", { name: "手工委托回执" });
+  await waitFor(() =>
+    expect(ledger.textContent).toContain("已回执 2 手 · 待核对 0 手 · 未发送 3 手"),
+  );
+  fireEvent.change(screen.getByLabelText("限价"), { target: { value: "700" } });
+  fireEvent.click(screen.getByRole("button", { name: /卖出 i2701/ }));
+  await screen.findByText("请先核对该合约同方向、同开平的上一批委托");
+  expect(run).toHaveBeenCalledOnce();
+  expect(props.onSent).not.toHaveBeenCalled();
+  fireEvent.click(within(ledger).getByRole("checkbox"));
+  fireEvent.click(within(ledger).getByRole("button", { name: "结束本批" }));
+  await waitFor(() => expect(within(ledger).queryByRole("checkbox")).toBeNull());
+  expect(run).toHaveBeenCalledOnce();
+});
+
+test("a failed local receipt write keeps the manual order off the wire", async () => {
+  const record = create(AccountSchema, {
+    id: "sim",
+    session: { policy: { contracts: [{ instrument: { exchange: "SHFE", symbol: "rb2610" } }] } },
+  });
+  const run = vi.fn();
+  vi.spyOn(indexedDB, "open").mockImplementation(() => {
+    throw new Error("receipt storage unavailable");
+  });
+  render(
+    <OrderTicket
+      record={record}
+      snapshot={null}
+      busy={false}
+      accountName="sim"
+      confirm={false}
+      run={run}
+      onSent={vi.fn()}
+    />,
+  );
+  fireEvent.change(screen.getByLabelText("限价"), { target: { value: "3500" } });
+  fireEvent.click(screen.getByRole("button", { name: /买入 rb2610/ }));
+  expect((await screen.findByRole("alert")).textContent).toContain("receipt storage unavailable");
+  expect(run).not.toHaveBeenCalled();
 });

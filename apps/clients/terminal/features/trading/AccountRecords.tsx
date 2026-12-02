@@ -160,36 +160,38 @@ function download(name: string, text: string) {
   URL.revokeObjectURL(url);
 }
 
-function HistoryPages({
+export function HistoryPages({
   offset,
   total,
-  loading,
+  loading = false,
+  size = pageSize,
   label,
   change,
 }: {
   offset: number;
   total: number;
-  loading: boolean;
+  loading?: boolean;
+  size?: number;
   label: string;
   change: (value: number) => void;
 }) {
-  if (!offset && total <= pageSize) return null;
+  if (!offset && total <= size) return null;
   return (
     <nav className="source-actions" aria-label={t(label)}>
       <button
         type="button"
         aria-disabled={loading || !offset}
         onClick={() => {
-          if (!loading && offset) change(offset - pageSize);
+          if (!loading && offset) change(offset - size);
         }}
       >
         {t("上一页")}
       </button>
       <button
         type="button"
-        aria-disabled={loading || offset + pageSize >= total}
+        aria-disabled={loading || offset + size >= total}
         onClick={() => {
-          if (!loading && offset + pageSize < total) change(offset + pageSize);
+          if (!loading && offset + size < total) change(offset + size);
         }}
       >
         {t("下一页")}

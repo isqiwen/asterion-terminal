@@ -12,7 +12,7 @@ type Result = Response["result"];
 type Reply<C> = Extract<Result, { case: C }> extends { value: infer V } ? V : never;
 
 export async function tradingRequest(account: string, operation: TradingCall): Promise<Response> {
-  return protoRequest(
+  const response = await protoRequest(
     request => call("trading.call", { account, request }),
     RequestSchema,
     ResponseSchema,
@@ -20,6 +20,9 @@ export async function tradingRequest(account: string, operation: TradingCall): P
     "trading",
     "Missing trading response",
   );
+  if (response.result.case !== operation.case)
+    throw new BackendError("operation_failed", "Trading replied with another operation");
+  return response;
 }
 
 // The result of one call: Trading answers each call in the field of the same name.
@@ -28,7 +31,5 @@ export async function tradingCall<C extends NonNullable<TradingCall["case"]>>(
   operation: Extract<TradingCall, { case: C }>,
 ): Promise<Reply<C>> {
   const response = await tradingRequest(account, operation);
-  if (response.result.case !== (operation as { case: C }).case)
-    throw new BackendError("operation_failed", "Trading replied with another operation");
   return response.result.value as Reply<C>;
 }

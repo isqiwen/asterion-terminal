@@ -1,3 +1,5 @@
+import { ticketDestination } from "./manual-ticket";
+import { ManualReceipts } from "./OrderReceipts";
 import { useEffect, useRef, useState } from "react";
 import { ActionError, useActionError } from "../../src/host/action-error";
 import { ServiceStatusCard } from "../../src/host/components/ServiceStatusCard";
@@ -187,6 +189,9 @@ function AccountColumn({
     <div className="ctp-account-column">
       <div className="ctp-account-panel">
         <ActionError error={error} namespace="asterion.terminal.trading" />
+        {(!view?.live || !view.account || view.emergency) && (
+          <ManualReceipts connection={account.id} destination={ticketDestination(account)} />
+        )}
         {view?.emergency ? (
           <EmergencyControls
             account={account}

@@ -14,6 +14,7 @@ import { EmergencyControls } from "./EmergencyControls";
 import { AccountList } from "./LivePanel";
 import { t, type Run } from "./live-shared";
 import { StrategyInstance } from "./StrategyInstance";
+import { InstanceOrderReceipts, PastInstanceReceipts } from "./OrderReceipts";
 import { StrategyMonitor } from "./StrategyMonitor";
 // Both trading views share these stylesheets; each loads them itself.
 import "./trading.css";
@@ -195,6 +196,22 @@ function AccountStrategies({
             stop={id => host.mutate({ case: "stopStrategy", value: { id } })}
             pause={(id, paused) => host.mutate({ case: "pauseStrategy", value: { id, paused } })}
             flatten={id => host.mutate({ case: "flattenStrategy", value: { id } })}
+          />
+        )}
+        {instance?.instance && !activeStrategy(instance.state) && view?.account?.id && (
+          <InstanceOrderReceipts
+            key={instance.instance.id}
+            instance={instance.instance.id}
+            accountId={view.account.id}
+            connection={account.id}
+          />
+        )}
+        {instance?.instance && view?.account?.id && (
+          <PastInstanceReceipts
+            key={instance.instance.id}
+            latest={instance.instance.id}
+            accountId={view.account.id}
+            connection={account.id}
           />
         )}
         {!instance?.instance && !host.state.packages.length ? (

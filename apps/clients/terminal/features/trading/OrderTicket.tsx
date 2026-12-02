@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useWorkspaceActive } from "../../src/host/polling";
+import { ActionError, useActionError } from "../../src/host/action-error";
 import { useModalDialog } from "../../src/ui/dialog";
 import { useMarket } from "../../src/host/market";
 import { decimal, decimalText, groupedText, priceTone } from "../../src/bridge/decimal";
@@ -14,6 +16,16 @@ import type { TerminalContext } from "../../src/host/feature-registry";
 import { explicitCloseBuckets } from "../../src/ui/closePolicy";
 import { contractName } from "../../src/ui/contract-names";
 import { closableLots, openableLots } from "./exposure";
+import {
+  activeTickets,
+  readTicketReceipt,
+  ticketAccount,
+  ticketChanged,
+  ticketLots,
+  ticketReference,
+  writeTicket,
+  type ManualTicket,
+} from "./manual-ticket";
 import {
   command,
   isProductPolicy,
@@ -93,6 +105,7 @@ export type Preset = {
 // shows what will be sent. `preset` fills the fields and marks the side to press.
 export function OrderTicket({
   connection,
+  destination,
   record,
   snapshot,
   busy,
@@ -107,6 +120,7 @@ export function OrderTicket({
   onDefaultContract,
 }: Pick<TerminalContext, "snapshot" | "busy"> & {
   connection?: string;
+  destination?: string;
   record: Account;
   accountName: string;
   confirm: boolean;
@@ -127,6 +141,18 @@ export function OrderTicket({
   const [pending, setPending] = useState<Side>();
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
+  const scope = useRef({ open: true });
+  const { error: receiptError, clear, fail } = useActionError();
+  const identity = ticketAccount(record);
+  const visible = useWorkspaceActive();
+  useLayoutEffect(() => {
+    const current = { open: visible };
+    if (!visible) setPending(undefined);
+    scope.current = current;
+    return () => {
+      current.open = false;
+    };
+  }, [identity, connection, record.session?.policyRevision, visible]);
   const formRef = useRef<HTMLFormElement>(null);
   const confirmDialog = useRef<HTMLDialogElement>(null);
   useModalDialog(confirmDialog, pending !== undefined);
@@ -277,7 +303,7 @@ export function OrderTicket({
   const count = step > 0n ? (totalLots + step - 1n) / step : 1n;
   const fill = (price: string | undefined) => price && setOrder(current => ({ ...current, price }));
   const submit = (side: Side, form: HTMLFormElement | null) => {
-    if (submittingRef.current || !form?.reportValidity() || !traded) return;
+    if (!scope.current.open || submittingRef.current || !form?.reportValidity() || !traded) return;
     if (confirm && pending !== side) return setPending(side);
     setPending(undefined);
     setSuggested(undefined);
@@ -285,36 +311,81 @@ export function OrderTicket({
     const sentContract = key(contractInstrument);
     const targetOffset = offsetValues[offset];
     const limitPrice = order.price;
-    let remaining = totalLots;
+    if (totalLots <= 0n) return;
+    const owner = scope.current;
+    const ticket: ManualTicket = {
+      id: crypto.randomUUID(),
+      created: Date.now(),
+      account: identity,
+      accountId: record.id,
+      destination: destination ?? identity,
+      slot: JSON.stringify([identity, sentContract, side, targetOffset]),
+      exchange,
+      symbol,
+      side,
+      offset: targetOffset,
+      price: limitPrice,
+      total: totalLots,
+      step,
+      issued: 0n,
+      acknowledged: 0n,
+    };
+    clear();
+    activeTickets.add(ticket.id);
     submittingRef.current = true;
     setSubmitting(true);
     void (async () => {
       try {
-        while (remaining > 0n) {
-          const leg = remaining < step ? remaining : step;
-          const sent = await command(run, record, () => ({
-            case: "submitOrder",
-            value: {
-              orderId: crypto.randomUUID(),
-              instrument: contractInstrument,
-              side,
-              offset: targetOffset,
-              lots: decimal(String(leg)),
-              price: decimal(limitPrice),
-            },
-          }));
-          if (!sent) return;
-          remaining -= leg;
+        while (owner.open && ticketLots(ticket, ticket.acknowledged) < totalLots) {
+          ticket.issued++;
+          await writeTicket(ticket, ticket.issued === 1n ? "start" : "progress");
+          if (!owner.open) {
+            ticket.issued--;
+            await writeTicket(ticket, "progress");
+            break;
+          }
+          const ref = ticketReference(ticket, ticket.issued);
+          const leg = ticketLots(ticket, ticket.issued) - ticketLots(ticket, ticket.acknowledged);
+          const sent = await command(
+            run,
+            record,
+            () => ({
+              case: "submitOrder",
+              value: {
+                orderId: ref.orderId,
+                instrument: contractInstrument,
+                side,
+                offset: targetOffset,
+                lots: decimal(String(leg)),
+                price: decimal(limitPrice),
+              },
+            }),
+            ref.requestId,
+          );
+          if (!sent) {
+            if (connection) {
+              const receipt = await readTicketReceipt(connection, record.id, ref);
+              await writeTicket({ ...ticket, checkedEvidence: receipt.evidence }, "verify");
+            }
+            return;
+          }
+          ticket.acknowledged = ticket.issued;
+          await writeTicket(ticket, "progress");
+          const remaining = totalLots - ticketLots(ticket, ticket.acknowledged);
           // A row chosen beside the ticket may have moved it to another contract meanwhile.
-          if (count > 1n && remaining > 0n)
+          if (owner.open && count > 1n && remaining > 0n)
             setOrder(current =>
               (current.contract || sentContract) === sentContract
                 ? { ...current, quantity: String(remaining) }
                 : current,
             );
         }
-        onSent();
+        if (owner.open) onSent();
+      } catch (reason) {
+        if (owner.open) fail(reason);
       } finally {
+        activeTickets.delete(ticket.id);
+        window.dispatchEvent(new Event(ticketChanged));
         submittingRef.current = false;
         setSubmitting(false);
       }
@@ -406,6 +477,7 @@ export function OrderTicket({
       aria-label={t("CTP 委托")}
       onSubmit={event => event.preventDefault()}
     >
+      <ActionError error={receiptError} namespace="asterion.terminal.trading" />
       <fieldset disabled={locked || pending !== undefined}>
         <div className="futures-fields">
           <label className="ticket-field-wide">

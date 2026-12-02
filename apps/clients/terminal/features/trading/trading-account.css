@@ -435,3 +435,14 @@ button.account-details-trigger[aria-expanded="true"]:enabled:not([aria-disabled=
   align-items: center;
   gap: var(--space-2);
 }
+
+.order-receipts {
+  padding: 0.6rem;
+  overflow-wrap: anywhere;
+}
+.order-receipt {
+  margin-block: 0.4rem;
+}
+.order-receipt summary {
+  cursor: pointer;
+}
