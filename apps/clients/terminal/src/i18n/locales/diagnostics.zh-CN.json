@@ -105,6 +105,7 @@
   "risk_breach_daily_loss": "日内亏损达限",
   "risk_breach_drawdown_unverified": "回撤峰值待核实",
   "cannot persist drawdown peak before connecting": "连接柜台前无法保存回撤峰值，请检查账户数据目录。",
+  "cannot initialize drawdown peak for this account": "无法初始化回撤峰值，请检查账户数据目录。",
   "drawdown peak requires verification before opening": "回撤峰值待核实，暂停开仓。",
   "risk_breach_drawdown": "最大回撤达限",
   "risk_breach_margin_ratio": "保证金率达限",

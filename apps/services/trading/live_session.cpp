@@ -228,6 +228,9 @@ LiveAccountState::LiveAccountState(
         });
     policy_ = std::make_unique<AccountPolicy>(std::move(definition), revision);
     load_drawdown_peak(!create_manifest.is_null());
+    if (!create_manifest.is_null() && policy_->definition.limits.max_drawdown > Decimal{}
+        && !save_drawdown_peak(false))
+        throw Error(ErrorCode::unavailable, "cannot initialize drawdown peak for this account");
     trader_ = std::make_unique<ctp::Trader>(
         ctp_library,
         directory / "ctp-flow",

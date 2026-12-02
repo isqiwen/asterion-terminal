@@ -324,6 +324,39 @@ TEST_F(Live, NonSpeculativeHoldingsBlockOpeningAcrossContracts)
         "filled"));
 }
 
+TEST_F(Live, RestartDistinguishesAnUnusedDrawdownAccountFromAMissingPeak)
+{
+    auto definition = manifest();
+    definition["policy"]["max_drawdown"] = "25000";
+    {
+        LiveSession unused(directory.path, ASTERION_TEST_CTP_TRADER, owners.path, definition);
+    }
+    {
+        LiveSession fresh(directory.path, ASTERION_TEST_CTP_TRADER, owners.path);
+        ASSERT_TRUE(ready(fresh).at("risk_breaches").empty());
+        act(fresh, authorize());
+        act(fresh, submit("held", "1"));
+        ASSERT_TRUE(order_has_status(
+            wait_for(
+                fresh,
+                [](const Json& s) {
+                    return order_has_status(s, "held", "filled")
+                        && s.at("positions_reconciled") == true;
+                }),
+            "held",
+            "filled"));
+    }
+    ASSERT_TRUE(fs::remove(directory.path / "ctp-flow/drawdown_peak.json"));
+    LiveSession recovered(directory.path, ASTERION_TEST_CTP_TRADER, owners.path);
+    EXPECT_EQ(ready(recovered).at("risk_breaches"), Json::array({"drawdown_unverified"}));
+    act(recovered, authorize("after.loss"));
+    EXPECT_THROW(act(recovered, submit("blocked", "1")), Error);
+    auto close = submit("reduce", "1");
+    close["side"] = "sell";
+    close["offset"] = "close_today";
+    EXPECT_NO_THROW(act(recovered, close));
+}
+
 TEST_F(Live, MissingFundsRejectOpeningWithoutOptionalCapitalLimits)
 {
     exchange.call<void (*)(int)>("asterion_fake_trader_empty_funds", 1);

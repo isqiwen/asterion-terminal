@@ -461,7 +461,8 @@ private:
     std::map<std::string, std::pair<std::uint64_t, std::chrono::steady_clock::time_point>>
         recent_dispatches_;
     std::map<InstrumentId, MarketMark> market_marks_;
-    mutable EquityPeak peak_, saved_peak_;
+    mutable EquityPeak peak_;
+    mutable std::optional<EquityPeak> saved_peak_;
     mutable bool peak_active_ = false, peak_write_failed_ = false;
     bool peak_needs_review_ = false;
     mutable std::chrono::steady_clock::time_point latest_saved_at_;
