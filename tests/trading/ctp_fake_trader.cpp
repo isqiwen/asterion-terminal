@@ -87,19 +87,20 @@ Exchange& exchange()
     return instance;
 }
 
-// The Beijing civil date the latest night session began on, `back` nights earlier.
+auto beijing_now()
+{
+    using namespace std::chrono;
+    auto& x = exchange();
+    std::lock_guard lock(x.mutex);
+    return (x.utc_fn ? sys_time<nanoseconds>{nanoseconds{x.utc_fn(x.clock_ctx)}}
+                     : time_point_cast<nanoseconds>(system_clock::now()))
+        + hours(8);
+}
+
 std::string night_date(int back)
 {
     using namespace std::chrono;
-    system_clock::time_point utc;
-    {
-        auto& x = exchange();
-        std::lock_guard lock(x.mutex);
-        utc = x.utc_fn ? system_clock::time_point{duration_cast<system_clock::duration>(
-                             nanoseconds{x.utc_fn(x.clock_ctx)})}
-                       : system_clock::now();
-    }
-    const auto now = utc + hours(8);
+    const auto now = beijing_now();
     auto night = floor<days>(now) - days(back);
     if (now - floor<days>(now) < hours(20))
         night -= days(1);
@@ -1265,7 +1266,17 @@ public:
             put(row.ExchangeID, mode == 6 ? "" : venue);
             put(row.InstrumentID, mode == 4 ? "rb2612" : instrument);
             put(row.TradingDay, mode == 3 ? "20260925" : day);
-            put(row.UpdateTime, "10:15:00");
+            using namespace std::chrono;
+            const auto stamp = floor<milliseconds>(beijing_now()) - seconds(mode == 12 ? 15 : 0);
+            const hh_mm_ss time{stamp - floor<days>(stamp)};
+            std::snprintf(
+                row.UpdateTime,
+                sizeof(row.UpdateTime),
+                "%02d:%02d:%02d",
+                int(time.hours().count()),
+                int(time.minutes().count()),
+                int(time.seconds().count()));
+            row.UpdateMillisec = static_cast<int>(time.subseconds().count());
             // CZCE night quotes carry their civil date: this night's, or an earlier one's.
             if (mode == 8 || mode == 9) {
                 put(row.TradingDay, night_date(mode == 9));

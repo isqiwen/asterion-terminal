@@ -21,8 +21,6 @@ using namespace account_wire;
 
 namespace {
 
-constexpr auto quote_validity = std::chrono::seconds(10);
-
 std::string text(const Json& value, const char* key)
 {
     auto result = value.at(key).get<std::string>();
@@ -665,7 +663,7 @@ void LiveAccountState::check_price(
     if (quote
         && (quote->instrument != order.instrument || quote->trading_day != state.trading_day
             || quote->connection_generation != state.connection_generation
-            || steady_now(*clock_) >= quote->completed_at + quote_validity))
+            || steady_now(*clock_) >= quote->expires_at))
         throw Error(
             ErrorCode::unavailable,
             "broker quote is expired or belongs to another trading session; the order was not sent");
@@ -1085,9 +1083,8 @@ AccountCommand LiveAccountState::finish_submit(
             ErrorCode::conflict,
             "order execution basis changed before durable submission; the order was not sent");
     // The order is recorded durably before the trader sends anything.
-    const auto deadline = strategy
-        ? std::min(strategy->expires_at, quote->completed_at + quote_validity)
-        : quote->completed_at + quote_validity;
+    const auto deadline =
+        strategy ? std::min(strategy->expires_at, quote->expires_at) : quote->expires_at;
     auto prepared = trader_->prepare(
         order,
         offset,

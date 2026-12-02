@@ -31,9 +31,8 @@ std::optional<MarketQuote> usable_quote(
         return q.instrument == contract;
     });
     if (quote == quotes.end() || quote->trading_day != trading_day || !quote->last
-        || *quote->last <= Decimal{} || quote->source_ms <= 0 || quote->received_ms <= 0
-        || quote->source_ms - wall > 2000 || quote->received_ms > wall
-        || quote->source_ms - quote->received_ms > 2000 || quote_age_ms(*quote, wall) >= 10000)
+        || *quote->last <= Decimal{} || quote->received_ms > wall
+        || quote_expiry_ms(quote->source_ms, quote->received_ms) <= wall)
         return std::nullopt;
     // Opening call-auction snapshots (e.g. 20:59 / 08:59 / 09:29) fold forward to session open;
     // withhold strategy execution until continuous trading opens.
@@ -1199,8 +1198,8 @@ AccountCommand LiveAccountState::advance_strategy_target(
             uq->trading_day,
             uq->update_time,
             strategy_->connection_generation,
-            // A flattening batch carries whatever quotes were cached: age each leg by its own.
-            steady_now(*clock_) - std::chrono::milliseconds(quote_age_ms(*uq, utc_now_ms(*clock_)))
+            uq->source_ms,
+            now + std::chrono::milliseconds{quote_expiry_ms(uq->source_ms, uq->received_ms) - wall}
         };
         // Before admission this is only a plan. A newly received broker event
         // causes a fresh plan on the next turn, never a resend of an order.

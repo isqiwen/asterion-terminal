@@ -67,15 +67,12 @@ bool czce_night_of_session(
     const std::string& venue,
     const std::string& day,
     const std::string& time,
-    std::string_view session_day,
-    const Clock& clock)
+    std::int64_t received_ms)
 {
     if (venue != "CZCE" || time < "20:00:00")
         return false;
-    if (valid_trading_day(day) && next_weekday_trading_day(day) == session_day)
-        return true;
     using namespace std::chrono;
-    const auto now = sys_time<nanoseconds>{nanoseconds{clock.utc_now()}} + hours(8);
+    const auto now = sys_time<milliseconds>{milliseconds{received_ms}} + hours(8);
     auto night = floor<days>(now);
     if (now - night < hours(20))
         night -= days(1);
@@ -165,6 +162,7 @@ struct RspQryInstrumentCommissionRateEvent
 
 struct RspQryDepthMarketDataEvent
 {
+    std::int64_t received_ms;
     std::optional<CThostFtdcDepthMarketDataField> row;
     std::optional<CThostFtdcRspInfoField> info;
     int request;
@@ -1186,7 +1184,13 @@ struct Trader::Impl final : CThostFtdcTraderSpi
         bool last) noexcept override
     {
         receive(
-            RspQryDepthMarketDataEvent{copy_callback(row), copy_callback(info), request, last},
+            RspQryDepthMarketDataEvent{
+                wall_ms(),
+                copy_callback(row),
+                copy_callback(info),
+                request,
+                last
+            },
             false);
     }
 
@@ -1226,9 +1230,14 @@ struct Trader::Impl final : CThostFtdcTraderSpi
                     answer.instrument.venue,
                     quote.trading_day,
                     quote.update_time,
-                    state.trading_day,
-                    *clock))
+                    event.received_ms))
                 quote.trading_day = state.trading_day;
+            quote.source_ms =
+                source_time(quote.update_time, row->UpdateMillisec, event.received_ms);
+            const auto expiry = quote_expiry_ms(quote.source_ms, event.received_ms);
+            quote.expires_at = observed_at
+                + std::chrono::milliseconds{std::max<std::int64_t>(0, expiry - event.received_ms)};
+            quote.connection_generation = generation;
             answer.quote = std::move(quote);
         }
         if (last || code) {
@@ -1236,10 +1245,6 @@ struct Trader::Impl final : CThostFtdcTraderSpi
             answer.code = code;
             if (code)
                 answer.quote.reset();
-            else if (answer.quote) {
-                answer.quote->connection_generation = generation;
-                answer.quote->completed_at = observed_at;
-            }
             query_done();
         }
     }

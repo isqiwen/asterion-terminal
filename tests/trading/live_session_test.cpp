@@ -249,6 +249,8 @@ TEST_F(Live, IncompleteFailedOrForeignDayQuotesNeverJournalAnOrder)
                 std::invalid_argument);
             EXPECT_TRUE(session.snapshot().at("orders").empty());
         }
+        exchange.call<void (*)(int)>("asterion_fake_trader_quote_mode", 12);
+        EXPECT_THROW(act(session, submit("stale", "1")), Error);
         exchange.call<void (*)(int)>("asterion_fake_trader_quote_mode", 5);
         EXPECT_NO_THROW(act(session, submit("completed", "1")));
     }
@@ -256,6 +258,7 @@ TEST_F(Live, IncompleteFailedOrForeignDayQuotesNeverJournalAnOrder)
     journal.start();
     for (const int mode : {1, 3, 4})
         EXPECT_TRUE(journal.command("submit.quote." + std::to_string(mode)).is_null());
+    EXPECT_TRUE(journal.command("submit.stale").is_null());
     EXPECT_EQ(journal.command("submit.completed").at("command"), submit("completed", "1"));
 }
 

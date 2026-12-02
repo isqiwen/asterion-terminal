@@ -626,8 +626,8 @@ TEST_F(CtpTrader, PartialQuoteResponsesRequireSuccessfulCompletionAndCurrentIden
     EXPECT_EQ(quote->last, d("3500"));
     EXPECT_EQ(quote->trading_day, trader.snapshot().trading_day);
     EXPECT_EQ(quote->connection_generation, trader.snapshot().connection_generation);
-    EXPECT_GE(quote->completed_at, started);
-    EXPECT_LE(quote->completed_at, steady_now(*clock));
+    EXPECT_GT(quote->expires_at, started);
+    EXPECT_LE(quote->expires_at, steady_now(*clock) + quote_validity);
     // A zero LastPrice before the first trade leaves last absent for pre-settlement fallback.
     fake.call<void (*)(int)>("asterion_fake_trader_quote_mode", 10);
     const auto opening = await(trader, trader.quote({"SHFE", "rb2610"}));

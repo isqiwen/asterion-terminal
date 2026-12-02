@@ -1,6 +1,7 @@
 #pragma once
 #include "broker_send_gate.hpp"
 #include <asterion/futures/account.hpp>
+#include <algorithm>
 #include <chrono>
 #include <future>
 #include <memory>
@@ -134,6 +135,15 @@ struct BrokerCosts
     std::optional<FuturesCosts> costs;
 };
 
+inline constexpr auto quote_validity = std::chrono::seconds{10};
+
+inline std::int64_t quote_expiry_ms(std::int64_t source, std::int64_t received)
+{
+    if (source <= 0 || received <= 0 || source - received > 2000)
+        return 0;
+    return std::min(source, received) + std::chrono::milliseconds{quote_validity}.count();
+}
+
 // The broker's current market for one contract; prices the exchange has not
 // set (no trade yet, no limit) are absent.
 struct BrokerQuote
@@ -142,9 +152,8 @@ struct BrokerQuote
     std::optional<Decimal> last, pre_settlement, upper_limit, lower_limit;
     std::string trading_day, update_time;
     std::uint64_t connection_generation = 0;
-    // Successful query completion on the account process's monotonic clock.
-    // Distinct from exchange trade time; never serialized as a remote timestamp.
-    std::chrono::steady_clock::time_point completed_at;
+    std::int64_t source_ms = 0;
+    std::chrono::steady_clock::time_point expires_at;
 };
 enum class BrokerPhase
 {
