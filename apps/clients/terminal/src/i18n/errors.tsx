@@ -167,7 +167,12 @@ export function diagnosticSummary(message: string) {
   return detail ? `${summary.replace(/[。.]$/, "")}: ${detail}` : summary;
 }
 export function formatRiskBreach(breach: string) {
-  if (breach === "daily_loss" || breach === "drawdown" || breach === "margin_ratio")
+  if (
+    breach === "daily_loss" ||
+    breach === "drawdown" ||
+    breach === "margin_ratio" ||
+    breach === "drawdown_unverified"
+  )
     return translate("diagnostics", `risk_breach_${breach}`);
   if (breach.startsWith("daily_cancels:"))
     return translate("diagnostics", "risk_breach_daily_cancels", {

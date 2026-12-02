@@ -296,6 +296,13 @@ private:
         std::chrono::steady_clock::time_point expires_at;
     };
 
+    struct EquityPeak
+    {
+        std::string day;
+        Decimal before_cashflow, effective;
+        bool operator==(const EquityPeak&) const = default;
+    };
+
     struct Valuation
     {
         Decimal dynamic_equity;
@@ -391,6 +398,8 @@ private:
     active_risk_breaches(const BrokerSnapshot& state, const Valuation& val) const;
     void evaluate_risk_alerts(const BrokerSnapshot& state) const;
     void attach_cancels(::trading::DayClose& close, const BrokerSnapshot* state = nullptr) const;
+    void load_drawdown_peak(bool new_account);
+    bool save_drawdown_peak(bool active) const;
     void save_latest_close(const ::trading::DayClose& close, bool force = false) const;
     // Broker fills not yet recorded, at most one batch.
     std::vector<::trading::Trade> unrecorded() const;
@@ -458,9 +467,9 @@ private:
     std::map<std::string, std::pair<std::uint64_t, std::chrono::steady_clock::time_point>>
         recent_dispatches_;
     std::map<InstrumentId, MarketMark> market_marks_;
-    mutable std::string peak_day_;
-    mutable Decimal pre_cashflow_peak_;
-    mutable Decimal last_effective_peak_;
+    mutable EquityPeak peak_, saved_peak_;
+    mutable bool peak_active_ = false, peak_write_failed_ = false;
+    bool peak_needs_review_ = false;
     mutable std::chrono::steady_clock::time_point latest_saved_at_;
     mutable std::string latest_saved_day_;
     std::shared_ptr<const Clock> clock_;

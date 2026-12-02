@@ -233,6 +233,7 @@ LiveAccountState::LiveAccountState(
             }
         });
     policy_ = std::make_unique<AccountPolicy>(std::move(definition), revision);
+    load_drawdown_peak(!create_manifest.is_null());
     trader_ = std::make_unique<ctp::Trader>(
         ctp_library,
         directory / "ctp-flow",
@@ -253,6 +254,8 @@ LiveAccountState::LiveAccountState(
 
 LiveAccountState::~LiveAccountState()
 {
+    if (peak_active_)
+        save_drawdown_peak(false);
     if (!latest_.trading_day().empty())
         save_latest_close(latest_, true);
     if (trader_)
@@ -339,6 +342,9 @@ void LiveAccountState::connect(BrokerLogin login)
         throw std::invalid_argument("live trading record needs recovery; reopen the session");
     if (login.password.empty() || login.auth_code.empty())
         throw std::invalid_argument("enter the CTP password and authentication code");
+    if (policy_->definition.limits.max_drawdown > Decimal{} && !peak_needs_review_ && !peak_active_
+        && !save_drawdown_peak(true))
+        throw Error(ErrorCode::unavailable, "cannot persist drawdown peak before connecting");
     send_gate_.invalidate();
     trader_->connect(
         {std::move(login.front),
@@ -943,6 +949,9 @@ void LiveAccountState::check_pre_trade_risk(
     if (!state.funds)
         throw Error(ErrorCode::unavailable, "orders require synchronized account funds");
     const auto val = valuation(state);
+    if (offset == Offset::open && policy_->definition.limits.max_drawdown > Decimal{}
+        && !save_drawdown_peak(true))
+        throw Error(ErrorCode::unavailable, "drawdown peak requires verification before opening");
     std::uint32_t contract_cancels = 0;
     if (const auto day_it = cancels_.find(dashed(state.trading_day)); day_it != cancels_.end())
         if (const auto inst_it = day_it->second.find(id); inst_it != day_it->second.end())

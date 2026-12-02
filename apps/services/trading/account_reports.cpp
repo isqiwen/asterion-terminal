@@ -1,11 +1,13 @@
 #include "account_wire.hpp"
 #include "live_account_state.hpp"
 #include <asterion/base/error.hpp>
+#include <asterion/futures/trading_days.hpp>
 #include <asterion/protocol/trading.hpp>
 #include <asterion/system/durable_file.hpp>
 #include <asterion/system/log.hpp>
 #include <algorithm>
 #include <chrono>
+#include <fstream>
 #include <map>
 #include <set>
 
@@ -95,6 +97,8 @@ void LiveAccountState::observe_quotes(std::span<const MarketQuote> quotes)
         if (basis_changed)
             evaluate_risk_alerts(state);
     });
+    if (peak_active_)
+        save_drawdown_peak(true);
     if (to_save)
         save_latest_close(*to_save);
 }
@@ -130,12 +134,12 @@ LiveAccountState::Valuation LiveAccountState::valuation(const BrokerSnapshot& st
     const auto net_cashflow = f.deposit - f.withdraw;
     const auto pre_cashflow_equity = dynamic_equity - net_cashflow;
     if (!today.empty()) {
-        if (peak_day_ == today) {
-            pre_cashflow_peak_ = std::max(pre_cashflow_peak_, pre_cashflow_equity);
-        } else if (peak_day_.empty() || today > peak_day_) {
+        if (peak_.day == today) {
+            peak_.before_cashflow = std::max(peak_.before_cashflow, pre_cashflow_equity);
+        } else if (peak_.day.empty() || today > peak_.day) {
             Decimal prior_peak{};
-            if (!peak_day_.empty()) {
-                prior_peak = last_effective_peak_;
+            if (!peak_.day.empty()) {
+                prior_peak = peak_.effective;
             } else {
                 const auto parse_opt = [](const ::common::Decimal& d) {
                     return d.text().empty() ? Decimal{} : Decimal::parse(d.text());
@@ -158,14 +162,14 @@ LiveAccountState::Valuation LiveAccountState::valuation(const BrokerSnapshot& st
                     }
                 }
             }
-            peak_day_ = today;
-            pre_cashflow_peak_ = std::max({prior_peak, f.pre_balance, pre_cashflow_equity});
+            peak_.day = today;
+            peak_.before_cashflow = std::max({prior_peak, f.pre_balance, pre_cashflow_equity});
         }
     }
-    const auto effective_peak =
-        today.empty() ? std::max(f.pre_balance, dynamic_equity) : pre_cashflow_peak_ + net_cashflow;
+    const auto effective_peak = today.empty() ? std::max(f.pre_balance, dynamic_equity)
+                                              : peak_.before_cashflow + net_cashflow;
     if (!today.empty())
-        last_effective_peak_ = effective_peak;
+        peak_.effective = effective_peak;
     const auto drawdown =
         effective_peak > dynamic_equity ? effective_peak - dynamic_equity : Decimal{};
     return {dynamic_equity, effective_peak, daily_loss, drawdown};
@@ -192,6 +196,8 @@ LiveAccountState::active_risk_breaches(const BrokerSnapshot& state, const Valuat
             + quantity.str());
     const auto& lim = policy_->definition.limits;
     const auto today = dashed(state.trading_day);
+    if (lim.max_drawdown > Decimal{} && (peak_needs_review_ || peak_write_failed_))
+        breaches.emplace_back("drawdown_unverified");
     if (state.funds && state.phase == BrokerPhase::ready) {
         if (lim.max_daily_loss > Decimal{} && val.daily_loss >= lim.max_daily_loss)
             breaches.emplace_back("daily_loss");
@@ -228,6 +234,13 @@ void LiveAccountState::evaluate_risk_alerts(const BrokerSnapshot& state) const
         return std::ranges::find(breaches, code) != breaches.end();
     };
     if (state.funds && state.phase == BrokerPhase::ready) {
+        if (has("drawdown_unverified"))
+            alerts_->notify(
+                "risk_limit_breached",
+                "drawdown_unverified",
+                "drawdown peak requires verification");
+        else
+            alerts_->clear("drawdown_unverified");
         const auto loss_key = "risk_daily_loss:" + state.trading_day + ":" + policy_->revision;
         if (has("daily_loss"))
             alerts_->notify(
@@ -278,6 +291,75 @@ void LiveAccountState::evaluate_risk_alerts(const BrokerSnapshot& state) const
             "risk_daily_cancels:" + state.trading_day + ":" + inst + ":" + policy_->revision,
             inst + " daily cancel limit breached",
             {{"reason", "daily_cancels"}, {"contract", inst}, {"trading_day", state.trading_day}});
+    }
+}
+
+void LiveAccountState::load_drawdown_peak(bool new_account)
+{
+    const auto path = directory_ / "ctp-flow/drawdown_peak.json";
+    try {
+        const auto status = std::filesystem::symlink_status(path);
+        if (!std::filesystem::exists(status)) {
+            peak_needs_review_ =
+                !new_account && policy_->definition.limits.max_drawdown > Decimal{};
+            return;
+        }
+        if (!std::filesystem::is_regular_file(status) || std::filesystem::file_size(path) > 1024)
+            throw std::invalid_argument("expected a regular peak record");
+        std::ifstream input(path);
+        const auto record =
+            parse_json(std::string(std::istreambuf_iterator<char>(input), {}), 1024);
+        require_fields(record, {"day", "before_cashflow", "effective", "active"});
+        EquityPeak saved{
+            record.at("day").get<std::string>(),
+            Decimal::parse(record.at("before_cashflow").get<std::string>()),
+            Decimal::parse(record.at("effective").get<std::string>())
+        };
+        if (!saved.day.empty())
+            (void)parse_trading_date(saved.day);
+        peak_needs_review_ = record.at("active").get<bool>();
+        saved_peak_ = saved;
+        const auto& funds = latest_.funds();
+        if (funds.has_peak_equity() && latest_.trading_day() >= saved.day) {
+            const auto effective = Decimal::parse(funds.peak_equity().text());
+            const auto before_cashflow = effective - Decimal::parse(funds.deposit().text())
+                + Decimal::parse(funds.withdraw().text());
+            if (latest_.trading_day() > saved.day || before_cashflow > saved.before_cashflow)
+                saved = {latest_.trading_day(), before_cashflow, effective};
+        }
+        peak_ = std::move(saved);
+    } catch (const std::exception& error) {
+        peak_needs_review_ = true;
+        log::error("cannot recover drawdown peak {}: {}", path.string(), error.what());
+    }
+}
+
+bool LiveAccountState::save_drawdown_peak(bool active) const
+{
+    if (peak_needs_review_)
+        return false;
+    if (!peak_write_failed_ && peak_ == saved_peak_ && active == peak_active_)
+        return true;
+    const auto flow = directory_ / "ctp-flow";
+    try {
+        create_directories_durably(flow);
+        replace_file_durably(
+            flow / "drawdown_peak.json",
+            Json{
+                {"day", peak_.day},
+                {"before_cashflow", peak_.before_cashflow.str()},
+                {"effective", peak_.effective.str()},
+                {"active", active}
+            }.dump());
+        saved_peak_ = peak_;
+        peak_active_ = active;
+        peak_write_failed_ = false;
+        return true;
+    } catch (const std::exception& error) {
+        if (!peak_write_failed_)
+            log::error("cannot persist drawdown peak in {}: {}", flow.string(), error.what());
+        peak_write_failed_ = true;
+        return false;
     }
 }
 
@@ -333,6 +415,8 @@ std::optional<::trading::DayClose> LiveAccountState::unclosed() const
         last_close_basis_ = basis;
         return std::nullopt;
     });
+    if (peak_active_)
+        save_drawdown_peak(true);
     if (to_save)
         save_latest_close(*to_save);
     return closing;

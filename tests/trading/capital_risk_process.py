@@ -383,6 +383,45 @@ def main() -> None:
             ).error
             assert "drawdown" in err.message, err.message
 
+            # Keep the last durable peak, fail its next replacement, then lose the process.
+            peak = flow / "drawdown_peak.json"
+            persisted = peak.read_bytes()
+            assert json.loads(persisted)["active"]
+            peak.unlink()
+            peak.mkdir()
+            write_atomic(flow / "set-funds", "874000 1100000 0 0 3500\n")
+            until(
+                lambda: account_rpc(host, trading.Request(get_account={})).get_account.session,
+                lambda s: s.funds.peak_equity.text == "1100000" and "drawdown_unverified" in s.risk_breaches,
+                seconds=12,
+            )
+            write_atomic(flow / "set-funds", "874000 950000 0 0 3500\n")
+            until(
+                lambda: account_rpc(host, trading.Request(get_account={})).get_account.session,
+                lambda s: s.funds.balance.text == "950000", seconds=12,
+            )
+            process.kill()
+            process.communicate(timeout=10)
+            peak.rmdir()
+            peak.write_bytes(persisted)
+            write_atomic(flow / "counter-state", "20260929 874000 950000 0 0 3500 1\n")
+            process = host.start("account")
+            until(
+                lambda: account_rpc(host, trading.Request(get_health={})).get_health,
+                lambda h: h.ready, seconds=15,
+            )
+            send_cmd(trading.Command(request_id="auth.after.crash",
+                                     authorize=trading.Authorize(user_id="000001")))
+            blocked = send_cmd(trading.Command(
+                request_id="open.after.crash",
+                submit_order=trading.SubmitOrder(
+                    order_id="open-after-crash", instrument=dict(exchange="SHFE", symbol="rb2610"),
+                    side=common.SIDE_BUY, offset=common.OFFSET_OPEN,
+                    lots={"text": "1"}, price={"text": "3500"},
+                ),
+            ), expected_error=True)
+            assert "drawdown peak requires verification" in blocked.error.message, blocked
+
             send_cmd(
                 trading.Command(
                     request_id="close.after.restart",
