@@ -997,6 +997,8 @@ struct Trader::Impl final : CThostFtdcTraderSpi
             reports.apply(*row);
         if (last) {
             position_refresh_again = reports.finish_positions(position_query_revision);
+            if (!position_refresh_again)
+                state.valuation_basis_ms = wall_ms();
             position_query_revision = state.exposure_revision;
             query_done();
         }
@@ -1029,6 +1031,7 @@ struct Trader::Impl final : CThostFtdcTraderSpi
         }
         if (account) {
             funds_query_received = true;
+            state.valuation_basis_ms = wall_ms();
             state.funds = BrokerFunds{
                 money(account->Balance),
                 money(account->Available),
@@ -1237,6 +1240,7 @@ struct Trader::Impl final : CThostFtdcTraderSpi
             const auto expiry = quote_expiry_ms(quote.source_ms, event.received_ms);
             quote.expires_at = observed_at
                 + std::chrono::milliseconds{std::max<std::int64_t>(0, expiry - event.received_ms)};
+            quote.source_ms = std::min(quote.source_ms, event.received_ms);
             quote.connection_generation = generation;
             answer.quote = std::move(quote);
         }

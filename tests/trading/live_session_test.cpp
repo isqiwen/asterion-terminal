@@ -262,6 +262,42 @@ TEST_F(Live, IncompleteFailedOrForeignDayQuotesNeverJournalAnOrder)
     EXPECT_EQ(journal.command("submit.completed").at("command"), submit("completed", "1"));
 }
 
+TEST_F(Live, NewBrokerValuationSupersedesAnEarlierMarkOnAnotherContract)
+{
+    auto definition = manifest();
+    definition["policy"]["max_daily_loss"] = "1000";
+    definition["policy"]["contracts"].push_back(contract("rb2611"));
+    LiveSession session(directory.path, ASTERION_TEST_CTP_TRADER, owners.path, definition);
+    ready(session);
+    act(session, authorize());
+    act(session, submit("held", "1"));
+    wait_for(session, [](const Json& state) {
+        return !state.at("positions").empty() && state.at("positions_reconciled") == true;
+    });
+    clock->advance(1ms);
+    MarketQuote mark;
+    mark.instrument = {"SHFE", "rb2610"};
+    mark.trading_day = "20260928";
+    mark.last = Decimal::parse("3700");
+    mark.source_ms = mark.received_ms = utc_now_ms(*clock);
+    session.advance_quotes({mark});
+    clock->advance(1ms);
+    exchange.call<void (*)(double, double, double, double, double)>(
+        "asterion_fake_trader_funds",
+        1000000.0,
+        998500.0,
+        0.0,
+        0.0,
+        3500.0);
+    const auto refreshed = wait_for(session, [](const Json& state) {
+        return state.contains("funds") && decimal(state.at("funds").at("balance")) == "998500";
+    });
+    EXPECT_EQ(decimal(refreshed.at("funds").at("dynamic_equity")), "998500");
+    EXPECT_EQ(refreshed.at("risk_breaches"), Json::array({"daily_loss"}));
+    EXPECT_THROW(act(session, submit("other", "1", "3500", "rb2611")), std::invalid_argument);
+    EXPECT_TRUE(find_order(session.snapshot(), "other").is_null());
+}
+
 TEST_F(Live, MissingFundsRejectOpeningWithoutOptionalCapitalLimits)
 {
     exchange.call<void (*)(int)>("asterion_fake_trader_empty_funds", 1);

@@ -43,22 +43,33 @@ void LiveAccountState::attach_cancels(::trading::DayClose& close, const BrokerSn
     }
 }
 
+void LiveAccountState::record_mark(const InstrumentId& instrument, MarketMark mark)
+{
+    const auto found = market_marks_.find(instrument);
+    if (found != market_marks_.end()
+        && (found->second.source_ms > mark.source_ms
+            || (found->second.source_ms == mark.source_ms && found->second.price == mark.price
+                && found->second.day == mark.day)))
+        return;
+    market_marks_.insert_or_assign(instrument, std::move(mark));
+    ++close_state_revision_;
+}
+
 void LiveAccountState::observe_quotes(std::span<const MarketQuote> quotes)
 {
-    bool marks_changed = false;
-    for (const auto& q : quotes)
-        if (q.last && *q.last > Decimal{} && !q.trading_day.empty()) {
-            const std::pair mark{q.trading_day, *q.last};
-            auto [it, inserted] = market_marks_.try_emplace(q.instrument, mark);
-            if (inserted) {
-                marks_changed = true;
-            } else if (it->second != mark) {
-                it->second = mark;
-                marks_changed = true;
-            }
-        }
-    if (marks_changed)
-        ++close_state_revision_;
+    const auto wall = utc_now_ms(*clock_);
+    const auto now = steady_now(*clock_);
+    for (const auto& q : quotes) {
+        const auto expiry = quote_expiry_ms(q.source_ms, q.received_ms);
+        if (q.last && *q.last > Decimal{} && !q.trading_day.empty() && q.received_ms <= wall
+            && wall < expiry)
+            record_mark(
+                q.instrument,
+                {q.trading_day,
+                    *q.last,
+                    std::min(q.source_ms, q.received_ms),
+                    now + std::chrono::milliseconds{expiry - wall}});
+    }
     std::optional<::trading::DayClose> to_save;
     trader_->observe([&](const BrokerSnapshot& state) {
         const auto basis =
@@ -95,16 +106,18 @@ LiveAccountState::Valuation LiveAccountState::valuation(const BrokerSnapshot& st
     const auto& f = *state.funds;
     Decimal dynamic_equity = f.balance;
     const auto cent = Decimal::parse("0.01");
+    const auto now = steady_now(*clock_);
     for (const auto& pos : state.positions) {
         const auto qty = pos.today + pos.yesterday;
         if (qty <= Decimal{} || pos.cost <= Decimal{})
             continue;
         const auto mark = market_marks_.find(pos.instrument);
         const auto* terms = policy_->find(pos.instrument);
-        if (mark == market_marks_.end() || mark->second.first != state.trading_day || !terms)
+        if (mark == market_marks_.end() || mark->second.day != state.trading_day || !terms
+            || mark->second.source_ms <= state.valuation_basis_ms || now >= mark->second.expires_at)
             continue;
         const auto notional = quantize(
-            multiply(qty * terms->instrument.multiplier, mark->second.second, Rounding::half_up),
+            multiply(qty * terms->instrument.multiplier, mark->second.price, Rounding::half_up),
             cent,
             Rounding::half_up);
         const auto live_profit = pos.side == Side::buy ? notional - pos.cost : pos.cost - notional;

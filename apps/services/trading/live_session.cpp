@@ -1070,8 +1070,7 @@ AccountCommand LiveAccountState::finish_submit(
     check_price(order, quote, state);
     if (quote && quote->last && *quote->last > Decimal{}
         && quote->trading_day == state.trading_day) {
-        market_marks_[id] = {quote->trading_day, *quote->last};
-        ++close_state_revision_;
+        record_mark(id, {quote->trading_day, *quote->last, quote->source_ms, quote->expires_at});
     }
     if (offset != Offset::open)
         check_closable_lots(state, order, offset);

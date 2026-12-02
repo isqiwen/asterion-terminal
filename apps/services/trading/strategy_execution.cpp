@@ -1198,7 +1198,7 @@ AccountCommand LiveAccountState::advance_strategy_target(
             uq->trading_day,
             uq->update_time,
             strategy_->connection_generation,
-            uq->source_ms,
+            std::min(uq->source_ms, uq->received_ms),
             now + std::chrono::milliseconds{quote_expiry_ms(uq->source_ms, uq->received_ms) - wall}
         };
         // Before admission this is only a plan. A newly received broker event

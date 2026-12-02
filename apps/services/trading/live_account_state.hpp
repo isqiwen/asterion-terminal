@@ -288,6 +288,14 @@ private:
         std::size_t index = 0;
     };
 
+    struct MarketMark
+    {
+        std::string day;
+        Decimal price;
+        std::int64_t source_ms;
+        std::chrono::steady_clock::time_point expires_at;
+    };
+
     struct Valuation
     {
         Decimal dynamic_equity;
@@ -377,6 +385,7 @@ private:
     }
 
     void record_trade(::trading::Trade trade);
+    void record_mark(const InstrumentId& instrument, MarketMark mark);
     Valuation valuation(const BrokerSnapshot& state) const;
     ::trading::DayClose close_with_valuation(const BrokerSnapshot& state) const;
     std::vector<std::string>
@@ -449,7 +458,7 @@ private:
     std::shared_ptr<AlertWebhook> alerts_;
     std::map<std::string, std::pair<std::uint64_t, std::chrono::steady_clock::time_point>>
         recent_dispatches_;
-    mutable std::map<InstrumentId, std::pair<std::string, Decimal>> market_marks_;
+    std::map<InstrumentId, MarketMark> market_marks_;
     mutable std::string peak_day_;
     mutable Decimal pre_cashflow_peak_;
     mutable Decimal last_effective_peak_;

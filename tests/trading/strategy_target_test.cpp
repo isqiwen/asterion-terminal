@@ -1249,6 +1249,7 @@ TEST_F(StrategyTarget, CapitalAndCancelHardRiskHandlesCashflowsMarkToMarketRollo
             return s.contains("funds") && decimal(s.at("funds").at("deposit")) == "100000";
         });
         exchange.call<void (*)(double)>("asterion_fake_trader_quote_price", 2700.0);
+        clock->advance(1ms);
         auto mark = quote();
         mark.last = Decimal::parse("2700");
         session.advance_quotes({mark});
