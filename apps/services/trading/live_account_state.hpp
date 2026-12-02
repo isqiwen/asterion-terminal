@@ -270,6 +270,7 @@ private:
         std::string day;
         InstrumentId instrument;
         std::string strategy_instance;
+        bool cancelled = false;
     };
 
     struct CancelCount
@@ -326,6 +327,10 @@ private:
     Decimal projected_margin(const BrokerSnapshot& state, const LimitOrder& order) const;
     AccountCommand query_margin_rates(const InstrumentId& instrument);
     static void check_terminal(const TerminalOrder& order, const Intent& intent);
+    void retire_terminal(const TerminalOrder& order);
+    bool uncounted_cancel(const BrokerOrder& order) const;
+    std::uint32_t
+    contract_cancels(const BrokerSnapshot& state, const InstrumentId& instrument) const;
 
     AccountCommand append(JournalEntry entry);
     AccountCommand revise_policy(const AccountRequest& request, const ChangePolicy& change);

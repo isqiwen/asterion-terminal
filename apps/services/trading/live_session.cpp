@@ -161,13 +161,7 @@ LiveAccountState::LiveAccountState(
                     if (found == intents_.end())
                         throw std::invalid_argument("invalid persisted terminal order evidence");
                     check_terminal(order, found->second);
-                    if (cancel_awaited_.erase(order.order_id)
-                        && order.status != BrokerOrderStatus::cancelled)
-                        if (const auto origin = order_origins_.find(order.order_id);
-                            origin != order_origins_.end())
-                            ++cancels_[origin->second.day][origin->second.instrument]
-                                  .rejected_cancels;
-                    intents_.erase(found);
+                    retire_terminal(order);
                 }
                 return;
             }
@@ -952,20 +946,12 @@ void LiveAccountState::check_pre_trade_risk(
     if (offset == Offset::open && policy_->definition.limits.max_drawdown > Decimal{}
         && !save_drawdown_peak(true))
         throw Error(ErrorCode::unavailable, "drawdown peak requires verification before opening");
-    std::uint32_t contract_cancels = 0;
-    if (const auto day_it = cancels_.find(dashed(state.trading_day)); day_it != cancels_.end())
-        if (const auto inst_it = day_it->second.find(id); inst_it != day_it->second.end())
-            contract_cancels = inst_it->second.cancels;
-    for (const auto& existing : state.orders)
-        if (existing.instrument == id && existing.order_id.empty()
-            && existing.status == BrokerOrderStatus::cancelled)
-            ++contract_cancels;
     auto context = exposure.context(terms, order, offset);
     context.daily_loss = val.daily_loss;
     context.drawdown = val.drawdown;
     context.account_equity = val.dynamic_equity;
     context.account_margin = offset == Offset::open ? projected_margin(state, order) : Decimal{};
-    context.contract_daily_cancels = contract_cancels;
+    context.contract_daily_cancels = contract_cancels(state, id);
     const auto decision = policy_->risk.evaluate(context);
     if (!decision.allowed()) {
         evaluate_risk_alerts(state);
@@ -1503,17 +1489,8 @@ AccountCommand LiveAccountState::advance_storage()
         }
         if (!terminal.orders.empty()) {
             co_await append(entry(terminal));
-            for (const auto& order : terminal.orders) {
-                if (cancel_awaited_.erase(order.order_id)) {
-                    if (order.status != BrokerOrderStatus::cancelled)
-                        if (const auto origin = order_origins_.find(order.order_id);
-                            origin != order_origins_.end())
-                            ++cancels_[origin->second.day][origin->second.instrument]
-                                  .rejected_cancels;
-                    ++close_state_revision_;
-                }
-                intents_.erase(order.order_id);
-            }
+            for (const auto& order : terminal.orders)
+                retire_terminal(order);
             co_return;
         }
         if (TradesRecorded recorded{unrecorded()}; !recorded.trades.empty()) {

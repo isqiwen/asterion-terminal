@@ -954,15 +954,7 @@ AccountCommand LiveAccountState::advance_strategy_target(
                 if (const auto cancel_limit =
                         policy_->definition.limits.max_daily_cancels_per_contract;
                     cancel_limit > 0) {
-                    const auto iso_day = state.trading_day.size() == 8
-                        ? state.trading_day.substr(0, 4) + "-" + state.trading_day.substr(4, 2)
-                            + "-" + state.trading_day.substr(6, 2)
-                        : state.trading_day;
-                    std::uint32_t used = 0;
-                    if (const auto day_it = cancels_.find(iso_day); day_it != cancels_.end())
-                        if (const auto c_it = day_it->second.find(contract);
-                            c_it != day_it->second.end())
-                            used = c_it->second.cancels;
+                    const auto used = contract_cancels(state, contract);
                     // For opening orders, leave 1 cancel of headroom so the replacement open
                     // order is not immediately blocked by OrderLimits' daily_cancels check.
                     const bool blocked = intent_it->second.offset == Offset::open

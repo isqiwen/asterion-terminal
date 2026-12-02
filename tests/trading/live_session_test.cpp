@@ -1717,6 +1717,51 @@ TEST_F(Live, ExternalCancellationCountRemainsStableWhilePositionsReconcile)
     }
 }
 
+TEST_F(Live, BrokerCancellationOfALocalOrderCountsOnceAndSurvivesRestart)
+{
+    auto definition = manifest();
+    definition["policy"]["max_daily_cancels_per_contract"] = 2;
+    {
+        LiveSession session(directory.path, ASTERION_TEST_CTP_TRADER, owners.path, definition);
+        ready(session);
+        act(session, authorize());
+        act(session, submit("resting", "3"));
+        ASSERT_TRUE(order_has_status(
+            wait_for(
+                session,
+                [](const Json& s) {
+                    return order_has_status(s, "resting", "accepted");
+                }),
+            "resting",
+            "accepted"));
+        exchange.call<void (*)(int)>("asterion_fake_trader_cancel_code", -2);
+        EXPECT_THROW(
+            act(session,
+                {{"request_id", "refused"}, {"action", "cancel"}, {"order_id", "resting"}}),
+            Error);
+        exchange.call<void (*)(int)>("asterion_fake_trader_cancel_code", 0);
+        exchange.call<void (*)(int)>("asterion_fake_trader_external_cancel", 0);
+        exchange.call<void (*)(int)>("asterion_fake_trader_external_cancel", 0);
+        const auto state = wait_for(session, [](const Json& s) {
+            return !s.at("risk_breaches").empty();
+        });
+        ASSERT_EQ(state.at("risk_breaches"), Json::array({"daily_cancels:SHFE.rb2610"}));
+        EXPECT_THROW(act(session, submit("blocked", "1")), std::invalid_argument);
+        const auto close = session.day("").close();
+        ASSERT_EQ(close.cancels_size(), 1);
+        EXPECT_EQ(close.cancels(0).cancels(), 2U);
+        EXPECT_EQ(close.cancels(0).rejected_cancels(), 1U);
+    }
+    LiveSession recovered(directory.path, ASTERION_TEST_CTP_TRADER, owners.path);
+    ready(recovered);
+    const auto session = recovered.wire_snapshot();
+    ASSERT_EQ(session.cancels_size(), 1);
+    EXPECT_EQ(session.cancels(0).cancels(), 2U);
+    EXPECT_EQ(session.cancels(0).rejected_cancels(), 1U);
+    act(recovered, authorize("reauthorize"));
+    EXPECT_THROW(act(recovered, submit("still.blocked", "1")), std::invalid_argument);
+}
+
 TEST_F(Live, SameDayCloseAndCrossDayOfflineRestartPreserveCloseAndCancels)
 {
     {

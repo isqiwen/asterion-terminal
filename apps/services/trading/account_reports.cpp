@@ -15,6 +15,43 @@ namespace asterion::trading {
 
 using namespace account_wire;
 
+bool LiveAccountState::uncounted_cancel(const BrokerOrder& order) const
+{
+    if (order.status != BrokerOrderStatus::cancelled || cancel_awaited_.contains(order.order_id))
+        return false;
+    const auto origin = order_origins_.find(order.order_id);
+    return origin == order_origins_.end() || !origin->second.cancelled;
+}
+
+std::uint32_t LiveAccountState::contract_cancels(
+    const BrokerSnapshot& state,
+    const InstrumentId& instrument) const
+{
+    std::uint32_t count = 0;
+    if (const auto day = cancels_.find(dashed(state.trading_day)); day != cancels_.end())
+        if (const auto row = day->second.find(instrument); row != day->second.end())
+            count = row->second.cancels;
+    for (const auto& order : state.orders)
+        if (order.instrument == instrument && uncounted_cancel(order))
+            ++count;
+    return count;
+}
+
+void LiveAccountState::retire_terminal(const TerminalOrder& order)
+{
+    auto& origin = order_origins_.at(order.order_id);
+    const bool requested = cancel_awaited_.erase(order.order_id) != 0;
+    if (order.status == BrokerOrderStatus::cancelled) {
+        origin.cancelled = true;
+        if (!requested)
+            ++cancels_[origin.day][origin.instrument].cancels;
+    } else if (requested) {
+        ++cancels_[origin.day][origin.instrument].rejected_cancels;
+    }
+    ++close_state_revision_;
+    intents_.erase(order.order_id);
+}
+
 void LiveAccountState::attach_cancels(::trading::DayClose& close, const BrokerSnapshot* state) const
 {
     std::map<InstrumentId, CancelCount> counts;
@@ -22,7 +59,7 @@ void LiveAccountState::attach_cancels(::trading::DayClose& close, const BrokerSn
         counts = recorded->second;
     if (state && dashed(state->trading_day) == close.trading_day()) {
         for (const auto& order : state->orders) {
-            if (order.order_id.empty() && order.status == BrokerOrderStatus::cancelled)
+            if (uncounted_cancel(order))
                 ++counts[order.instrument].cancels;
             else if (!order.order_id.empty() && cancel_awaited_.contains(order.order_id)
                 && working(order.status) && order.error_code != 0)
@@ -215,7 +252,7 @@ LiveAccountState::active_risk_breaches(const BrokerSnapshot& state, const Valuat
             for (const auto& [inst, count] : day_it->second)
                 day_cancels[inst] += count.cancels;
         for (const auto& order : state.orders)
-            if (order.order_id.empty() && order.status == BrokerOrderStatus::cancelled)
+            if (uncounted_cancel(order))
                 ++day_cancels[order.instrument];
         for (const auto& [inst, cancels] : day_cancels)
             if (cancels >= lim.max_daily_cancels_per_contract)

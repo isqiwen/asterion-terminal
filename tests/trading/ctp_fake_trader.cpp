@@ -295,6 +295,17 @@ public:
         });
     }
 
+    void external_cancel(int index)
+    {
+        auto& x = exchange();
+        std::lock_guard lock(x.mutex);
+        auto& order = x.orders.at(static_cast<std::size_t>(index));
+        order.OrderStatus = THOST_FTDC_OST_Canceled;
+        emit([order](CThostFtdcTraderSpi* s) mutable {
+            s->OnRtnOrder(&order);
+        });
+    }
+
     void release_insert_errors()
     {
         {
@@ -1971,6 +1982,13 @@ FAKE_EXPORT void asterion_fake_trader_replay_order(int index, int filled)
     std::lock_guard lock(live_mutex);
     if (!live.empty())
         live.front()->replay_order(index, filled);
+}
+
+FAKE_EXPORT void asterion_fake_trader_external_cancel(int index)
+{
+    std::lock_guard lock(live_mutex);
+    if (!live.empty())
+        live.front()->external_cancel(index);
 }
 
 FAKE_EXPORT void asterion_fake_trader_report_burst(int count)
