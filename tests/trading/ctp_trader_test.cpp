@@ -1434,6 +1434,7 @@ TEST(ReportReconciliation, ALateOrderReportAttributesTheTradeThatPrecededIt)
     ASSERT_EQ(state.positions.size(), 1U);
     EXPECT_EQ(state.positions.front().today, d("2"));
     EXPECT_EQ(state.positions.front().yesterday, d("0"));
+    EXPECT_EQ(state.non_speculative.at({{"DCE", "m2609"}, THOST_FTDC_HF_Hedge}), d("9"));
 }
 
 TEST_F(CtpTrader, ReusedReferenceRetiresThePreviousCallerBinding)

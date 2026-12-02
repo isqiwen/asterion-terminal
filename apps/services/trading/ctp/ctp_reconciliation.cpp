@@ -290,6 +290,7 @@ void ReportReconciler::clear_reports()
     state_.trades.clear();
     state_.margin_snapshot.reset();
     state_.positions.clear();
+    state_.non_speculative.clear();
     state_.positions_reconciled = false;
     state_.unreconciled_instruments.clear();
     state_.unreconciled_open_lots = Decimal{};
@@ -302,6 +303,7 @@ void ReportReconciler::clear_reports()
 void ReportReconciler::abandon_positions()
 {
     positions_in_progress_.clear();
+    non_speculative_in_progress_.clear();
 }
 
 void ReportReconciler::begin_day(std::string day)
@@ -320,9 +322,14 @@ void ReportReconciler::apply(const CThostFtdcInvestorPositionField& row)
 {
     if (row.PosiDirection != THOST_FTDC_PD_Long && row.PosiDirection != THOST_FTDC_PD_Short)
         return;
-    if (row.HedgeFlag != '\0' && row.HedgeFlag != THOST_FTDC_HF_Speculation)
-        return;
     const InstrumentId id{field(row.ExchangeID), field(row.InstrumentID)};
+    if (row.HedgeFlag != '\0' && row.HedgeFlag != THOST_FTDC_HF_Speculation) {
+        if (row.Position > 0) {
+            auto& total = non_speculative_in_progress_[{id, row.HedgeFlag}];
+            total = total + lots(row.Position);
+        }
+        return;
+    }
     const auto side = row.PosiDirection == THOST_FTDC_PD_Long ? Side::buy : Side::sell;
     auto& position = positions_in_progress_[{id, side}];
     position.instrument = id;
@@ -360,8 +367,10 @@ bool ReportReconciler::finish_positions(std::uint64_t query_revision)
     reconciled_close_lots_ = close_fills();
     state_.unreconciled_close_lots.clear();
     // Lots that moved without a report still invalidate orders checked against the old ones.
-    if (lots(state_.positions) != before)
+    if (lots(state_.positions) != before || state_.non_speculative != non_speculative_in_progress_)
         ++state_.exposure_revision;
+    state_.non_speculative.swap(non_speculative_in_progress_);
+    non_speculative_in_progress_.clear();
     state_.positions_reconciled = fills_reported();
     if (state_.positions_reconciled) {
         positions_synchronized_ = true;

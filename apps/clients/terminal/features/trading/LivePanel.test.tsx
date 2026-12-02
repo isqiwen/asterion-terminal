@@ -857,12 +857,18 @@ test("hard risk breaches show an alert banner and policy editor submits capital 
           },
           maxPriceDeviation: { text: "0.02" },
         },
-        riskBreaches: ["daily_loss", "daily_cancels:SHFE.rb2610"],
+        riskBreaches: [
+          "daily_loss",
+          "daily_cancels:SHFE.rb2610",
+          "non_speculative:SHFE.rb2611:3:9",
+        ],
       } as never),
     );
   show("capital-risk");
   expect(
-    await screen.findByText(/硬风控已触发，暂停新增开仓：日内亏损达限、SHFE\.rb2610 日撤单达限/),
+    await screen.findByText(
+      /硬风控已触发，暂停新增开仓：日内亏损达限、SHFE\.rb2610 日撤单达限、SHFE\.rb2611 非投机持仓 9 手（CTP 3）/,
+    ),
   ).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "风控" }));
   fireEvent.change(await screen.findByRole("textbox", { name: "日内亏损限额" }), {

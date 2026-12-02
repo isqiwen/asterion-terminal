@@ -924,6 +924,13 @@ void LiveAccountState::check_pre_trade_risk(
     // Exposure from broker reports, plus recorded orders the broker has not
     // confirmed: they may still reach the exchange.
     const auto& id = order.instrument;
+    if (offset == Offset::open && !state.non_speculative.empty()) {
+        const auto& [key, quantity] = *state.non_speculative.begin();
+        throw Error(
+            ErrorCode::unavailable,
+            "non-speculative position blocks opening: " + key.first.venue + "." + key.first.symbol
+                + " CTP " + key.second + " " + quantity.str());
+    }
     RiskExposure exposure;
     exposure.add_unreconciled_open(state.unreconciled_open_lots);
     for (const auto& position : state.positions)

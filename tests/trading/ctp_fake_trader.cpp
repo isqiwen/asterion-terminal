@@ -52,6 +52,7 @@ std::atomic<double> account_withdraw{0.0};
 std::atomic<double> account_margin{50000.0}, account_frozen_margin{0};
 std::atomic<double> account_available{950000.0};
 std::atomic<double> quote_last_price{3500.0};
+std::atomic<int> hedge_position{0};
 
 template <std::size_t N>
 void put(char (&dest)[N], const std::string& value)
@@ -767,6 +768,15 @@ public:
                     rows.push_back(row);
                 }
             }
+        }
+        if (const auto size = hedge_position.load(); size > 0) {
+            CThostFtdcInvestorPositionField row{};
+            put(row.ExchangeID, "SHFE");
+            put(row.InstrumentID, "rb2611");
+            row.PosiDirection = THOST_FTDC_PD_Long;
+            row.HedgeFlag = THOST_FTDC_HF_Hedge;
+            row.Position = size;
+            rows.push_back(row);
         }
         defer_or_emit(
             [rows, id](CThostFtdcTraderSpi* s) mutable {
@@ -1769,6 +1779,7 @@ FAKE_EXPORT void asterion_fake_trader_reset()
     account_frozen_margin = 0;
     account_available = 950000.0;
     quote_last_price = 3500.0;
+    hedge_position = 0;
     quote_mode = cancel_return_code = order_gap_ms = 0;
     hold_insert_errors = false;
     auto& x = exchange();
@@ -1985,6 +1996,11 @@ FAKE_EXPORT int asterion_fake_trader_query_rejections()
 FAKE_EXPORT int asterion_fake_catalog_side_effects()
 {
     return catalog_side_effects.load();
+}
+
+FAKE_EXPORT void asterion_fake_trader_hedge_position(int lots)
+{
+    hedge_position = lots;
 }
 
 FAKE_EXPORT void asterion_fake_trader_quote_mode(int mode)

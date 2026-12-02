@@ -105,6 +105,7 @@
   "risk_breach_daily_loss": "Daily loss limit reached",
   "risk_breach_drawdown": "Max drawdown limit reached",
   "risk_breach_margin_ratio": "Max margin ratio reached",
+  "risk_breach_non_speculative": "{contract} has {lots} non-speculative lots (CTP {flag}). Opening orders are blocked.",
   "risk_breach_daily_cancels": "{contract} daily cancel limit reached",
   "Terminal service operation capacity reached": "Terminal service operation capacity reached",
   "Too many pending native requests": "Too many pending native requests",

@@ -105,6 +105,7 @@
   "risk_breach_daily_loss": "日内亏损达限",
   "risk_breach_drawdown": "最大回撤达限",
   "risk_breach_margin_ratio": "保证金率达限",
+  "risk_breach_non_speculative": "{contract} 非投机持仓 {lots} 手（CTP {flag}），暂停开仓",
   "risk_breach_daily_cancels": "{contract} 日撤单达限",
   "Terminal service operation capacity reached": "终端服务操作容量已满",
   "Too many pending native requests": "等待处理的原生请求过多",

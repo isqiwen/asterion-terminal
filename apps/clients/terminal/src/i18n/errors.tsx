@@ -166,18 +166,26 @@ export function diagnosticSummary(message: string) {
   const detail = match[2] === false ? "" : body.slice(match[0].length).trim();
   return detail ? `${summary.replace(/[。.]$/, "")}: ${detail}` : summary;
 }
+export function formatRiskBreach(breach: string) {
+  if (breach === "daily_loss" || breach === "drawdown" || breach === "margin_ratio")
+    return translate("diagnostics", `risk_breach_${breach}`);
+  if (breach.startsWith("daily_cancels:"))
+    return translate("diagnostics", "risk_breach_daily_cancels", {
+      contract: breach.slice("daily_cancels:".length),
+    });
+  if (breach.startsWith("non_speculative:")) {
+    const [, contract, flag, lots] = breach.split(":");
+    return translate("diagnostics", "risk_breach_non_speculative", { contract, flag, lots });
+  }
+  return breach;
+}
+
 function formatRiskBreachDiagnostic(diagnostic: string) {
   const split = diagnostic.indexOf(": ");
   if (split < 0) return diagnostic;
-  const account = diagnostic.slice(0, split);
   const breach = diagnostic.slice(split + 2);
-  if (breach === "daily_loss" || breach === "drawdown" || breach === "margin_ratio")
-    return `${account} (${translate("diagnostics", `risk_breach_${breach}`)})`;
-  if (breach.startsWith("daily_cancels:"))
-    return `${account} (${translate("diagnostics", "risk_breach_daily_cancels", {
-      contract: breach.slice("daily_cancels:".length),
-    })})`;
-  return diagnostic;
+  const label = formatRiskBreach(breach);
+  return label === breach ? diagnostic : `${diagnostic.slice(0, split)} (${label})`;
 }
 export function asDisplayError(value: unknown): DisplayError {
   return value instanceof Error ? value : String(value);

@@ -66,14 +66,6 @@ export const fundFields = [
   ["withdraw", "出金"],
 ] as const;
 
-export function formatRiskBreach(breach: string) {
-  if (breach === "daily_loss") return t("日内亏损达限");
-  if (breach === "drawdown") return t("最大回撤达限");
-  if (breach === "margin_ratio") return t("保证金率达限");
-  if (breach.startsWith("daily_cancels:"))
-    return t("{contract} 日撤单达限", { contract: breach.slice("daily_cancels:".length) });
-  return breach;
-}
 export const environmentName = (environment: Environment | undefined) =>
   environment === Environment.REAL ? "真实资金" : "CTP 仿真";
 export const key = (item: { exchange: string; symbol: string } | undefined) =>

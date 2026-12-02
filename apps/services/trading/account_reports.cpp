@@ -186,6 +186,10 @@ std::vector<std::string>
 LiveAccountState::active_risk_breaches(const BrokerSnapshot& state, const Valuation& val) const
 {
     std::vector<std::string> breaches;
+    for (const auto& [key, quantity] : state.non_speculative)
+        breaches.push_back(
+            "non_speculative:" + key.first.venue + "." + key.first.symbol + ":" + key.second + ":"
+            + quantity.str());
     const auto& lim = policy_->definition.limits;
     const auto today = dashed(state.trading_day);
     if (state.funds && state.phase == BrokerPhase::ready) {

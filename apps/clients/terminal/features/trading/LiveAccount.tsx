@@ -1,3 +1,4 @@
+import { formatRiskBreach } from "../../src/i18n/errors";
 import { listSeparator } from "../../src/i18n";
 import {
   useCallback,
@@ -28,15 +29,7 @@ import { StrategyCard } from "./StrategyCard";
 import { TradeMarket } from "./TradeMarket";
 import { activeStrategy } from "./strategy-instance";
 import { explicitCloseBuckets } from "../../src/ui/closePolicy";
-import {
-  t,
-  phases,
-  command,
-  environmentName,
-  formatRiskBreach,
-  type CommandAction,
-  type Run,
-} from "./live-shared";
+import { t, phases, command, environmentName, type CommandAction, type Run } from "./live-shared";
 
 function LiveTradeMarket({
   context,

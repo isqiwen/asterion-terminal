@@ -298,6 +298,17 @@ TEST_F(Live, NewBrokerValuationSupersedesAnEarlierMarkOnAnotherContract)
     EXPECT_TRUE(find_order(session.snapshot(), "other").is_null());
 }
 
+TEST_F(Live, NonSpeculativeHoldingsBlockOpeningAcrossContracts)
+{
+    exchange.call<void (*)(int)>("asterion_fake_trader_hedge_position", 9);
+    LiveSession session(directory.path, ASTERION_TEST_CTP_TRADER, owners.path, manifest());
+    const auto state = ready(session);
+    EXPECT_EQ(state.at("risk_breaches"), Json::array({"non_speculative:SHFE.rb2611:3:9"}));
+    act(session, authorize());
+    EXPECT_THROW(act(session, submit("blocked", "1")), Error);
+    EXPECT_TRUE(session.orders().orders().empty());
+}
+
 TEST_F(Live, MissingFundsRejectOpeningWithoutOptionalCapitalLimits)
 {
     exchange.call<void (*)(int)>("asterion_fake_trader_empty_funds", 1);

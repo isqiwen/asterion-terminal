@@ -199,6 +199,7 @@ struct BrokerSnapshot
         std::set<std::string> working_opens;
     };
 
+    using NonSpeculativeLots = std::map<std::pair<InstrumentId, char>, Decimal>;
     using CloseLots = std::map<std::tuple<InstrumentId, Side, Offset>, Decimal>;
 
     bool reconciled_for(const InstrumentId& id) const
@@ -228,6 +229,7 @@ struct BrokerSnapshot
     std::optional<BrokerFunds> funds;
     std::chrono::steady_clock::time_point funds_completed_at;
     std::vector<BrokerPosition> positions;
+    NonSpeculativeLots non_speculative;
     std::vector<BrokerOrder> orders;
     std::vector<BrokerTrade> trades;
     std::vector<BrokerCosts> costs;
