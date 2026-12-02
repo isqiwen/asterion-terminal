@@ -300,6 +300,9 @@ TEST_F(Live, NewBrokerValuationSupersedesAnEarlierMarkOnAnotherContract)
 
 TEST_F(Live, NonSpeculativeHoldingsBlockOpeningAcrossContracts)
 {
+    const auto flow = directory.path / "ctp-flow";
+    std::filesystem::create_directories(flow);
+    std::ofstream(flow / "counter-state") << "20260928 1000000 1000000 0 0 3500 1\n";
     exchange.call<void (*)(int)>("asterion_fake_trader_hedge_position", 9);
     LiveSession session(directory.path, ASTERION_TEST_CTP_TRADER, owners.path, manifest());
     const auto state = ready(session);
@@ -307,6 +310,18 @@ TEST_F(Live, NonSpeculativeHoldingsBlockOpeningAcrossContracts)
     act(session, authorize());
     EXPECT_THROW(act(session, submit("blocked", "1")), Error);
     EXPECT_TRUE(session.orders().orders().empty());
+    auto close = submit("reduce", "1");
+    close["side"] = "sell";
+    close["offset"] = "close_yesterday";
+    act(session, close);
+    EXPECT_TRUE(order_has_status(
+        wait_for(
+            session,
+            [](const Json& s) {
+                return order_has_status(s, "reduce", "filled");
+            }),
+        "reduce",
+        "filled"));
 }
 
 TEST_F(Live, MissingFundsRejectOpeningWithoutOptionalCapitalLimits)
@@ -627,6 +642,39 @@ TEST_F(Live, ThrottledQuoteWaitAllowsControlAndDisconnectRetiresItWithoutAnOrder
     EXPECT_EQ(
         number(after.at("capacity").at("records_used")),
         number(identity.at("capacity").at("records_used")) + 1);
+}
+
+TEST_F(Live, CancelOfARecordedOrderRunsWhileAnotherContractAwaitsMargin)
+{
+    auto definition = manifest();
+    definition["policy"]["contracts"].push_back(contract("rb2611", "rb", "2026-11"));
+    LiveSession session(directory.path, ASTERION_TEST_CTP_TRADER, owners.path, definition);
+    ready(session);
+    act(session, authorize());
+    act(session, submit("resting", "3"));
+    const auto identity = wait_for(session, [](const Json& s) {
+        return order_has_status(s, "resting", "accepted");
+    });
+    const auto record = identity.at("account_id").get<std::string>();
+    const auto policy = identity.at("policy_revision").get<std::string>();
+    auto opening = session.execute(record, policy, submit("cold", "1", "3500", "rb2611"));
+    const auto rates = wait_for(
+        session,
+        [](const Json& s) {
+            return s.at("costs").size() == 2;
+        },
+        0ms);
+    ASSERT_EQ(rates.at("costs").size(), 2U);
+    auto cancelled = session.execute(
+        record,
+        policy,
+        {{"request_id", "cancel.recorded"}, {"action", "cancel"}, {"order_id", "resting"}});
+    clock->advance(250ms);
+    EXPECT_EQ(cancelled.wait_for(1s), std::future_status::ready);
+    EXPECT_EQ(opening.wait_for(0ms), std::future_status::timeout);
+    session.disconnect();
+    EXPECT_NO_THROW(cancelled.get());
+    EXPECT_THROW(opening.get(), Error);
 }
 
 // A submission waiting for its broker quote has recorded nothing, so a cancel of

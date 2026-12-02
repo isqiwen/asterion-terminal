@@ -712,7 +712,7 @@ bool LiveAccountState::MarginDataWait::await_ready() const
 
 void LiveAccountState::MarginDataWait::await_suspend(std::coroutine_handle<> command)
 {
-    account.sdk_wait_.emplace(
+    account.data_wait_.emplace(
         SdkWait{
             [this] {
                 return await_ready();
@@ -1031,31 +1031,9 @@ AccountCommand LiveAccountState::submit(
         co_await finish_submit(request, submission, control, strategy->quote, strategy);
         co_return;
     }
-    // Waiting for CTP's rate-limited quote yields the active slot so cancels can run.
-    deferred_quote_.emplace(
-        DeferredQuote{
-            trader_->quote(id),
-            [this, request, submission, control, strategy](
-                std::future<std::optional<BrokerQuote>> ready_quote) {
-                return finish_submit_quote(
-                    request,
-                    submission,
-                    control,
-                    std::move(ready_quote),
-                    strategy);
-            }
-        });
-}
-
-AccountCommand LiveAccountState::finish_submit_quote(
-    AccountRequest request,
-    SubmitOrder submission,
-    std::uint64_t control,
-    std::future<std::optional<BrokerQuote>> ready_quote,
-    std::optional<StrategyOrderBasis> strategy)
-{
     try {
-        const auto quote = ready_quote.get();
+        const auto quote =
+            co_await BrokerWait<std::optional<BrokerQuote>>{*this, trader_->quote(id), data_wait_};
         co_await finish_submit(request, submission, control, quote, strategy);
     } catch (const std::invalid_argument& error) {
         if (strategy && strategy_ && strategy_->authority == strategy->authority)

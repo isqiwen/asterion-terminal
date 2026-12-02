@@ -30,10 +30,10 @@ namespace asterion::trading {
 class LiveAccountState
 {
 public:
-    struct DeferredQuote
+    struct SdkWait
     {
-        std::future<std::optional<BrokerQuote>> quote;
-        std::function<AccountCommand(std::future<std::optional<BrokerQuote>>)> resume;
+        std::function<bool()> ready;
+        std::coroutine_handle<> command;
     };
 
     // create_manifest absent means recover an existing session without rewriting it.
@@ -116,9 +116,9 @@ public:
         return intents_.contains(order_id);
     }
 
-    std::optional<DeferredQuote> take_deferred_quote()
+    std::optional<SdkWait> take_data_wait()
     {
-        return std::exchange(deferred_quote_, std::nullopt);
+        return std::exchange(data_wait_, std::nullopt);
     }
 
     // What was recorded of a trading day, and every day with a record.
@@ -167,7 +167,7 @@ private:
 
         void await_suspend(std::coroutine_handle<> command)
         {
-            account.sdk_wait_.emplace(
+            wait.emplace(
                 SdkWait{
                     [this] {
                         return await_ready();
@@ -184,12 +184,7 @@ private:
 
         LiveAccountState& account;
         std::future<T> result;
-    };
-
-    struct SdkWait
-    {
-        std::function<bool()> ready;
-        std::coroutine_handle<> command;
+        std::optional<SdkWait>& wait;
     };
 
     struct Intent
@@ -325,7 +320,7 @@ private:
     template <class T>
     BrokerWait<T> wait_sdk(std::future<T> result)
     {
-        return {*this, std::move(result)};
+        return {*this, std::move(result), sdk_wait_};
     }
 
     Decimal projected_margin(const BrokerSnapshot& state, const LimitOrder& order) const;
@@ -341,12 +336,6 @@ private:
         const SubmitOrder& submission,
         std::uint64_t control,
         std::optional<StrategyOrderBasis> strategy = std::nullopt);
-    AccountCommand finish_submit_quote(
-        AccountRequest request,
-        SubmitOrder submission,
-        std::uint64_t control,
-        std::future<std::optional<BrokerQuote>> ready_quote,
-        std::optional<StrategyOrderBasis> strategy);
     AccountCommand finish_submit(
         const AccountRequest& request,
         const SubmitOrder& submission,
@@ -410,8 +399,7 @@ private:
     bool authorized(const BrokerSnapshot& state) const;
     bool identities_ready(const BrokerSnapshot& state) const;
 
-    std::optional<SdkWait> sdk_wait_;
-    std::optional<DeferredQuote> deferred_quote_;
+    std::optional<SdkWait> sdk_wait_, data_wait_;
 
     struct Attribution
     {

@@ -539,15 +539,16 @@ TEST_F(StrategyExecution, FaultCancellationPassesAnOrderWaitingForAThrottledQuot
     act(session, authorize());
     auto owner = session.register_strategy().get();
     session.execute_strategy(basis(owner), submit("resting", "3")).get();
+    const auto before = exchange.call<int (*)()>("asterion_fake_trader_query_rejections");
     exchange.call<void (*)(int, int)>("asterion_fake_trader_reject_quotes", -3, 100);
     auto sending = session.execute_strategy(basis(owner, 2), submit("waiting", "1"));
     const auto deadline = std::chrono::steady_clock::now() + 3s;
-    while (!exchange.call<int (*)()>("asterion_fake_trader_query_rejections")
+    while (exchange.call<int (*)()>("asterion_fake_trader_query_rejections") == before
         && std::chrono::steady_clock::now() < deadline) {
         clock->advance(250ms);
         std::this_thread::sleep_for(5ms);
     }
-    ASSERT_GT(exchange.call<int (*)()>("asterion_fake_trader_query_rejections"), 0);
+    ASSERT_GT(exchange.call<int (*)()>("asterion_fake_trader_query_rejections"), before);
     session.release_strategy(owner).get();
     EXPECT_TRUE(order_has_status(
         wait_for(

@@ -46,10 +46,10 @@ struct LiveSession::Loop
         AccountCommand command;
     };
 
-    struct WaitingQuote
+    struct WaitingForData
     {
-        std::shared_ptr<Mutation> request;
-        LiveAccountState::DeferredQuote deferred;
+        Active active;
+        LiveAccountState::SdkWait wait;
     };
 
     void post_completion(std::function<void()> completed)
@@ -95,15 +95,12 @@ struct LiveSession::Loop
         strategy_has_failure.store(account.strategy_has_failure(), std::memory_order_release);
     }
 
-    void start(
-        LiveAccountState& account,
-        std::shared_ptr<Mutation> request,
-        std::function<AccountCommand(LiveAccountState&)> make = {})
+    void start(LiveAccountState& account, std::shared_ptr<Mutation> request)
     {
         TraceScope context(request->trace);
         command_progress.begin();
         try {
-            auto command = make ? make(account) : request->begin(account, request->control);
+            auto command = request->begin(account, request->control);
             active.emplace(Active{request, std::move(command)});
             active->command.start();
         } catch (...) {
@@ -123,14 +120,13 @@ struct LiveSession::Loop
         active->command.start();
     }
 
-    // While a submission waits on its broker quote, a cancel of an already
-    // recorded order depends on nothing ahead of it and may run immediately.
+    // A cancel of a recorded order can run while another order awaits rates or a quote.
     std::shared_ptr<Mutation> take_cancel(const LiveAccountState& account)
     {
         for (auto it = mutations.begin(); it != mutations.end(); ++it) {
             const auto& request = **it;
             if (request.cancel_order.empty()
-                || request.request_id == waiting_quote->request->request_id
+                || request.request_id == waiting_data->active.request->request_id
                 || !account.holds_intent(request.cancel_order))
                 continue;
             auto found = std::move(*it);
@@ -144,9 +140,15 @@ struct LiveSession::Loop
     {
         for (;;) {
             bool completed_storage = false;
-            if (active) {
-                if (!active->command.done())
+            if (active && !active->command.done()) {
+                auto wait = account.take_data_wait();
+                if (!wait)
                     return;
+                waiting_data.emplace(WaitingForData{std::move(*active), std::move(*wait)});
+                active.reset();
+                command_progress.finish();
+            }
+            if (active) {
                 failed = account.recovery_required();
                 auto request = std::move(active->request);
                 std::exception_ptr error;
@@ -159,11 +161,6 @@ struct LiveSession::Loop
                 command_progress.finish();
                 publish_strategy_flags(account);
                 if (!error) {
-                    if (auto deferred = account.take_deferred_quote()) {
-                        waiting_quote.emplace(
-                            WaitingQuote{std::move(request), std::move(*deferred)});
-                        continue;
-                    }
                     if (request)
                         request->result.set_value();
                 } else {
@@ -176,14 +173,13 @@ struct LiveSession::Loop
                 if (request && request->bounded)
                     release_bounded();
             }
-            if (waiting_quote
-                && waiting_quote->deferred.quote.wait_for(std::chrono::seconds{0})
-                    == std::future_status::ready) {
-                auto ready = std::move(*waiting_quote);
-                waiting_quote.reset();
-                start(account, std::move(ready.request), [&](LiveAccountState&) {
-                    return ready.deferred.resume(std::move(ready.deferred.quote));
-                });
+            if (waiting_data && waiting_data->wait.ready()) {
+                auto ready = std::move(*waiting_data);
+                waiting_data.reset();
+                active.emplace(std::move(ready.active));
+                TraceScope context(active->request->trace);
+                command_progress.begin();
+                ready.wait.command.resume();
                 continue;
             }
             if (account.strategy_cancellation_pending()) {
@@ -195,7 +191,7 @@ struct LiveSession::Loop
                 start_storage(account);
                 continue;
             }
-            if (waiting_quote) {
+            if (waiting_data) {
                 if (auto cancel = take_cancel(account)) {
                     start(account, std::move(cancel));
                     continue;
@@ -286,11 +282,11 @@ struct LiveSession::Loop
                     std::unique_lock lock(mutex);
                     const auto ready = [&] {
                         return broker_pending || !events.empty()
-                            || (stopping && !active && !waiting_quote);
+                            || (stopping && !active && !waiting_data);
                     };
                     wake.wait_for(lock, wait_for, ready);
                     const bool had_broker = std::exchange(broker_pending, false);
-                    if (!had_broker && events.empty() && stopping && !active && !waiting_quote
+                    if (!had_broker && events.empty() && stopping && !active && !waiting_data
                         && mutations.empty() && !storage_pending)
                         break;
                     if (!events.empty()) {
@@ -428,7 +424,7 @@ struct LiveSession::Loop
     bool accepting = true, stopping = false, broker_pending = false;
     std::deque<std::shared_ptr<Mutation>> mutations;
     std::optional<Active> active;
-    std::optional<WaitingQuote> waiting_quote;
+    std::optional<WaitingForData> waiting_data;
     std::atomic<bool> failed{false};
     Progress state_progress, persistence_progress, command_progress;
     std::atomic<bool> business_ready{false};
