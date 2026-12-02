@@ -405,20 +405,6 @@ class Daily:
                 out.append((d, s))
         return out
 
-    def anchor_before(self, begin: str) -> str | None:
-        if self._days is not None:
-            return max(
-                (day for day, row in self._days.items() if day < begin and row["settlement"] is not None),
-                default=None,
-            )
-        day_col, _, _, _, _, settle_c, *_ = self._ensure_cols()
-        idx = bisect_left(day_col, begin) - 1
-        while idx >= 0:
-            if settle_c[idx] is not None:
-                return day_col[idx]
-            idx -= 1
-        return None
-
     def settlement_and_oi_raw(self, anchor: str, end: str) -> tuple[dict[str, int], dict[str, int]]:
         if self._days is not None:
             settlement, oi = {}, {}
@@ -534,7 +520,7 @@ class Data:
             self.calendars[exchange] = dict(zip(df["day"].to_list(), df["open"].to_list()))
         return self.calendars[exchange]
 
-    def check_stored(self, exchange: str):
+    def check_stored(self, exchange: str, *, allow_gaps=False):
         if exchange in self.checked:
             return
         calendar = self.calendar(exchange)
@@ -543,6 +529,8 @@ class Data:
             raise ValueError(f"the calendar of {exchange} is not stored for the range")
         missing = sorted(opened - self.version.days(exchange))
         if missing:
+            if allow_gaps:
+                return
             raise ValueError(f"daily bars of {exchange} are not stored on {', '.join(missing[:5])}")
         self.checked.add(exchange)
 
@@ -567,8 +555,7 @@ class Data:
         )
 
     def load_exchange(self, exchange: str) -> list:
-        """All products of `exchange` around the range in one scan, returning
-        those with daily bars inside [begin, end]."""
+        """Load the exchange in one scan and include every product listed or observed in the range."""
         if exchange not in self.loaded_exchanges:
             df = self._scan_daily(exchange)
             by_product: dict[str, dict[str, Daily]] = {}
@@ -587,7 +574,8 @@ class Data:
                 active = []
             for prod, months in by_product.items():
                 self.products[exchange, prod] = months
-            self._exchange_active[exchange] = active
+            listed = {name.split("/")[1] for name in self.listed_contracts(exchange, self.begin, self.end)}
+            self._exchange_active[exchange] = sorted(listed.union(active))
             self.loaded_exchanges.add(exchange)
         return list(self._exchange_active[exchange])
 
@@ -655,7 +643,7 @@ class Data:
     def minute_rows(self, contract: str, begin: str, end: str):
         return self.minute_frame(contract, begin, end).iter_rows()
 
-    def contract_life(self, exchange: str, contract: str) -> tuple[datetime.date, datetime.date] | None:
+    def contract_lives(self, exchange: str) -> dict:
         if exchange not in self.lives:
             df = (
                 self.warehouse.scan(self.version, "contracts", exchange=exchange)
@@ -667,8 +655,17 @@ class Data:
             for name, listed, delisted in df.iter_rows():
                 lives.setdefault(name, []).append((listed, delisted))
             self.lives[exchange] = lives
-        rows = self.lives[exchange].get(contract, ())
+        return self.lives[exchange]
+
+    def contract_life(self, exchange: str, contract: str) -> tuple[datetime.date, datetime.date] | None:
+        rows = self.contract_lives(exchange).get(contract, ())
         return rows[0] if len(rows) == 1 and None not in rows[0] else None
+
+    def listed_contracts(self, exchange: str, begin: str, end: str, product: str = "") -> set:
+        start, stop = datetime.date.fromisoformat(begin), datetime.date.fromisoformat(end)
+        return {name for name, lives in self.contract_lives(exchange).items()
+                if (not product or name.split("/")[1] == product)
+                and any(first and last and first <= stop and last >= start for first, last in lives)}
 
     def contract_days(self, exchange: str, life: tuple, begin: str, end: str) -> list:
         listed, delisted = life
@@ -852,8 +849,9 @@ def quoted_lots(trade_unit, quote_unit):
 def spans(missing: list, days: list) -> str:
     """`missing` days as runs of consecutive `days`."""
     runs = []
+    indices = {day: i for i, day in enumerate(days)}
     for day in missing:
-        if runs and days.index(day) == days.index(runs[-1][-1]) + 1:
+        if runs and indices[day] == indices[runs[-1][-1]] + 1:
             runs[-1].append(day)
         else:
             runs.append([day])
@@ -870,6 +868,7 @@ def contract_input(
     end: str,
     prices_until: str = "",
     minute_until: str = "",
+    sample_exclusions: list | None = None,
 ) -> ContractEntry:
     """After handover, missing prices matter only while the outgoing month is held."""
     exchange, product, _ = contract.split("/")
@@ -879,12 +878,17 @@ def contract_input(
         raise ValueError(f"the contract table has no unique listed life of {contract}")
     days = data.contract_days(exchange, life, begin, end)
     rows_by_day = {day: month.row_raw(day) for day in days} if month is not None else {}
-    missing = [day for day in days if rows_by_day.get(day) is None]
-    if missing:
-        raise ValueError(f"daily bars of {contract} are not stored on {spans(missing, days)}")
-    unsettled = [day for day in days if rows_by_day[day][5] is None]
-    if unsettled:
-        raise ValueError(f"settlement prices of {contract} are missing on {spans(unsettled, days)}")
+    def unavailable(missing, reason):
+        if missing:
+            message = f"{reason} on {spans(missing, days)}"
+            if sample_exclusions is None:
+                raise ValueError(message)
+            sample_exclusions.append(message)
+
+    unavailable([day for day in days if rows_by_day.get(day) is None], f"daily bars of {contract} are not stored")
+    days = [day for day in days if rows_by_day.get(day) is not None]
+    unavailable([day for day in days if rows_by_day[day][5] is None], f"settlement prices of {contract} are missing")
+    days = [day for day in days if rows_by_day[day][5] is not None]
     unpriced = []
     if not config.minutes:
         missing = [
@@ -895,18 +899,18 @@ def contract_input(
         ]
         unpriced = [day for day in missing if day > (prices_until or end)]
         missing = [day for day in missing if day <= (prices_until or end)]
-        if missing:
-            raise ValueError(f"daily prices of {contract} are missing on {spans(missing, days)}")
+        unavailable(missing, f"daily prices of {contract} are missing")
         unpriced_set = set(unpriced)
         days = [
             day
             for day in days
             if day not in unpriced_set and rows_by_day[day][0] and rows_by_day[day][4] is not None
         ]
-    if not days:
+    if not days and sample_exclusions is None:
         raise ValueError(f"no bars of {contract} fall inside the requested trading days")
 
     excluded = []
+    minute_gaps = {} if config.minutes and sample_exclusions is not None else None
     coverage = dict(contract=contract, missing={}, zero_volume_minutes=0, unchecked_days=[])
     if config.minutes:
         scan_end = minute_until or end
@@ -918,17 +922,16 @@ def contract_input(
             contract,
             data.calendar(exchange),
             life[0],
+            minute_gaps,
         )
         missing = [day for day in days if day not in stored and rows_by_day[day][6] != 0]
         unpriced = [day for day in missing if day > (prices_until or end)]
         missing = [day for day in missing if day <= (prices_until or end)]
-        if missing:
-            raise ValueError(f"minutes of {contract} are not stored on {spans(missing, days)}")
+        unavailable(missing, f"minutes of {contract} are not stored")
         day_list, bar_day_idx, ts_ns, *_ = bars_columns
-        if ts_ns.size == 0:
+        if ts_ns.size == 0 and sample_exclusions is None:
             raise ValueError(f"no stored minutes of {contract} fall inside the requested trading days")
         bar_days_sorted = sorted({day_list[i] for i in np.unique(bar_day_idx).tolist()})
-        first_bar_day = day_list[int(bar_day_idx[0])]
     else:
         day_list = list(days)
         n_days = len(day_list)
@@ -942,9 +945,9 @@ def contract_input(
         oi_col = np.array([rows_by_day[d][7] for d in day_list], dtype=np.float64)
         bars_columns = (day_list, bar_day_idx, ts_ns, op, hi, lo, cl, vo)
         bar_days_sorted = day_list
-        first_bar_day = day_list[0]
-    settlements = month.settlements_raw(begin, end)
+    settlements = month.settlements_raw(begin, end) if month is not None else []
     if config.costs is None:
+        first_bar_day = bar_days_sorted[0]
         tick_days = sorted(set(bar_days_sorted) | {day for day, _ in settlements if day >= first_bar_day})
         increments = data.price_increments(exchange, contract, tick_days)
         initial = current = increments[first_bar_day]
@@ -987,7 +990,7 @@ def contract_input(
         symbol=contract,
         price_increment=initial,
         quantity_increment=R,
-        multiplier=raw(data.multiplier(exchange, contract)),
+        multiplier=raw(data.multiplier(exchange, contract)) if sample_exclusions is None else R,
         costs=costs,
         increments=changes,
         slippage_ticks=config.slippage_ticks,
@@ -999,44 +1002,59 @@ def contract_input(
         excluded=excluded,
         unpriced=unpriced,
         minute_coverage=coverage,
+        minute_gaps=minute_gaps,
     )
 
 
-def series_input(data: Data, config, exchange: str, product: str, *, leading_only: bool = False):
+def _first_open(entry, day):
+    days, day_index, stamps, opens, *_ = entry["bars_columns"]
+    session = bisect_left(days, day)
+    i = day_index.searchsorted(session)
+    if session < len(days) and days[session] == day and i < len(stamps) and day_index[i] == session:
+        return stamps[i], int(opens[i])
+    return None
+
+
+def series_input(data: Data, config, exchange: str, product: str, *, leading_only: bool = False,
+                 sample_exclusions: list | None = None):
     """The months of a product's traded dominant series and its rolls."""
-    data.check_stored(exchange)
+    data.check_stored(exchange, allow_gaps=sample_exclusions is not None)
     product_months = data.product(exchange, product)
-    anchor = max(
-        (
-            found
-            for month in product_months.values()
-            if (found := month.anchor_before(config.begin_day)) is not None
-        ),
-        default=config.begin_day,
-    )
+    calendar = data.calendar(exchange)
+    previous = max((day for day, opened in calendar.items() if opened and day < config.begin_day), default="")
+    anchor = previous if previous and any(m.has_day_in(previous, previous) for m in product_months.values()) else config.begin_day
     traded = {}
-    for contract, month in product_months.items():
-        bars = month.bars(config.begin_day, config.end_day)
-        if bars:
-            traded[contract] = bars
-    if len(traded) < 2:
-        raise ValueError("a dominant series requires at least two month contracts")
     months = []
-    for contract in sorted(traded):
+    listed = data.listed_contracts(exchange, anchor, config.end_day, product)
+    observed = {name for name, month in product_months.items() if month.has_day_in(anchor, config.end_day)}
+    for contract in sorted(listed | observed):
+        month = product_months.get(contract)
         life = data.contract_life(exchange, contract)
-        settlement_map, oi_map = product_months[contract].settlement_and_oi_raw(anchor, config.end_day)
+        if life is None:
+            raise ValueError(f"the contract table has no unique listed life of {contract}")
+        traded[contract] = month.bars(config.begin_day, config.end_day) if month else []
+        settlement_map, oi_map = month.settlement_and_oi_raw(anchor, config.end_day) if month else ({}, {})
         months.append(
             dominant.Month(
                 contract,
                 contract.rsplit("/", 1)[1],
                 settlement=settlement_map,
                 open_interest=oi_map,
-                last_bar=traded[contract][-1],
-                delist_date=life[1].isoformat() if life else "",
+                last_bar=traded[contract][-1] if traded[contract] else "",
+                delist_date=life[1].isoformat(), list_date=life[0].isoformat(),
             )
         )
-    hysteresis = getattr(config, "roll_hysteresis", Decimal(0))
-    plan = dominant.plan(months, traded=True, end=config.end_day, hysteresis=hysteresis)
+    if not observed:
+        raise ValueError(f"no daily observations of {exchange}/{product} from {anchor} to {config.end_day}")
+    if len(months) < 2:
+        raise ValueError("a dominant series requires at least two month contracts")
+    first = max(anchor, min(min(m.settlement, default=config.end_day) for m in months))
+    last = min(config.end_day, max(m.delist_date for m in months))
+    days = sorted(day for day, opened in calendar.items() if opened and first <= day <= last)
+    plan = dominant.plan(months, traded=True, hysteresis=config.roll_hysteresis, trading_days=days,
+                         sample_exclusions=sample_exclusions)
+    if not plan.segments:
+        raise ValueError(f"no dominant month of {exchange}/{product} can be selected from {first} to {last}")
     # Precompute previous auction close only for months used as dominant or next-dominant.
     used_contracts = {months[seg.month].contract for seg in plan.segments} | {
         months[sub_idx].contract for sub_idx in plan.second.values()
@@ -1085,13 +1103,19 @@ def series_input(data: Data, config, exchange: str, product: str, *, leading_onl
         until = minute_until = ""
         if next_begin:
             bars = traded[month.contract]
-            closed = next(n for n, day in enumerate(bars) if day >= next_begin)
-            until = bars[min(closed + 1, len(bars) - 1)]
+            closed = bisect_left(bars, next_begin)
+            until = bars[min(closed + 1, len(bars) - 1)] if closed < len(bars) else next_begin
             minute_until = until if leading_only else bars[min(closed + 4, len(bars) - 1)]
         contract_end = until if (leading_only and until) else config.end_day
-        entry = contract_input(data, config, month.contract, begin, contract_end, until, minute_until)
+        entry = contract_input(data, config, month.contract, begin, contract_end, until, minute_until, sample_exclusions)
         entry["roll_ratio"] = float(plan.ratios[i])
+        if i:
+            old, new = _first_open(contracts[-1], segment.begin), _first_open(entry, segment.begin)
+            entry["handover_open_ratio"] = new[1] / old[1] if old and new and old[0] == new[0] and min(old[1], new[1]) > 0 else None
+            if sample_exclusions is not None and entry["handover_open_ratio"] is None:
+                sample_exclusions.append(f"unmatched roll openings of {month.contract} on {segment.begin}")
         entry["far_contracts"] = far_contracts
+        entry["unavailable_days"] = plan.unavailable
         day_list, bar_day_idx, ts_ns, _op, _hi, _lo, close_raw, _vo = dict.__getitem__(entry, "bars_columns")
         n = int(ts_ns.size)
         ry_col = np.full(n, np.nan, dtype=np.float64)
@@ -1175,7 +1199,7 @@ def series_input(data: Data, config, exchange: str, product: str, *, leading_onl
     return contracts, rolls
 
 
-def prepare(data: Data, config, *, leading_only: bool = False):
+def prepare(data: Data, config, *, leading_only: bool = False, sample_exclusions: list | None = None):
     """The engine's contracts and series, and for each symbol the index of its
     first contract in them. Each contract is marked with the symbol it trades for."""
     contracts, series, first = [], [], {}
@@ -1192,9 +1216,11 @@ def prepare(data: Data, config, *, leading_only: bool = False):
             parts = symbol.split("/")
             first[symbol] = start = len(contracts)
             if len(parts) == 3:
-                contracts.append(contract_input(data, config, symbol, config.begin_day, config.end_day))
+                contracts.append(contract_input(data, config, symbol, config.begin_day, config.end_day,
+                                                sample_exclusions=sample_exclusions))
             elif len(parts) == 2:
-                months, rolls = series_input(data, config, *parts, leading_only=leading_only)
+                months, rolls = series_input(data, config, *parts, leading_only=leading_only,
+                                            sample_exclusions=sample_exclusions)
                 offset = len(contracts)
                 contracts.extend(months)
                 series.append([(day, offset + index) for day, index in rolls])

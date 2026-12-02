@@ -308,6 +308,8 @@ bool candidate_expiring(
 {
     if (index >= expiries.size() || expiries[index].empty() || day < expiries[index])
         return false;
+    if (day > expiries[index])
+        return true;
     for (std::size_t later = index + 1; later < expiries.size(); ++later)
         if (expiries[later].empty() || expiries[later] > day)
             return true;

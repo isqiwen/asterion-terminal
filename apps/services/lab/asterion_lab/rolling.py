@@ -191,15 +191,13 @@ def follow(engine, strategies: list, symbols: dict, contracts: list, followed: l
             for unit in range(engine.units):
                 engine.want(unit, 0)
             return
-        sized = engine.weights(
+        engine.weights(
             standing_weights[whom],
             raw(config.max_gross_weight),
             raw(config.max_net_weight),
             raw(config.max_margin_ratio),
             raw(config.min_rebalance_weight),
         )
-        for unit in range(engine.units):
-            engine.want(unit, sized.get(unit, 0))
 
     def wants(whom, resize=False):
         if whom is None:
@@ -272,7 +270,7 @@ def follow(engine, strategies: list, symbols: dict, contracts: list, followed: l
         if not engine.finished and followed[day] != followed[day - 1]:
             wants(followed[day], resize=True)
             if followed[day] not in paused:
-                engine.redecide()
+                engine.decide()
 
 
 def plan(

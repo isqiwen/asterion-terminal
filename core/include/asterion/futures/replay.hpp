@@ -134,13 +134,15 @@ public:
     // negative short; none withdraws its targets and preserves its positions.
     void want(std::size_t unit, std::optional<Decimal> lots);
 
-    // Places what is wanted of the units with a bar at the last timestamp,
-    // decided at those bars.
-    void decide();
+    void weights(
+        const std::map<std::size_t, Decimal>& weights,
+        Decimal gross,
+        Decimal net,
+        Decimal margin_limit,
+        Decimal min_rebalance);
 
-    // Places what is wanted of every contract, decided at its last bar; for an
-    // account that follows another strategy from the next day.
-    void redecide();
+    // A closed market receives the latest decision at its next opening.
+    void decide();
 
     // Settles the trading day once its bars are replayed.
     void settle(Observer& observer);
@@ -157,6 +159,13 @@ public:
     }
 
 private:
+    struct WeightBatch
+    {
+        Decimal equity, gross, scale, margin_left, min_rebalance;
+        bool margin_limited;
+        std::map<std::size_t, Decimal> pending;
+    };
+
     struct Prepared
     {
         std::vector<ContractBars> contracts;
@@ -172,7 +181,10 @@ private:
         std::vector<DominantSeries> series,
         OrderLimitsConfig limits,
         std::map<std::string, Decimal> margins);
-    void issue(const Bar& bar);
+    void size_weights(
+        const std::vector<std::pair<std::size_t, Decimal>>& prices,
+        const std::string& trading_day);
+    bool leading(std::size_t contract, const std::string& trading_day) const;
     std::optional<Decimal> target(std::size_t contract) const;
     Decimal held(std::size_t contract) const;
     bool holds(std::size_t contract) const;
@@ -187,6 +199,7 @@ private:
     std::vector<std::optional<PaperExecution::Target>> pending_;
     std::vector<std::optional<Bar>> last_;
     std::vector<bool> took_over_;
+    std::optional<WeightBatch> weights_;
     std::vector<Bar> bars_;
     std::size_t day_ = 0, index_ = 0;
     std::int64_t settled_at_ = 0;

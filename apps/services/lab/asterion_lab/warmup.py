@@ -10,6 +10,7 @@ from asterion.common_pb2 import Instrument, Period
 from asterion.strategy_pb2 import Bar, PitProductSnapshot, Warmup
 
 from asterion_lab import chart, dominant, pit
+from asterion_lab.data import Data
 
 WARMUP_PERIODS = {
     Period.PERIOD_MINUTES_1: 1,
@@ -122,7 +123,7 @@ def build_warmup(request, *, dataset, data_version) -> Warmup:
         version = warehouse.version(identity)
         grouped = collections.defaultdict(dict)
         daily_cache = {}
-        delist_cache = {}
+        series_data = {}
         pit_cache = {}
         lookback_days = max(request.max_bars * 2 + 120, 400)
 
@@ -157,15 +158,6 @@ def build_warmup(request, *, dataset, data_version) -> Warmup:
             parts = contract.split("/")
             if len(parts) == 2:
                 exchange, product = parts
-                if exchange not in delist_cache:
-                    delist_map = {}
-                    contracts_key = f"contracts/{exchange}"
-                    if version.has(contracts_key):
-                        table = warehouse.read(version, contracts_key)
-                        for c_name, delist_date in table.select("contract", "delist_date").rows():
-                            if delist_date is not None:
-                                delist_map[c_name] = delist_date.isoformat()
-                    delist_cache[exchange] = delist_map
                 cased = product.upper() if exchange in ("CZCE", "CFFEX") else product
                 if selection.candidates:
                     sample = selection.candidates[0]
@@ -181,6 +173,11 @@ def build_warmup(request, *, dataset, data_version) -> Warmup:
                 if exchange_days:
                     latest_day = datetime.date.fromisoformat(exchange_days[-1])
                     begin_window = (latest_day - datetime.timedelta(days=lookback_days)).isoformat()
+                else:
+                    raise ValueError(f"no daily observations of {contract} for warmup")
+                if exchange not in series_data:
+                    series_data[exchange] = Data(warehouse, begin_window, exchange_days[-1], version=identity)
+                history = series_data[exchange]
                 for key in version.keys("daily", exchange=exchange, begin=begin_window):
                     data = daily_cache.get((exchange, key))
                     if data is None:
@@ -213,20 +210,22 @@ def build_warmup(request, *, dataset, data_version) -> Warmup:
                             oi,
                         )
                 months = []
-                for c_name in sorted(by_contract):
+                listed = history.listed_contracts(exchange, begin_window, exchange_days[-1], product)
+                for c_name in sorted(set(by_contract) | listed):
                     days_map = by_contract[c_name]
                     traded_days = [
                         d
                         for d, r in sorted(days_map.items())
                         if None not in (r[1], r[2], r[3], r[4]) and r[5] is not None
                     ]
-                    if not traded_days:
-                        continue
+                    life = history.contract_life(exchange, c_name)
+                    if life is None:
+                        raise ValueError(f"the contract table has no unique listed life of {c_name}")
                     item = dominant.Month(
                         c_name,
                         c_name.rsplit("/", 1)[1],
-                        last_bar=traded_days[-1],
-                        delist_date=delist_cache[exchange].get(c_name, ""),
+                        last_bar=traded_days[-1] if traded_days else "",
+                        list_date=life[0].isoformat(), delist_date=life[1].isoformat(),
                     )
                     for d, r in days_map.items():
                         if r[5] is not None:
@@ -236,7 +235,10 @@ def build_warmup(request, *, dataset, data_version) -> Warmup:
                     months.append(item)
                 if len(months) < 2:
                     raise ValueError(f"dominant warmup for {contract} requires at least two months")
-                dom_plan = dominant.plan(months, traded=True)
+                first = min((day for month in months for day in month.settlement), default=exchange_days[-1])
+                last = min(exchange_days[-1], max(m.delist_date for m in months))
+                days = sorted(d for d, opened in history.calendar(exchange).items() if opened and first <= d <= last)
+                dom_plan = dominant.plan(months, traded=True, trading_days=days)
                 day_segment = dominant.day_segments(dom_plan, months)
                 bars = []
                 emitted_rolls = set()

@@ -2548,7 +2548,7 @@ class BacktestSweeps(BacktestCase):
         )
         symbols = {engine.unit(index): symbol for symbol, index in first.items()}
         strategy = TwoLeg()
-        tracker = diagnostics.ComponentTracker(strategy, backtest.rolls(contracts))
+        tracker = diagnostics.ComponentTracker(strategy, contracts)
         backtest.replay(engine, strategy, symbols, contracts, config, decided=tracker.observe)
         run_tables = backtest.tables(engine, contracts)
         diag = diagnostics.compute(config, contracts, run_tables, tracker.summary())

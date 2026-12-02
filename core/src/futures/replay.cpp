@@ -1,4 +1,5 @@
 #include <asterion/futures/replay.hpp>
+#include <asterion/futures/portfolio_targets.hpp>
 #include <asterion/futures/trading_days.hpp>
 #include <algorithm>
 #include <stdexcept>
@@ -7,6 +8,11 @@ namespace asterion {
 namespace {
 
 constexpr std::size_t none = static_cast<std::size_t>(-1);
+
+Decimal magnitude(Decimal value)
+{
+    return value < Decimal{} ? Decimal{} - value : value;
+}
 
 std::vector<std::size_t> series_of(std::size_t contracts, const std::vector<DominantSeries>& series)
 {
@@ -183,6 +189,130 @@ bool Replay::holds(std::size_t contract) const
     return held(contract) != Decimal{};
 }
 
+bool Replay::leading(std::size_t contract, const std::string& trading_day) const
+{
+    return series_[contract] == none
+        || rolls_[series_[contract]].on(trading_day).contract == contract;
+}
+
+void Replay::weights(
+    const std::map<std::size_t, Decimal>& weights,
+    Decimal gross,
+    Decimal net,
+    Decimal margin_limit,
+    Decimal min_rebalance)
+{
+    const auto& account = execution_.account();
+    const auto equity = std::min(account.balance(), account.balance() + account.unrealized());
+    if (equity <= Decimal{} || weights.size() != units_)
+        throw std::invalid_argument(
+            "weight targets require positive equity and every selected unit");
+    const auto& bar = execution_.bar(execution_.event(index_ - 1));
+    Decimal gross_weight, net_weight, margin;
+    std::vector<std::pair<std::size_t, Decimal>> fresh;
+    for (std::size_t c = 0; c < unit_.size(); ++c) {
+        if (!leading(c, bar.trading_day))
+            continue;
+        const auto weight = weights.at(unit_[c]);
+        gross_weight = gross_weight + magnitude(weight);
+        net_weight = net_weight + weight;
+        if (weight != Decimal{} && margin_limit > Decimal{}) {
+            const auto& terms = execution_.contract(c);
+            const auto& costs = terms.cost_schedule.empty()
+                ? terms.terms.costs
+                : costs_on(terms.cost_schedule, bar.trading_day).values;
+            margin = margin
+                + multiply(
+                    magnitude(weight),
+                    weight < Decimal{} ? costs.short_margin_rate : costs.margin_rate,
+                    Rounding::half_up);
+        }
+        if (last_[c] && last_[c]->bar.timestamp_ns == bar.timestamp_ns)
+            fresh.emplace_back(c, last_[c]->bar.close);
+    }
+    if (gross_weight > gross || magnitude(net_weight) > net)
+        throw std::invalid_argument(
+            "fixed-weight targets exceed the declared gross or net nominal budget");
+    const auto scale = margin_limit > Decimal{} && margin > margin_limit
+        ? divide(margin_limit, margin, Rounding::toward_zero)
+        : Decimal::from_integer(1);
+    weights_ = WeightBatch{
+        equity,
+        gross,
+        scale,
+        multiply(equity, margin_limit, Rounding::toward_zero),
+        min_rebalance,
+        margin_limit > Decimal{},
+        weights
+    };
+    std::fill(pending_.begin(), pending_.end(), std::nullopt);
+    for (const auto& [unit, weight] : weights) {
+        wanted_[unit] = weight == Decimal{} ? std::optional{Decimal{}} : std::nullopt;
+        if (weight == Decimal{})
+            weights_->pending.erase(unit);
+    }
+    size_weights(fresh, bar.trading_day);
+}
+
+void Replay::size_weights(
+    const std::vector<std::pair<std::size_t, Decimal>>& prices,
+    const std::string& trading_day)
+{
+    auto& batch = *weights_;
+    std::vector<WeightedContract> members;
+    for (const auto& [contract, price] : prices) {
+        const auto weight = batch.pending.find(unit_[contract]);
+        if (weight == batch.pending.end())
+            continue;
+        const auto& spec = execution_.contract(contract);
+        const auto& terms = spec.terms.instrument;
+        const auto& costs = spec.cost_schedule.empty()
+            ? spec.terms.costs
+            : costs_on(spec.cost_schedule, trading_day).values;
+        members.push_back(
+            {terms.id,
+                multiply(weight->second, batch.scale, Rounding::toward_zero),
+                price,
+                terms.multiplier,
+                weight->second < Decimal{} ? costs.short_margin_rate : costs.margin_rate,
+                held(contract)});
+    }
+    if (!members.empty()) {
+        const auto cap = divide(batch.margin_left, batch.equity, Rounding::toward_zero);
+        if (batch.margin_limited && cap == Decimal{})
+            for (auto& member : members)
+                member.weight = {};
+        const auto sized = fixed_weight_targets(
+            batch.equity,
+            members,
+            batch.gross,
+            batch.gross,
+            {},
+            cap,
+            batch.min_rebalance);
+        for (const auto& item : sized.members) {
+            const auto c = execution_.account().contract_index(item.contract.instrument);
+            wanted_[unit_[c]] = item.quantity;
+            if (pending_[c])
+                pending_[c]->quantity = item.quantity;
+            batch.pending.erase(unit_[c]);
+            if (batch.margin_limited)
+                batch.margin_left = std::max(
+                    Decimal{},
+                    batch.margin_left
+                        - quantize(
+                            multiply(
+                                magnitude(item.allocated_notional),
+                                item.contract.margin_rate,
+                                Rounding::half_up),
+                            Decimal::parse("0.01"),
+                            Rounding::half_up));
+        }
+    }
+    if (batch.pending.empty())
+        weights_.reset();
+}
+
 const std::vector<Replay::Bar>& Replay::next(Observer& observer, std::stop_token stop)
 {
     if (finished() || day_done())
@@ -190,6 +320,17 @@ const std::vector<Replay::Bar>& Replay::next(Observer& observer, std::stop_token
     bars_.clear();
     std::vector<std::optional<PaperExecution::Target>> intents;
     const auto timestamp = execution_.bar(execution_.event(index_)).timestamp_ns;
+    if (weights_) {
+        std::vector<std::pair<std::size_t, Decimal>> openings;
+        for (auto i = index_; i < execution_.size() && schedule_.event(i).day == day_
+            && execution_.bar(execution_.event(i)).timestamp_ns == timestamp;
+            ++i) {
+            const auto event = execution_.event(i);
+            if (leading(event.contract, day().trading_day))
+                openings.emplace_back(event.contract, execution_.bar(event).open);
+        }
+        size_weights(openings, day().trading_day);
+    }
     for (auto index = index_; index < execution_.size() && schedule_.event(index).day == day_
         && execution_.bar(execution_.event(index)).timestamp_ns == timestamp;
         ++index) {
@@ -226,13 +367,20 @@ const std::vector<Replay::Bar>& Replay::next(Observer& observer, std::stop_token
     }
     const auto can_open = [&](std::size_t index) {
         const auto contract = execution_.event(index).contract;
-        const auto member = series_[contract];
-        if (member == none)
-            return true;
         const auto& account = execution_.account();
         for (const auto& lot : account.positions()) {
             const auto held_contract = account.contract_index(lot.instrument);
-            if (held_contract != contract && series_[held_contract] == member)
+            if (held_contract == contract)
+                continue;
+            if (weights_ && weights_->pending.contains(unit_[held_contract]))
+                return false;
+            const auto wanted = target(held_contract);
+            if (!wanted)
+                continue;
+            const auto desired = leading(held_contract, day().trading_day) ? *wanted : Decimal{};
+            const auto quantity = held(held_contract);
+            if ((quantity > Decimal{} && desired < quantity)
+                || (quantity < Decimal{} && desired > quantity))
                 return false;
         }
         return true;
@@ -257,6 +405,7 @@ const std::vector<Replay::Bar>& Replay::next(Observer& observer, std::stop_token
 
 void Replay::want(std::size_t unit, std::optional<Decimal> lots)
 {
+    weights_.reset();
     wanted_.at(unit) = lots;
     if (!lots)
         for (std::size_t contract = 0; contract < unit_.size(); ++contract)
@@ -264,31 +413,27 @@ void Replay::want(std::size_t unit, std::optional<Decimal> lots)
                 pending_[contract].reset();
 }
 
-void Replay::issue(const Bar& bar)
-{
-    // None decides for a month that is not dominant: a roll closes that.
-    if (!bar.leading)
-        return;
-    if (const auto quantity = target(bar.contract))
-        pending_[bar.contract] = PaperExecution::Target{
-            "strategy." + std::to_string(bar.index),
-            *quantity,
-            bar.bar.close,
-            bar.bar.close
-        };
-}
-
 void Replay::decide()
 {
-    for (const auto& bar : bars_)
-        issue(bar);
-}
-
-void Replay::redecide()
-{
-    for (const auto& bar : last_)
-        if (bar)
-            issue(*bar);
+    if (!index_)
+        return;
+    const auto& decision = execution_.bar(execution_.event(index_ - 1));
+    for (std::size_t c = 0; c < unit_.size(); ++c) {
+        const auto quantity = target(c);
+        if ((!quantity && !(weights_ && weights_->pending.contains(unit_[c])))
+            || !leading(c, decision.trading_day))
+            continue;
+        const auto& last = last_[c];
+        const bool fresh = last && last->bar.timestamp_ns == decision.timestamp_ns;
+        const auto id = fresh ? std::to_string(last->index)
+                              : std::to_string(index_ - 1) + ".u" + std::to_string(unit_[c]);
+        pending_[c] = PaperExecution::Target{
+            "strategy." + id,
+            quantity.value_or(Decimal{}),
+            {},
+            fresh ? std::optional{last->bar.close} : std::nullopt
+        };
+    }
 }
 
 void Replay::settle(Observer& observer)

@@ -17,7 +17,6 @@ struct LiveSeries
 {
     struct DayStats
     {
-        std::optional<Decimal> open_interest;
         std::optional<Decimal> prev_open_interest;
         std::optional<Decimal> prev_settlement;
     };
@@ -33,21 +32,14 @@ struct LiveSeries
     std::vector<std::optional<Decimal>> prev_bar_close;
 };
 
-std::optional<Decimal>
-prev_open_interest(const LiveSeries& series, std::size_t index, const std::string& day);
+LiveSeries make_live_series(
+    const ::strategy::DominantSeries& configuration,
+    const std::map<InstrumentId, std::string>& expiries);
 
 Decimal series_roll_ratio(const LiveSeries& series, std::size_t next, const std::string& day);
 
-std::optional<std::size_t> choose_dominant(
-    const LiveSeries& series,
-    const std::string& day,
-    bool had_history,
-    const ::strategy::Bars* raw = nullptr);
-
-std::optional<std::size_t> choose_sub_dominant(
-    const LiveSeries& series,
-    const std::string& day,
-    const ::strategy::Bars* raw = nullptr);
+std::optional<std::size_t>
+most_held_month(const LiveSeries& series, const std::string& day, std::size_t first);
 
 std::set<std::string> awaited_series_contracts(
     const ::strategy::Instance& instance,
@@ -66,13 +58,10 @@ void record_series_step_bars(std::vector<LiveSeries>& live_series, const ::strat
 ::strategy::Bars filter_and_roll_bars(
     const ::strategy::Instance& instance,
     std::vector<LiveSeries>& live_series,
-    LiveSession* account,
-    const StrategyAuthorityPtr& authority,
-    StrategyBars* bars,
     const ::strategy::Bars& raw,
-    const std::function<void(const std::string&)>& on_roll_event);
+    const std::function<void(std::size_t, const std::string&)>& on_roll = {});
 
-void roll_decision_for_live_day(
+std::string roll_decision_for_live_day(
     const std::vector<LiveSeries>& live_series,
     LiveSession* account,
     const StrategyAuthorityPtr& authority,

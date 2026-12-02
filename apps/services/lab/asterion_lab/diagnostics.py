@@ -56,9 +56,9 @@ def _finite(value: float | None) -> float | None:
 class ComponentTracker:
     """Tracks per-step readiness, weights, and proxy return contribution of CombinedStrategy."""
 
-    def __init__(self, strategy: CombinedStrategy, rolls: dict[str, float]):
+    def __init__(self, strategy: CombinedStrategy, contracts: list):
         self.strategy = strategy
-        self.rolls = dict(rolls)
+        self.handovers = {item["symbol"]: item.get("handover_open_ratio") for item in contracts}
         self.prev_close: dict[str, float] = {}
         self.prev_contract: dict[str, str] = {}
         self.prev_contrib: list[dict[str, float]] = []
@@ -71,8 +71,9 @@ class ComponentTracker:
             prev = self.prev_close.get(bar.symbol)
             if prev is not None and prev > 0 and math.isfinite(bar.close):
                 if self.prev_contract.get(bar.symbol, bar.contract) != bar.contract:
-                    prev *= self.rolls.get(bar.contract, 1.0)
-                if prev > 0:
+                    ratio = self.handovers.get(bar.contract)
+                    prev = prev * ratio if ratio else None
+                if prev is not None and prev > 0:
                     bar_returns[bar.symbol] = bar.close / prev - 1.0
             if math.isfinite(bar.close) and bar.close > 0:
                 self.prev_close[bar.symbol] = bar.close
@@ -232,8 +233,9 @@ def _equal_weight_benchmark(
             i_prev = prev_idx.get(sym)
             if p_prev is not None and p_prev > 0:
                 if i_prev is not None and i_prev != active:
-                    p_prev *= float(contracts[active].get("roll_ratio", 1.0))
-                if p_prev > 0:
+                    ratio = contracts[active].get("handover_open_ratio")
+                    p_prev = p_prev * ratio if ratio else None
+                if p_prev is not None and p_prev > 0:
                     rets.append(price / p_prev - 1.0)
             prev_price[sym] = price
             prev_idx[sym] = active

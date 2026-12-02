@@ -156,7 +156,7 @@
   "持有期": "Horizon",
   "持有期是互不相同的正整数": "Horizons are distinct positive whole numbers",
   "换手率": "Turnover",
-  "未参与（{count}）": "Left out ({count})",
+  "样本排除（{count}）": "Sample exclusions ({count})",
   "正在评价…": "Evaluating…",
   "第 {group} 组": "Group {group}",
   "累计 IC（持有期 {count} 根）": "Cumulative IC ({count}-bar horizon)",

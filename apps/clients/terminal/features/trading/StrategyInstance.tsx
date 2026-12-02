@@ -114,7 +114,28 @@ export function StrategyInstance({
   const live = account?.session;
   const policyEntries = live?.policy?.contracts ?? [];
   const { contracts: catalog } = useTradingCatalog(connection ?? "");
-  const fixedEntries = policyEntries.filter(item => !isProductPolicy(item));
+  const productPolicies = policyEntries.filter(isProductPolicy);
+  const fixedEntries = policyEntries
+    .filter(item => !isProductPolicy(item))
+    .map(({ instrument, product, deliveryMonth }) => ({ instrument, product, deliveryMonth }));
+  const fixedIds = new Set(fixedEntries.map(item => key(item.instrument)));
+  for (const row of catalog) {
+    const product = rowProduct(row);
+    const deliveryMonth = row.contract.split("/")[2];
+    if (
+      row.instrument &&
+      deliveryMonth &&
+      !fixedIds.has(key(row.instrument)) &&
+      productPolicies.some(
+        item =>
+          item.instrument?.exchange === row.instrument!.exchange &&
+          item.product.toLowerCase() === product.toLowerCase(),
+      )
+    ) {
+      fixedEntries.push({ instrument: row.instrument, product, deliveryMonth });
+      fixedIds.add(key(row.instrument));
+    }
+  }
   const fixedKeys = fixedEntries.map(item => key(item.instrument));
   const seenProducts = new Set<string>();
   const seriesEntries: {
@@ -236,29 +257,23 @@ export function StrategyInstance({
     ? fixedKeys.filter(item => item.toLowerCase().includes(query))
     : fixedKeys;
 
-  const researchMatches = research?.symbols.length
-    ? [
-        ...new Set(
-          research.symbols.flatMap(raw => {
-            const [ex, prod] = raw.split("/");
-            if (!ex || !prod) return [];
-            const seriesMatch = seriesEntries.find(
-              entry =>
-                entry.exchange.toUpperCase() === ex.toUpperCase() &&
-                entry.product.toLowerCase() === prod.toLowerCase(),
-            );
-            if (seriesMatch) return [seriesMatch.key];
-            return fixedEntries
-              .filter(
-                entry =>
-                  entry.instrument?.exchange.toUpperCase() === ex.toUpperCase() &&
-                  entry.product.toLowerCase() === prod.toLowerCase(),
-              )
-              .map(entry => key(entry.instrument));
-          }),
-        ),
-      ]
-    : [];
+  const sourceKeys = new Map<string, string>();
+  for (const { instrument, product, deliveryMonth } of fixedEntries)
+    if (instrument && deliveryMonth)
+      sourceKeys.set(
+        `${instrument.exchange}/${product}/${deliveryMonth}`.toLowerCase(),
+        key(instrument),
+      );
+  for (const entry of seriesEntries)
+    if (entry.contracts.length >= 2)
+      sourceKeys.set(`${entry.exchange}/${entry.product}`.toLowerCase(), entry.key);
+  const researchMatches: string[] = [];
+  const missingSymbols: string[] = [];
+  for (const symbol of research?.symbols ?? []) {
+    const id = sourceKeys.get(symbol.toLowerCase());
+    if (id) researchMatches.push(id);
+    else missingSymbols.push(symbol);
+  }
 
   const validId = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(id.trim());
   const requiredFields = installed?.requiredFields ?? [];
@@ -683,10 +698,18 @@ export function StrategyInstance({
                   <p>
                     {t("来源回测")} · {research.runId} · {research.symbols.join(listSeparator())}
                   </p>
-                  {researchMatches.length > 0 && (
-                    <button type="button" onClick={() => setSelected(researchMatches)}>
-                      {t("按来源品种勾选")}
-                    </button>
+                  {missingSymbols.length > 0 ? (
+                    <p role="status">
+                      {t("当前无法匹配来源标的：{symbols}", {
+                        symbols: missingSymbols.join(listSeparator()),
+                      })}
+                    </p>
+                  ) : (
+                    researchMatches.length > 0 && (
+                      <button type="button" onClick={() => setSelected(researchMatches)}>
+                        {t("按来源标的勾选")}
+                      </button>
+                    )
                   )}
                 </div>
               )}

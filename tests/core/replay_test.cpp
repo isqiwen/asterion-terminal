@@ -225,6 +225,73 @@ TEST(Replay, SimultaneousOpeningsWaitForUnfilledReductions)
     EXPECT_EQ(account.positions()[0].quantity, d("1"));
 }
 
+TEST(Replay, NightTargetsReplaceTheWaitingDayLegAndOpenOnlyAfterItsReduction)
+{
+    auto night = contract("rb2605", {100, 110, 120});
+    auto morning = contract("cu2605", {200, 210});
+    for (auto& bar : night.bars)
+        bar.trading_day = days[0];
+    for (auto& bar : morning.bars)
+        bar.trading_day = days[0];
+    morning.bars[0].timestamp_ns = night.bars[0].timestamp_ns - 1;
+    morning.bars[1].timestamp_ns = night.bars[1].timestamp_ns + 1;
+    Replay replay(
+        d("100000"),
+        {night, morning},
+        {{{days[0], d("120")}}, {{days[0], d("210")}}},
+        {},
+        limits());
+    Seen seen;
+    replay.seed_position(1, Side::buy, d("2"), d("200"));
+    replay.next(seen);
+    replay.want(1, d("2"));
+    replay.decide();
+    replay.next(seen);
+    replay.want(0, d("1"));
+    replay.want(1, d("-1"));
+    replay.decide();
+    replay.next(seen);
+    const auto& fills = replay.execution().account().fills();
+    EXPECT_TRUE(fills.empty());
+    replay.want(1, d("0"));
+    replay.decide();
+    replay.next(seen);
+    ASSERT_EQ(fills.size(), 1U);
+    EXPECT_EQ(fills[0].execution.quantity, d("2"));
+    EXPECT_EQ(fills[0].execution.price, d("210"));
+    replay.decide();
+    replay.next(seen);
+    ASSERT_EQ(fills.size(), 2U);
+    EXPECT_EQ(fills[1].execution.price, d("120"));
+}
+
+TEST(Replay, AnUnquotedWeightIsReplacedAndSizedAtItsFirstAvailableOpen)
+{
+    auto night = contract("rb2605", {100, 100});
+    auto morning = contract("cu2605", {100});
+    night.bars[1].trading_day = days[0];
+    morning.bars[0].timestamp_ns = night.bars[1].timestamp_ns + 1;
+    morning.bars[0].open = morning.bars[0].high = d("200");
+    Replay replay(
+        d("10000"),
+        {night, morning},
+        {{{days[0], d("100")}}, {{days[0], d("100")}}},
+        {},
+        limits());
+    Seen seen;
+    replay.next(seen);
+    replay.weights({{0, {}}, {1, d("0.8")}}, d("1"), d("1"), {}, {});
+    replay.decide();
+    replay.next(seen);
+    replay.weights({{0, {}}, {1, d("0.4")}}, d("1"), d("1"), {}, {});
+    replay.decide();
+    replay.next(seen);
+    const auto& fills = replay.execution().account().fills();
+    ASSERT_EQ(fills.size(), 1U);
+    EXPECT_EQ(fills[0].execution.quantity, d("2"));
+    EXPECT_EQ(fills[0].execution.price, d("200"));
+}
+
 TEST(Replay, WhatABarDoesNotFillExpiresAfterIt)
 {
     // The second bar has zero volume: the order placed for it cannot fill and expires.

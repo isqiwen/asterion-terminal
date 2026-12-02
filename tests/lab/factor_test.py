@@ -98,6 +98,23 @@ class Evaluation(unittest.TestCase):
         self.assertEqual([row["days"] for row in before["development_horizons"]], [2, 1])
         self.assertEqual(before["development_horizons"], after["development_horizons"])
 
+    def test_friday_night_prices_belong_to_mondays_holdout_for_signals_and_exits(self):
+        fri, mon = "2026-01-09", "2026-01-12"
+        stamps = [fri + " " + t for t in ("14:45", "14:50", "14:55", "15:00", "21:05", "21:10")]
+        stamps.extend([mon + " 09:05", mon + " 09:10"])
+        rows = pl.DataFrame([dict(symbol=str(k), day=stamp, trading_day=fri if i < 4 else mon,
+                                  bar=i, open=100 + k*i, close=100 + k*i, value=k)
+                             for k in (1, 2, 3) for i, stamp in enumerate(stamps)])
+        for mode, counts in (("open", (2, 2)), ("close", (3, 3))):
+            combined = factor.combine_factors([rows, rows], "equal", 1, return_mode=mode)
+            before = factor.evaluate(combined, [1], 2, mon, return_mode=mode)
+            changed = combined.with_columns([pl.when(pl.col("trading_day") == mon).then(300 - pl.col(c))
+                                             .otherwise(pl.col(c)).alias(c) for c in ("open", "close")])
+            after = factor.evaluate(changed, [1], 2, mon, return_mode=mode)
+            self.assertEqual((before["development_horizons"][0]["days"], before["holdout_horizons"][0]["days"]), counts)
+            self.assertEqual(before["development_horizons"], after["development_horizons"])
+            self.assertLess(after["holdout_horizons"][0]["mean"], 0)
+
     def test_groups_hold_one_bar_and_t_counts_overlapping_horizons_once(self):
         # Every close grows 1% a bar: ten bars return 10.46% in every group.
         closes = frame([1, 2, 3], [0.01, 0.01, 0.01], bars=11)
@@ -274,6 +291,8 @@ class Evaluation(unittest.TestCase):
                     dict(
                         symbol=sym,
                         day=stamp,
+                        trading_day=(f"2026-01-{int(stamp[8:10]) + 1:02d}"
+                                     if stamp.endswith("22:00") else stamp[:10]),
                         bar=idx,
                         open=px,
                         close=px,
@@ -283,15 +302,14 @@ class Evaluation(unittest.TestCase):
                     )
                 )
         df = pl.DataFrame(rows)
-        res = factor.evaluate(df, [1], 2, holdout_day="2026-01-06 15:00", return_mode="close")
+        res = factor.evaluate(df, [1], 2, holdout_day="2026-01-06", return_mode="close")
         by_day = {item["day"]: item for item in res["days"]}
         # At 2026-01-05 15:00 all 4 symbols (including SHFE/wr and CFFEX/IF) keep valid 1-bar forward returns!
         self.assertEqual(by_day["2026-01-05 15:00"]["symbols"], 4)
         self.assertAlmostEqual(by_day["2026-01-05 15:00"]["ic"], 1.0, places=6)
         self.assertAlmostEqual(by_day["2026-01-05 15:00"]["linear_ic"], 1.0, places=6)
         self.assertAlmostEqual(res["horizons"][0]["linear_ic_mean"], 1.0, places=6)
-        # Holdout at 2026-01-06 15:00 excludes any 2026-01-06 morning bar whose exit reaches 15:00.
-        self.assertGreater(res["development_horizons"][0]["days"], 0)
+        self.assertEqual(res["development_horizons"][0]["days"], 1)
 
     def test_open_to_open_returns_liquidity_neutralize_vol_adjust_orthogonalize_and_costs(self):
         # Build 4 symbols across 2 sectors (black: SHFE/rb, DCE/i; nonferrous: SHFE/cu, SHFE/al)
@@ -375,7 +393,7 @@ class Evaluation(unittest.TestCase):
             for sym in state:
                 state[sym] = 0.85 * state[sym] + float(rng.normal(0.0, 0.8))
                 rows.append(dict(
-                    symbol=sym, day=stamp, bar=idx,
+                    symbol=sym, day=stamp, trading_day=stamp[:10], bar=idx,
                     open=100.0 + idx * 0.2, close=100.0 + idx * 0.2 + 0.05 * state[sym],
                     volume=500.0, open_interest=1000.0, value=state[sym],
                 ))
@@ -542,6 +560,57 @@ class Repository(unittest.TestCase):
 
         asyncio.run(scenario())
 
+    def test_expired_product_keeps_its_earlier_samples_and_missing_settlement_does_not_pick_the_runner_up(self):
+        from asterion_lab.data import Data
+        from warehouse_fixture import contract_row, daily
+
+        near, far = "SHFE/old/2026-05", "SHFE/old/2026-10"
+        ghost = "SHFE/empty/2026-05"
+        begin, end = DAYS[0].isoformat(), DAYS[7].isoformat()
+        expiry = DAYS[5].isoformat()
+        writer = Warehouse(self.directory).writer()
+        writer.put_rows("contracts/SHFE", "contracts", [
+            {**contract_row(c), "delist_date": expiry} for c in (near, far, ghost)])
+        rows = []
+        for i, day in enumerate(DAYS[:8]):
+            if i <= 5:
+                rows.extend([daily(near, day, 100, 800), daily(far, day, 200, 300)])
+                if i == 3:
+                    rows[-2]["settlement"] = None
+        writer.add_days("SHFE", "2026-01", rows, [d.isoformat() for d in DAYS[:8]])
+        version = writer.commit().identity
+        data = Data(Warehouse(self.directory), begin, end, version=version)
+        chosen, excluded = factor.symbols_of(data, ["SHFE"])
+        self.assertIn("SHFE/old", chosen)
+        self.assertIn("SHFE/empty", dict(excluded))
+        self.assertIn(f"delisted on {expiry}", dict(excluded)["SHFE/old"])
+        self.assertIn(DAYS[3].isoformat(), dict(excluded)["SHFE/old"])
+        prices = chosen["SHFE/old"]
+        self.assertIn(DAYS[1].isoformat(), prices["day"])
+        self.assertNotIn(DAYS[3].isoformat(), prices["day"])
+        self.assertEqual(prices["day"][-1], expiry)
+
+    def test_roll_open_gap_changes_signal_prices_but_adds_no_return_to_a_flat_held_contract(self):
+        from asterion_lab.data import Data
+        from warehouse_fixture import daily
+
+        near, far = "SHFE/rb/2026-05", "SHFE/rb/2026-10"
+        writer = Warehouse(self.directory).writer()
+        rows = []
+        for i, day in enumerate(DAYS[:6]):
+            rows.extend([daily(near, day, 100, 800 if i < 2 else 100),
+                         daily(far, day, 200 if i < 3 else 500, 400)])
+        writer.add_days("SHFE", "2026-01", rows, [d.isoformat() for d in DAYS[:6]])
+        version = writer.commit().identity
+        data = Data(Warehouse(self.directory), DAYS[0].isoformat(), DAYS[5].isoformat(), version=version)
+        columns = factor.bars(data, "SHFE/rb")
+        np.testing.assert_array_equal(columns["close"], [200, 200, 500, 500, 500])
+        samples = factor.values(lambda close: close, ["close"], {}, {"SHFE/rb": columns})
+        np.testing.assert_array_equal(samples["value"], [100, 100, 500, 500, 500])
+        result = factor._attach_forward_returns(samples, [1], "open",
+                                                 {d: i for i, d in enumerate(columns["day"])}, False)
+        self.assertEqual(result["ahead1"].drop_nulls().to_list(), [0.0] * 3)
+
     def test_exchange_panel_reads_parquet_tables_once_and_prepares_each_product_once(self):
         from unittest.mock import patch
         from asterion_lab.data import Data
@@ -582,30 +651,27 @@ class Repository(unittest.TestCase):
             return real_prepare(*args, **kwargs)
         with patch.object(store, "query", count_query), patch.object(factor, "prepare", count_prepare):
             data = Data(store, DAYS[0].isoformat(), DAYS[-1].isoformat(), version=version)
-            prepared = {}
-            chosen, skipped = factor.symbols_of(data, ["SHFE"], prepared)
-            panel = {symbol: factor.bars(data, symbol, prepared[symbol]) for symbol in chosen}
-        self.assertEqual(len(chosen), 20)
+            panel, skipped = factor.symbols_of(data, ["SHFE"])
+        self.assertEqual(len(panel), 20)
         self.assertEqual([item[0] for item in skipped], ["SHFE/solo"])
         # Calendar once, daily once, contract lives once, contract units once.
         self.assertLessEqual(len(queries), 4, queries)
         # 20 valid products + 1 skipped product, each prepared once instead of twice.
         self.assertEqual(len(prepares), 21)
         # Explicit multi-symbol pools skip unbuildable products the same way exchange panels do.
-        pool_prepared = {}
         pool_chosen, pool_skipped = factor.symbols_of(
-            data, ["SHFE/p00", "SHFE/p01", "SHFE/solo"], pool_prepared
+            data, ["SHFE/p00", "SHFE/p01", "SHFE/solo"]
         )
-        self.assertEqual(pool_chosen, ("SHFE/p00", "SHFE/p01"))
+        self.assertEqual(tuple(pool_chosen), ("SHFE/p00", "SHFE/p01"))
         self.assertEqual([item[0] for item in pool_skipped], ["SHFE/solo"])
         # A single explicit unbuildable symbol still surfaces its error directly.
         with self.assertRaisesRegex(ValueError, "at least two month contracts"):
-            factor.symbols_of(data, ["SHFE/solo"], {})
+            factor.symbols_of(data, ["SHFE/solo"])
         # Duplicates in explicit or mixed pools are rejected before preparing.
         with self.assertRaisesRegex(ValueError, "given twice"):
-            factor.symbols_of(data, ["SHFE/p00", "SHFE/p00"], {})
+            factor.symbols_of(data, ["SHFE/p00", "SHFE/p00"])
         with self.assertRaisesRegex(ValueError, "given twice"):
-            factor.symbols_of(data, ["SHFE", "SHFE/p00"], {})
+            factor.symbols_of(data, ["SHFE", "SHFE/p00"])
         function, inputs, defaults = repository.factor(self.repository, "price.momentum")
         evaluated = factor.evaluate(
             factor.values(function, inputs, {"lookback": 3}, panel), [1, 3], 4)
@@ -991,7 +1057,7 @@ class Repository(unittest.TestCase):
                     [
                         dict(
                             exchange="SHFE", product=p, contract=c, day=d_iso,
-                            start_ms=start + m * 60_000, partial=False,
+                            start_ms=start + m * 60_000, partial=(p == "rb" and m == 14 and day == DAYS[0]),
                             open=Decimal(base + slope * m), high=Decimal(base + slope * m + slope + 2),
                             low=Decimal(base + slope * m - 2), close=Decimal(base + slope * m + slope),
                             volume=Decimal(100), average_price=None, open_interest=Decimal(5000),
@@ -1001,7 +1067,18 @@ class Repository(unittest.TestCase):
                     days=[d_iso],
                 )
         writer.add_days("SHFE", "2026-01", daily_rows, [d.isoformat() for d in DAYS[:4]])
-        writer.commit()
+        version = writer.commit().identity
+
+        from asterion_lab.data import Data
+
+        store = Data(Warehouse(self.directory), DAYS[0].isoformat(), DAYS[2].isoformat(), version=version)
+        sample, _ = factor.symbols_of(store, [contracts[0]], minutes=5)
+        frame = factor.values(lambda close: close, ["close"], {}, sample)
+        days = frame["day"].to_list()
+        labeled = factor._attach_forward_returns(frame, [1], "close", {day: i for i, day in enumerate(days)}, True)
+        returns = dict(labeled.select("day", "ahead1").iter_rows())
+        self.assertIsNone(returns[f"{DAYS[0]} 09:10"])
+        self.assertGreater(returns[f"{DAYS[0]} 09:20"], 0)
 
         async def scenario():
             service = Service("lab", self.directory, Log())
@@ -1020,6 +1097,7 @@ class Repository(unittest.TestCase):
             self.assertGreater(res.horizons[0].days, 10)
             self.assertTrue(any(" " in d.trading_day for d in res.days))
             self.assertTrue(res.HasField("autocorr"))
+            self.assertIn("missing or incomplete 5m bars", next(row.reason for row in res.skipped if row.symbol == contracts[0]))
 
         asyncio.run(scenario())
 

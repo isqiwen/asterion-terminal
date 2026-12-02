@@ -279,6 +279,16 @@ def warmup(engine, strategy, symbols: dict, contracts: list) -> Context:
     return context
 
 
+def apply_targets(engine, mode, wanted, units, config):
+    if mode == "weights" and wanted:
+        engine.weights({units[s]: raw(quantize_weight(w)) for s, w in wanted.items()},
+                       raw(config.max_gross_weight), raw(config.max_net_weight),
+                       raw(config.max_margin_ratio), raw(config.min_rebalance_weight))
+    else:
+        for symbol, lots in wanted.items():
+            engine.want(units[symbol], lots * R)
+
+
 def replay(
     engine,
     strategy,
@@ -304,19 +314,7 @@ def replay(
             for unit in symbols:
                 engine.want(unit, None)
             continue
-        if context.mode == "weights" and wanted:
-            # Weights are sized once, when given, at the closes of that time.
-            wanted = engine.weights(
-                {units[symbol]: raw(quantize_weight(weight)) for symbol, weight in wanted.items()},
-                raw(config.max_gross_weight),
-                raw(config.max_net_weight),
-                raw(config.max_margin_ratio),
-                raw(config.min_rebalance_weight),
-            )
-        else:
-            wanted = {units[symbol]: lots * R for symbol, lots in wanted.items()}
-        for unit, quantity in wanted.items():
-            engine.want(unit, quantity)
+        apply_targets(engine, context.mode, wanted, units, config)
         # Lots stand: each bar places what is left of them again at its close.
         engine.decide()
     return context
@@ -738,7 +736,7 @@ def run(directory: Path, identity: str, config: Config, started=lambda: None, *,
         )
         symbols = {engine.unit(index): symbol for symbol, index in first.items()}
         tracker = (
-            diagnostics.ComponentTracker(strategy, rolls(contracts))
+            diagnostics.ComponentTracker(strategy, contracts)
             if isinstance(strategy, CombinedStrategy)
             else None
         )

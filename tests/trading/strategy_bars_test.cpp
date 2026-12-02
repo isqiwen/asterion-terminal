@@ -1,10 +1,35 @@
 #include "strategy_bars.hpp"
+#include "dominant_series.hpp"
 #include <asterion/futures/intraday_bars.hpp>
 #include <gtest/gtest.h>
 
 using namespace asterion;
 using namespace asterion::trading;
 namespace wire = ::strategy;
+
+TEST(StrategyBars, DominantMonthsWaitForTheCountersPreviousDayInterest)
+{
+    LiveSeries series;
+    series.symbol = "SHFE/rb";
+    series.candidates = {{"SHFE", "rb2605"}, {"SHFE", "rb2610"}, {"SHFE", "rb2701"}};
+    series.history.resize(3);
+    const std::string day = "2026-03-09";
+    series.history[0]["2026-03-02"].prev_open_interest = Decimal::from_integer(9000);
+    EXPECT_FALSE(most_held_month(series, day, 0));
+    series.history[0][day].prev_open_interest = Decimal::from_integer(700);
+    series.history[1][day].prev_open_interest = Decimal::from_integer(200);
+    EXPECT_FALSE(most_held_month(series, day, 0));
+    EXPECT_TRUE(awaited_series_contracts({}, {series}, day).contains("SHFE/rb2701"));
+    wire::Decision decision;
+    decision.set_ready(true);
+    decision.add_targets()->set_lots(2);
+    EXPECT_FALSE(roll_decision_for_live_day({series}, nullptr, {}, decision).empty());
+    EXPECT_FALSE(decision.ready());
+    EXPECT_EQ(decision.targets_size(), 0);
+    series.history[2][day].prev_open_interest = Decimal::from_integer(400);
+    EXPECT_EQ(most_held_month(series, day, 0), 0U);
+    EXPECT_EQ(most_held_month(series, day, 1), 2U);
+}
 
 namespace {
 
@@ -73,12 +98,17 @@ TEST(StrategyBars, DailyWindowStartsAtObservedTradingDayTransition)
 {
     StrategyBars bars(configuration(::common::PERIOD_DAY), start);
     EXPECT_TRUE(bars.observe(tick(start, 500)).empty());
-    EXPECT_TRUE(bars.observe(tick(start + 86400000, 2, "101", "20260929")).empty());
+    auto open = tick(start + 86400000, 2, "101", "20260929");
+    open.open_interest_change = Decimal::from_integer(200);
+    open.previous_settlement = Decimal::from_integer(98);
+    EXPECT_TRUE(bars.observe(open).empty());
     EXPECT_TRUE(bars.observe(tick(start + 86460000, 7, "103", "20260929")).empty());
     const auto closed = bars.observe(tick(start + 172800000, 1, "102", "20260930"));
     ASSERT_EQ(closed.size(), 1);
     const auto& bar = closed[0].bars(0);
     EXPECT_EQ(bar.trading_day(), "2026-09-29");
+    EXPECT_EQ(bar.previous_open_interest().text(), "800");
+    EXPECT_EQ(bar.previous_settlement().text(), "98");
     // 15:00 Beijing, as a backtest labels the day.
     EXPECT_EQ(
         bar.end_ms(),

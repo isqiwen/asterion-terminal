@@ -829,7 +829,7 @@ test("FactorResultView localizes skipped symbol diagnostics and links acquirable
       })}
     />,
   );
-  fireEvent.click(screen.getByRole("button", { name: "未参与（1）" }));
+  fireEvent.click(screen.getByRole("button", { name: "样本排除（1）" }));
   const skippedText = screen.getByText(/被换下的月份从换月日起再没有 K 线/);
   expect(skippedText.textContent).toContain("SHFE/wr/2023-10 from 2023-10-16");
   expect(skippedText.getAttribute("title")).toContain("the outgoing month has no bars");

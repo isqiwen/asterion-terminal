@@ -23,7 +23,6 @@ FactorResult to standard output:
 
     python3 -I -B -c "...; from asterion_lab.factor import main; main()" <lab-directory>
 """
-from bisect import bisect_left
 import datetime
 from decimal import Decimal
 import functools
@@ -37,7 +36,7 @@ import polars as pl
 
 from asterion_lab import repository, statistics as lab_stats
 from asterion_lab.backtest import Config
-from asterion_lab.data import BEIJING, COSTS, Data, R, prepare
+from asterion_lab.data import BEIJING, COSTS, Data, R, prepare, spans
 from asterion_lab.warehouse_client import Dataset
 from asterion_strategy import (
     FIELDS,
@@ -68,10 +67,8 @@ def period_minutes(period: int) -> int:
     return mapping[period]
 
 
-def symbols_of(data: Data, symbols, prepared: dict | None = None, minutes: int = 0) -> tuple:
-    """The symbols to evaluate: an exchange stands for each of its products
-    with bars in the range. Multi-symbol pools skip products that cannot form a
-    series and record why; a single explicit symbol reports its error directly."""
+def symbols_of(data: Data, symbols, minutes: int = 0, *, keep_raw_prices=True) -> tuple:
+    """Build bars for the historical universe and record excluded samples by symbol."""
     candidates = []
     with data.warehouse:
         counts = {}
@@ -89,25 +86,43 @@ def symbols_of(data: Data, symbols, prepared: dict | None = None, minutes: int =
             if "/" in symbol:
                 candidates.append(symbol)
                 continue
-            data.check_stored(symbol)
+            data.check_stored(symbol, allow_gaps=True)
             for product in data.load_exchange(symbol):
                 candidates.append(f"{symbol}/{product}")
         if len(set(candidates)) != len(candidates):
             raise ValueError("a symbol is given twice")
         single_explicit = len(symbols) == 1 and "/" in symbols[0]
-        chosen, skipped = [], []
+        chosen, skipped = {}, []
         for name in candidates:
+            exclusions = []
+            lives = data.contract_lives(name.split("/")[0])
+            intervals = [(first, last) for contract, rows in lives.items()
+                         if contract == name or contract.startswith(name + "/") for first, last in rows if first and last]
             try:
-                ready = prepare(data, config(data, (name,), minutes), leading_only=True)
+                if intervals:
+                    listed = min(first for first, _ in intervals).isoformat()
+                    delisted = max(last for _, last in intervals).isoformat()
+                    if listed > data.begin:
+                        exclusions.append(f"{name} first listed on {listed}")
+                    if delisted < data.end:
+                        exclusions.append(f"{name} delisted on {delisted}")
+                    if listed > data.end or delisted < data.begin:
+                        raise ValueError(exclusions[0])
+                columns = bars(data, name, minutes=minutes, keep_raw_prices=keep_raw_prices,
+                               sample_exclusions=exclusions)
+                if not columns["day"]:
+                    if single_explicit and exclusions:
+                        raise ValueError("; ".join(dict.fromkeys(exclusions)))
+                    raise ValueError(f"no priced bars of {name} in the requested range")
             except ValueError as error:
                 if single_explicit:
                     raise
-                skipped.append((name, str(error)))
-                continue
-            if prepared is not None:
-                prepared[name] = ready
-            chosen.append(name)
-    return tuple(chosen), skipped
+                exclusions.append(str(error))
+            else:
+                chosen[name] = columns
+            if exclusions:
+                skipped.append((name, "; ".join(dict.fromkeys(exclusions))))
+    return chosen, skipped
 
 
 def config(data: Data, symbols, minutes: int = 0) -> Config:
@@ -154,22 +169,35 @@ def bars(
     minutes: int = 0,
     *,
     keep_raw_prices: bool = True,
+    sample_exclusions: list | None = None,
 ) -> dict:
     """A symbol's bars as a strategy sees them: its timestamps and an array of each
     field. Builds leading segments directly from columnar arrays without eager per-roll
     deep copies, matching Context.observe without running a trading Replay."""
-    contracts, series, _ = prepared or prepare(data, config(data, (symbol,), minutes), leading_only=True)
+    if sample_exclusions is None:
+        sample_exclusions = []
+    contracts, series, _ = prepared or prepare(data, config(data, (symbol,), minutes), leading_only=True,
+                                               sample_exclusions=sample_exclusions)
     schedule = series[0] if series else [("", 0)]
+    calendar = sorted(d for d, opened in data.calendar(symbol.split("/")[0]).items() if opened)
+    gap_ends = []
     active = []
     for k, (seg_begin, c_idx) in enumerate(schedule):
         next_begin = schedule[k + 1][0] if k + 1 < len(schedule) else ""
         entry = contracts[c_idx]
+        gaps = {d: ends for d, ends in (entry.get("minute_gaps") or {}).items()
+                if d >= seg_begin and (not next_begin or d < next_begin)}
+        if gaps:
+            count = sum(map(len, gaps.values()))
+            sample_exclusions.append(f"{count} missing or incomplete {minutes}m bars of {entry['symbol']} on {spans(sorted(gaps), calendar)}")
+            gap_ends.extend(end * 1_000_000 for ends in gaps.values() for end in ends)
         if dict.__contains__(entry, "bars_columns") and dict.__contains__(entry, "oi_column"):
             bcols = dict.__getitem__(entry, "bars_columns")
             if len(bcols) == 8:
                 day_list, bar_day_idx, ts_ns, op, hi, lo, cl, vo = bcols
                 day_keep = np.array(
-                    [(not seg_begin or d >= seg_begin) and (not next_begin or d < next_begin) for d in day_list],
+                    [(not seg_begin or d >= seg_begin) and (not next_begin or d < next_begin)
+                     and d not in entry.get("unavailable_days", ()) for d in day_list],
                     dtype=bool,
                 )
                 idx = np.flatnonzero(day_keep[bar_day_idx])
@@ -186,15 +214,28 @@ def bars(
             active.append((False, entry, seg_bars, len(seg_bars)))
 
     total = sum(seg_len for *_, seg_len in active)
+    gap_ends = np.array(sorted(gap_ends), dtype=np.int64)
+    bar_index = np.arange(total)
     cols = {field: np.full(total, np.nan, dtype=float) for field in FIELDS}
     days: list[str] = []
+    trading_days: list[str] = []
     roll_steps: list[tuple[int, int, float]] = []
     start, offset, prev_contract, seg_ratio = 0, 0, None, 1.0
+    segment_of = {contracts[c]["symbol"]: i for i, (_, c) in enumerate(schedule)}
+    return_open, return_close = np.empty(total), np.empty(total)
+    return_group = np.zeros(total, dtype=np.int32)
+    scale, group = 1.0, 0
     inv_r = 1.0 / R
     for is_col, entry, seg_data, seg_len in active:
         if offset and entry["symbol"] != prev_contract:
             roll_steps.append((start, offset, seg_ratio))
-            seg_ratio = float(entry["roll_ratio"])
+            prev, current = segment_of[prev_contract], segment_of[entry["symbol"]]
+            seg_ratio = math.prod(float(contracts[c]["roll_ratio"]) for _, c in schedule[prev + 1:current + 1])
+            handover = entry.get("handover_open_ratio")
+            if handover and current == prev + 1:
+                scale /= handover
+            else:
+                scale, group = 1.0, group + 1
             start = offset
         prev_contract = entry["symbol"]
         end = offset + seg_len
@@ -203,6 +244,9 @@ def bars(
             day_list, bar_day_idx, ts_ns, op, hi, lo, cl, vo = dict.__getitem__(entry, "bars_columns")
             if minutes:
                 days.extend(_format_beijing_minutes(ts_ns[sl]))
+                trading_days.extend(day_list[i] for i in bar_day_idx[sl].tolist())
+                if gap_ends.size:
+                    bar_index[offset:end] += gap_ends.searchsorted(ts_ns[sl])
             else:
                 days.extend(day_list[i] for i in bar_day_idx[sl].tolist())
             cols["open"][offset:end] = op[sl] * inv_r
@@ -229,6 +273,9 @@ def bars(
                     datetime.datetime.fromtimestamp(bar[1] / 10**9, BEIJING).strftime("%Y-%m-%d %H:%M")
                     for bar in seg_bars
                 )
+                trading_days.extend(bar[0] for bar in seg_bars)
+                if gap_ends.size:
+                    bar_index[offset:end] += gap_ends.searchsorted([bar[1] for bar in seg_bars])
             else:
                 days.extend(bar[0] for bar in seg_bars)
             cols["open"][offset:end] = np.fromiter((bar[2] for bar in seg_bars), float, seg_len) * inv_r
@@ -254,6 +301,9 @@ def bars(
                         cols[name][offset:end] = np.fromiter(
                             (math.nan if row is None else row[idx] for row in pit_rows), float, seg_len
                         )
+        return_open[offset:end] = cols["open"][offset:end] * scale
+        return_close[offset:end] = cols["close"][offset:end] * scale
+        return_group[offset:end] = group
         offset = end
 
     if offset > start or not roll_steps:
@@ -268,7 +318,14 @@ def bars(
             cols[field][:seg_start] *= ratio
 
     snapshot = {field: _readonly(cols[field]) for field in FIELDS}
-    out = {"day": days, "roll_steps": roll_steps, **snapshot}
+    session_index = {d: i for i, d in enumerate(calendar)}
+    trading_days = trading_days if minutes else days
+    sessions = np.array([session_index[d] for d in trading_days], dtype=np.int32)
+    if minutes and total > 1:
+        bar_index[1:] += np.cumsum(np.maximum(np.diff(sessions) - 1, 0))
+    out = {"day": days, "trading_day": trading_days, "session_index": sessions, "bar": bar_index,
+           "roll_steps": roll_steps, "return_open": return_open, "return_close": return_close,
+           "return_group": return_group, **snapshot}
     if raw_prices is not None:
         out["_raw_prices"] = raw_prices
     return out
@@ -328,12 +385,13 @@ def values(function, inputs, settings, symbols: dict) -> pl.DataFrame:
                         f"the factor gave {part.shape} values for the {seg_end} bars of {symbol}")
                 parts.append(part[seg_start:seg_end].copy())
             result = np.concatenate(parts) if parts else np.empty(0, dtype=float)
-        opening = columns["open"] if "open" in columns else columns["close"]
+        opening = columns.get("return_open", columns.get("open", columns["close"]))
         vol = columns["volume"] if "volume" in columns else np.full(count, np.nan)
         oi = columns["open_interest"] if "open_interest" in columns else np.full(count, np.nan)
         frames.append(pl.DataFrame({
-            "symbol": [symbol] * count, "day": columns["day"], "bar": np.arange(count),
-            "open": opening, "close": columns["close"], "volume": vol,
+            "symbol": [symbol] * count, "day": columns["day"], "bar": columns["bar"] if "bar" in columns else np.arange(count),
+            **{name: columns[name] for name in ("trading_day", "session_index", "return_group") if name in columns},
+            "open": opening, "close": columns.get("return_close", columns["close"]), "volume": vol,
             "open_interest": oi, "value": result}))
     return pl.concat(frames).with_columns(
         pl.when(pl.col("value").is_finite()).then(pl.col("value")).otherwise(None))
@@ -544,85 +602,60 @@ def _attach_forward_returns(
     ordered = frame.sort("symbol", "day").with_columns(
         pl.col("day").replace_strict(day_to_idx, return_dtype=pl.Int32).alias("day_index")
     )
+    if "trading_day" not in ordered.columns:
+        ordered = ordered.with_columns(pl.col("day").alias("trading_day"))
+    if "session_index" in ordered.columns:
+        calendar = pl.col("session_index")
+    else:
+        sessions = sorted(set(ordered["trading_day"]))
+        calendar = pl.col("trading_day").replace_strict({d: i for i, d in enumerate(sessions)}, return_dtype=pl.Int32)
+    ordered = ordered.with_columns(calendar.alias("_cal_idx"))
+    if "return_group" not in ordered.columns:
+        ordered = ordered.with_columns(pl.lit(0).alias("return_group"))
+
+    opening = return_mode == "open"
+    price = "open" if opening else "close"
+    if price not in ordered.columns:
+        raise ValueError("open-to-open return evaluation requires open prices")
     if is_intraday:
-        cal_dates = sorted({d[:10] for d in day_to_idx})
-        cal_map = {d: i for i, d in enumerate(cal_dates)}
-        ordered = ordered.with_columns(
-            pl.col("day").str.slice(0, 10).replace_strict(cal_map, return_dtype=pl.Int32).alias("_cal_idx")
-        )
-        if return_mode == "open":
-            if "open" not in ordered.columns:
-                raise ValueError("open-to-open return evaluation requires open prices")
-            entry_open = pl.col("open").shift(-1).over("symbol")
-            entry_cal = pl.col("_cal_idx").shift(-1).over("symbol")
-            entry_ok = (entry_open > 0) & entry_open.is_finite() & ((entry_cal - pl.col("_cal_idx")) <= 1)
-            exprs = []
-            for h in horizons:
-                exit_open = pl.col("open").shift(-(h + 1)).over("symbol")
-                exit_cal = pl.col("_cal_idx").shift(-(h + 1)).over("symbol")
-                exit_d = pl.col("day_index").shift(-(h + 1)).over("symbol")
-                ok = entry_ok & exit_open.is_finite() & ((exit_cal - entry_cal) <= h)
-                exprs.extend([
-                    pl.when(ok).then(exit_open / entry_open - 1).otherwise(None).alias(f"ahead{h}"),
-                    pl.when(ok).then(exit_d).otherwise(None).alias(f"_exit{h}"),
-                ])
-            return ordered.with_columns(exprs)
+        def ahead(column, n):
+            return pl.col(column).shift(-n).over("symbol")
+
+        entry = ahead(price, int(opening))
+        entry_cal = ahead("_cal_idx", int(opening))
+        entry_group = ahead("return_group", int(opening))
         exprs = []
         for h in horizons:
-            fut_close = pl.col("close").shift(-h).over("symbol")
-            exit_cal = pl.col("_cal_idx").shift(-h).over("symbol")
-            exit_d = pl.col("day_index").shift(-h).over("symbol")
-            ok = fut_close.is_finite() & (pl.col("close") > 0) & ((exit_cal - pl.col("_cal_idx")) <= h)
+            n = h + int(opening)
+            exit_price = ahead(price, n)
+            valid = ((entry > 0) & (exit_price > 0) & exit_price.is_finite()
+                     & (ahead("bar", n) - pl.col("bar") == n)
+                     & (entry_cal - pl.col("_cal_idx") <= 1)
+                     & (ahead("_cal_idx", n) - entry_cal <= h)
+                     & (entry_group == ahead("return_group", n)))
             exprs.extend([
-                pl.when(ok).then(fut_close / pl.col("close") - 1).otherwise(None).alias(f"ahead{h}"),
-                pl.when(ok).then(exit_d).otherwise(None).alias(f"_exit{h}"),
+                pl.when(valid).then(exit_price / entry - 1).otherwise(None).alias(f"ahead{h}"),
+                ahead("day_index", n).alias(f"_exit{h}"),
+                ahead("trading_day", n).alias(f"_exit_day{h}"),
             ])
         return ordered.with_columns(exprs)
 
-    if return_mode == "open":
-        if "open" not in ordered.columns:
-            raise ValueError("open-to-open return evaluation requires open prices")
-        opens = ordered.select("symbol", "day_index", pl.col("open").alias("ref_open"))
-        ordered = ordered.join(
-            opens.with_columns((pl.col("day_index") - 1).alias("day_index")).rename({"ref_open": "entry_open"}),
-            on=["symbol", "day_index"],
-            how="left",
-        )
-        for h in horizons:
-            ordered = (
-                ordered.join(
-                    opens.with_columns((pl.col("day_index") - h - 1).alias("day_index")).rename(
-                        {"ref_open": "exit_open"}
-                    ),
-                    on=["symbol", "day_index"],
-                    how="left",
-                )
-                .with_columns(
-                    pl.when((pl.col("entry_open") > 0) & pl.col("exit_open").is_finite())
-                    .then(pl.col("exit_open") / pl.col("entry_open") - 1)
-                    .otherwise(None)
-                    .alias(f"ahead{h}"),
-                    (pl.col("day_index") + h + 1).alias(f"_exit{h}"),
-                )
-                .drop("exit_open")
-            )
-        return ordered.drop("entry_open")
-
-    future = ordered.select("symbol", "day_index", pl.col("close").alias("future_close"))
+    prices = ordered.select("symbol", "_cal_idx", price, "return_group", "day_index", "trading_day")
+    if opening:
+        ordered = ordered.join(prices.select("symbol", pl.col("_cal_idx") - 1,
+            pl.col(price).alias("_entry"), pl.col("return_group").alias("_entry_group")),
+            on=["symbol", "_cal_idx"], how="left")
+    entry = pl.col("_entry" if opening else price)
+    entry_group = pl.col("_entry_group" if opening else "return_group")
     for h in horizons:
-        ordered = (
-            ordered.join(
-                future.with_columns((pl.col("day_index") - h).alias("day_index")),
-                on=["symbol", "day_index"],
-                how="left",
-            )
-            .with_columns(
-                (pl.col("future_close") / pl.col("close") - 1).alias(f"ahead{h}"),
-                (pl.col("day_index") + h).alias(f"_exit{h}"),
-            )
-            .drop("future_close")
-        )
-    return ordered
+        n = h + int(opening)
+        ordered = ordered.join(prices.select("symbol", pl.col("_cal_idx") - n, pl.col(price).alias("_future"),
+            pl.col("return_group").alias("_future_group"), pl.col("day_index").alias(f"_exit{h}"),
+            pl.col("trading_day").alias(f"_exit_day{h}")), on=["symbol", "_cal_idx"], how="left")
+        valid = (entry > 0) & (pl.col("_future") > 0) & (entry_group == pl.col("_future_group"))
+        ordered = ordered.with_columns(pl.when(valid).then(pl.col("_future") / entry - 1)
+                                      .otherwise(None).alias(f"ahead{h}")).drop("_future", "_future_group")
+    return ordered.drop("_entry", "_entry_group") if opening else ordered
 
 
 def combine_factors(frames: list, method: str, horizon: int, standardize: str = "",
@@ -635,7 +668,7 @@ def combine_factors(frames: list, method: str, horizon: int, standardize: str = 
     norm = standardize if standardize in ("zscore", "rank") else "zscore"
     std_frames = [standardize_frame(f, norm) for f in frames]
     k = len(std_frames)
-    meta_cols = [c for c in ("symbol", "day", "bar", "open", "close", "volume", "open_interest")
+    meta_cols = [c for c in ("symbol", "day", "trading_day", "session_index", "return_group", "bar", "open", "close", "volume", "open_interest")
                  if c in std_frames[0].columns]
     base = std_frames[0].select(*meta_cols, pl.col("value").alias("v0"))
     for idx in range(1, k):
@@ -720,13 +753,12 @@ def evaluate(frame: pl.DataFrame, horizons: list, groups: int, holdout_day: str 
     if not math.isfinite(cost_bps) or cost_bps < 0:
         raise ValueError("cost_bps must be a non-negative finite number")
     days = sorted(set(frame["day"]))
-    split = None
+    is_intraday = bool(days and " " in days[0])
     if holdout_day:
-        split = bisect_left(days, holdout_day)
-        if not 0 < split < len(days):
+        sessions = frame["trading_day"] if is_intraday else frame["day"]
+        if not len(sessions) or not sessions.min() < holdout_day <= sessions.max():
             raise ValueError("the holdout day leaves no days before it or after it")
     index = {day: i for i, day in enumerate(days)}
-    is_intraday = bool(days and " " in days[0])
     all_horizons = sorted({1, *horizons})
     frame = _attach_forward_returns(frame, all_horizons, return_mode, index, is_intraday)
     if vol_adjust:
@@ -774,13 +806,9 @@ def evaluate(frame: pl.DataFrame, horizons: list, groups: int, holdout_day: str 
                 if v is not None and math.isfinite(float(v))
             }
         summary.append(statistics(h, ic, lin_ic))
-        if split is not None:
-            dev_rows = ranked.filter(
-                (pl.col("day_index") < split)
-                & pl.col(f"_exit{h}").is_not_null()
-                & (pl.col(f"_exit{h}") < split)
-            )
-            out_rows = ranked.filter(pl.col("day_index") >= split)
+        if holdout_day:
+            dev_rows = ranked.filter((pl.col("trading_day") < holdout_day) & (pl.col(f"_exit_day{h}") < holdout_day))
+            out_rows = ranked.filter(pl.col("trading_day") >= holdout_day)
             dev_daily = _agg_ic(dev_rows, h)
             out_daily = _agg_ic(out_rows, h)
             dev_summary.append(statistics(h, dev_daily["ic"].to_numpy(), dev_daily["linear_ic"].to_numpy()))
@@ -1009,35 +1037,24 @@ def run(directory: Path, admitted, reply, *, cache: dict | None = None):
         minutes,
     )
     if cache is not None and cache.get("key") == cache_key:
-        symbols, skipped, symbol_bars = cache["value"]
+        symbol_bars, skipped = cache["value"]
     else:
         data = Data(Dataset(directory), request.first_day, request.last_day,
                     version=admitted.pinned.dataset_version)
-        prepared = {}
-        symbols, skipped = symbols_of(data, list(request.symbols), prepared, minutes=minutes)
-        if not symbols:
-            if skipped:
-                raise ValueError(skipped[0][1])
-            kind = f"{minutes}m" if minutes else "daily"
-            raise ValueError(f"no symbol has {kind} bars in the range")
         keep_raw = cache is not None or (
             _needs_raw_prices(function, inputs)
             or any(_needs_raw_prices(fn, inp) for _, fn, inp, _ in extras)
             or any(_needs_raw_prices(fn, inp) for _, fn, inp, _ in controls)
         )
-        symbol_bars = {
-            symbol: bars(
-                data,
-                symbol,
-                prepared.pop(symbol),
-                minutes=minutes,
-                keep_raw_prices=keep_raw,
-            )
-            for symbol in symbols
-        }
+        symbol_bars, skipped = symbols_of(data, list(request.symbols), minutes, keep_raw_prices=keep_raw)
+        if not symbol_bars:
+            if skipped:
+                raise ValueError(skipped[0][1])
+            kind = f"{minutes}m" if minutes else "daily"
+            raise ValueError(f"no symbol has {kind} bars in the range")
         if cache is not None:
             cache["key"] = cache_key
-            cache["value"] = (symbols, skipped, symbol_bars)
+            cache["value"] = (symbol_bars, skipped)
     primary = filter_liquidity(
         values(function, inputs, settings, symbol_bars),
         request.min_volume,
@@ -1091,7 +1108,7 @@ def run(directory: Path, admitted, reply, *, cache: dict | None = None):
         cost_bps=request.cost_bps,
     )
     reply.pinned.CopyFrom(admitted.pinned)
-    reply.symbols.extend(symbols)
+    reply.symbols.extend(symbol_bars)
     for symbol, reason in skipped:
         reply.skipped.add(symbol=symbol, reason=reason)
     def fill_horizons(target, rows):

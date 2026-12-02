@@ -1,4 +1,5 @@
 #include "trading/live_session_fixture.hpp"
+#include "strategy_local_bars.hpp"
 
 using namespace asterion;
 using namespace asterion::test::live;
@@ -874,4 +875,46 @@ TEST_F(StrategyExecution, ReadOnlyManualReceiptsRecoverIndividualLegsWithoutBrok
     wrong.mutable_leg()->set_request_id("another.request");
     EXPECT_THROW(recovered.order_receipts(wrong), Error);
     EXPECT_EQ(exchange.call<int (*)()>("asterion_fake_catalog_side_effects"), effects);
+}
+
+TEST(LocalStrategyWarmup, DominantMonthsUseTheRecordedPreviousInterestAndSettlement)
+{
+    Directory directory;
+    sqlite::Database db(directory.path / "bars.sqlite");
+    db.execute(
+        "CREATE TABLE bars(period INTEGER, end_ms INTEGER, exchange TEXT, symbol TEXT, bar BLOB, PRIMARY KEY(period,end_ms,exchange,symbol))");
+    ::strategy::Instance config;
+    config.set_period(::common::PERIOD_DAY);
+    auto* series = config.add_series();
+    series->set_exchange("SHFE");
+    series->set_product("rb");
+    for (const auto* month : {"05", "10"}) {
+        auto* entry = series->add_contracts();
+        entry->mutable_instrument()->set_exchange("SHFE");
+        entry->mutable_instrument()->set_symbol(std::string("rb26") + month);
+        entry->set_delivery_month(std::string("2026-") + month);
+    }
+    std::map<std::tuple<int, std::string, std::string>, std::uint64_t> writes;
+    const char* days[] = {"2026-03-06", "2026-03-09", "2026-03-10"};
+    for (int d = 0; d < 3; ++d) {
+        ::strategy::Bars batch;
+        for (int c = 0; c < 2; ++c) {
+            auto* bar = batch.add_bars();
+            *bar->mutable_instrument() = series->contracts(c).instrument();
+            bar->set_trading_day(days[d]);
+            bar->set_end_ms(1000 + d);
+            bar->mutable_close()->set_text(c ? "1500" : "200");
+            bar->mutable_open_interest()->set_text(c ? "2000" : "100");
+            if (d) {
+                bar->mutable_previous_open_interest()->set_text(c == d - 1 ? "800" : "300");
+                bar->mutable_previous_settlement()->set_text(c ? "120" : "100");
+            }
+        }
+        asterion::trading::store_local_bars(db, writes, config.period(), batch);
+    }
+    const auto bars = asterion::trading::load_local_bars(db, config, false);
+    ASSERT_EQ(bars.size(), 2U);
+    EXPECT_EQ(bars[0].bars(0).instrument().symbol(), "rb2605");
+    EXPECT_EQ(bars[1].bars(0).instrument().symbol(), "rb2610");
+    EXPECT_EQ(Decimal::parse(bars[1].bars(0).roll_ratio().text()), Decimal::parse("1.2"));
 }

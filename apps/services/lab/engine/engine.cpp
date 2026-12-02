@@ -5,7 +5,6 @@
 #include <asterion/futures/order_limits.hpp>
 #include <asterion/futures/performance.hpp>
 #include <asterion/futures/trading_days.hpp>
-#include <asterion/futures/portfolio_targets.hpp>
 #include <asterion/futures/replay.hpp>
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
@@ -15,6 +14,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <unordered_map>
 #include <vector>
 
 namespace py = pybind11;
@@ -465,74 +465,22 @@ public:
         replay_->decide();
     }
 
-    // Weights of equity by unit as whole lots, toward zero: each unit at the
-    // last close of the month it trades now. Weights beyond the run's gross or
-    // net budget are refused.
-    std::map<std::size_t, std::int64_t> weights(
+    void weights(
         const std::map<std::size_t, std::int64_t>& wanted,
         std::int64_t gross,
         std::int64_t net,
-        std::int64_t max_margin_ratio = 0,
-        std::int64_t min_rebalance_weight = 0)
+        std::int64_t margin_limit,
+        std::int64_t min_rebalance)
     {
-        const auto& execution = replay_->execution();
-        const auto& account = execution.account();
-        std::vector<std::optional<Replay::Bar>> latest_by_unit(replay_->units());
-        for (std::size_t c = 0; c < account.contracts().size(); ++c) {
-            if (const auto& bar = replay_->last(c); bar && bar->leading) {
-                auto& slot = latest_by_unit[bar->unit];
-                if (!slot || bar->index > slot->index)
-                    slot = bar;
-            }
-        }
-        std::unordered_map<std::size_t, Decimal> held_by_contract;
-        for (const auto& lot : account.positions()) {
-            auto& qty = held_by_contract[account.contract_index(lot.instrument)];
-            qty = qty + (lot.side == Side::buy ? lot.quantity : Decimal{} - lot.quantity);
-        }
-        std::vector<WeightedContract> members;
-        std::vector<std::size_t> units;
-        members.reserve(wanted.size());
-        units.reserve(wanted.size());
-        for (const auto& [unit, weight] : wanted) {
-            const auto& latest = unit < latest_by_unit.size() ? latest_by_unit[unit] : std::nullopt;
-            if (!latest)
-                throw std::invalid_argument("a weighted symbol has had no bar yet");
-            const auto& contract_terms = execution.contract(latest->contract).terms;
-            const auto& terms = contract_terms.instrument;
-            const auto& costs = account.contracts().at(latest->contract).costs;
-            const auto margin_rate = weight < 0 ? costs.short_margin_rate : costs.margin_rate;
-            const auto found_held = held_by_contract.find(latest->contract);
-            const auto net_held =
-                found_held == held_by_contract.end() ? Decimal{} : found_held->second;
-            members.push_back(
-                {terms.id,
-                    Decimal::from_raw(weight),
-                    latest->bar.close,
-                    terms.multiplier,
-                    margin_rate,
-                    net_held});
-            units.push_back(unit);
-        }
-        const auto usable_equity =
-            std::min(account.balance(), account.balance() + account.unrealized());
-        const auto targets = fixed_weight_targets(
-            usable_equity,
-            members,
+        std::map<std::size_t, Decimal> weights;
+        for (const auto& [unit, value] : wanted)
+            weights[unit] = Decimal::from_raw(value);
+        replay_->weights(
+            weights,
             Decimal::from_raw(gross),
             Decimal::from_raw(net),
-            {},
-            Decimal::from_raw(max_margin_ratio),
-            Decimal::from_raw(min_rebalance_weight));
-        std::map<std::size_t, std::int64_t> result;
-        for (std::size_t m = 0; m < units.size(); ++m)
-            result.emplace(units[m], targets.members[m].quantity.raw());
-        return result;
-    }
-
-    void redecide()
-    {
-        replay_->redecide();
+            Decimal::from_raw(margin_limit),
+            Decimal::from_raw(min_rebalance));
     }
 
     void settle()
@@ -1179,7 +1127,6 @@ PYBIND11_MODULE(asterion_engine, module)
             py::arg("net"),
             py::arg("max_margin_ratio") = 0,
             py::arg("min_rebalance_weight") = 0)
-        .def("redecide", &Engine::redecide)
         .def("settle", &Engine::settle)
         .def("orders", &Engine::orders)
         .def("fills", &Engine::fills)

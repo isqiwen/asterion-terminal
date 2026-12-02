@@ -174,6 +174,11 @@ std::vector<wire::Bars> StrategyBars::observe(const MarketQuote& quote)
     bar.set_volume(bar.volume() + delta);
     if (quote.open_interest)
         put(bar.mutable_open_interest(), *quote.open_interest);
+    if (quote.open_interest && quote.open_interest_change)
+        put(bar.mutable_previous_open_interest(),
+            *quote.open_interest - *quote.open_interest_change);
+    if (quote.previous_settlement && *quote.previous_settlement > Decimal{})
+        put(bar.mutable_previous_settlement(), *quote.previous_settlement);
     current.source_ms = quote.source_ms;
     current.volume = quote.volume;
 

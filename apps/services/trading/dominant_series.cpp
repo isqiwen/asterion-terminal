@@ -3,22 +3,27 @@
 #include <asterion/protocol/common.hpp>
 #include <algorithm>
 #include <stdexcept>
+#include <tuple>
 
 namespace asterion::trading {
 namespace wire = ::strategy;
 
-std::optional<Decimal>
-prev_open_interest(const LiveSeries& series, std::size_t index, const std::string& day)
+LiveSeries make_live_series(
+    const wire::DominantSeries& configuration,
+    const std::map<InstrumentId, std::string>& expiries)
 {
-    const auto& map = series.history[index];
-    if (const auto today = map.find(day); today != map.end() && today->second.prev_open_interest)
-        return today->second.prev_open_interest;
-    auto before = map.lower_bound(day);
-    if (before != map.begin()) {
-        --before;
-        return before->second.open_interest;
+    LiveSeries series;
+    series.symbol = series_symbol(configuration);
+    for (const auto& entry : configuration.contracts()) {
+        const InstrumentId id{entry.instrument().exchange(), entry.instrument().symbol()};
+        series.candidates.push_back(id);
+        series.delivery_months.push_back(entry.delivery_month());
+        const auto exp = expiries.find(id);
+        series.expiry_days.push_back(exp == expiries.end() ? std::string{} : exp->second);
     }
-    return std::nullopt;
+    series.history.resize(series.candidates.size());
+    series.prev_bar_close.resize(series.candidates.size());
+    return series;
 }
 
 Decimal series_roll_ratio(const LiveSeries& series, std::size_t next, const std::string& day)
@@ -32,66 +37,20 @@ Decimal series_roll_ratio(const LiveSeries& series, std::size_t next, const std:
     return divide(settlement(next), settlement(series.active_index), Rounding::half_up);
 }
 
-std::optional<std::size_t> choose_dominant(
-    const LiveSeries& series,
-    const std::string& day,
-    bool had_history,
-    const wire::Bars* raw)
+std::optional<std::size_t>
+most_held_month(const LiveSeries& series, const std::string& day, std::size_t first)
 {
     std::optional<std::size_t> chosen;
-    Decimal best_oi;
-    for (std::size_t m = series.active_index; m < series.candidates.size(); ++m) {
+    Decimal highest;
+    for (std::size_t m = first; m < series.candidates.size(); ++m) {
         if (candidate_expiring(series.expiry_days, m, day))
             continue;
-        const bool active_today = series.history[m].contains(day)
-            || (raw && std::ranges::any_of(raw->bars(), [&](const auto& bar) {
-                   return bar.instrument().exchange() == series.candidates[m].venue
-                       && bar.instrument().symbol() == series.candidates[m].symbol;
-               }));
-        if (!active_today)
-            continue;
-        auto oi = prev_open_interest(series, m, day);
-        if (!oi && !had_history && series.history[m].contains(day))
-            oi = series.history[m].at(day).open_interest;
-        if (!oi)
-            continue;
-        if (!chosen || *oi > best_oi) {
+        const auto today = series.history[m].find(day);
+        if (today == series.history[m].end() || !today->second.prev_open_interest)
+            return std::nullopt;
+        if (!chosen || *today->second.prev_open_interest > highest) {
             chosen = m;
-            best_oi = *oi;
-        }
-    }
-    return chosen;
-}
-
-std::optional<std::size_t>
-choose_sub_dominant(const LiveSeries& series, const std::string& day, const wire::Bars* raw)
-{
-    auto is_active = [&](std::size_t m) {
-        return series.history[m].contains(day)
-            || (raw && std::ranges::any_of(raw->bars(), [&](const auto& bar) {
-                   return bar.instrument().exchange() == series.candidates[m].venue
-                       && bar.instrument().symbol() == series.candidates[m].symbol;
-               }));
-    };
-    bool any_prev = false;
-    for (std::size_t m = series.active_index + 1; m < series.candidates.size(); ++m)
-        if (is_active(m) && prev_open_interest(series, m, day)) {
-            any_prev = true;
-            break;
-        }
-    std::optional<std::size_t> chosen;
-    Decimal best_oi;
-    for (std::size_t m = series.active_index + 1; m < series.candidates.size(); ++m) {
-        if (!is_active(m))
-            continue;
-        auto oi = prev_open_interest(series, m, day);
-        if (!oi && !any_prev && series.history[m].contains(day))
-            oi = series.history[m].at(day).open_interest;
-        if (!oi)
-            continue;
-        if (!chosen || *oi > best_oi) {
-            chosen = m;
-            best_oi = *oi;
+            highest = *today->second.prev_open_interest;
         }
     }
     return chosen;
@@ -109,17 +68,19 @@ std::set<std::string> awaited_series_contracts(
         const auto& active = series.candidates[series.active_index];
         out.insert(active.venue + "/" + active.symbol);
         if (!day.empty()) {
-            if (const auto sub = choose_sub_dominant(series, day))
+            if (const auto sub = most_held_month(series, day, series.active_index + 1))
                 out.insert(series.candidates[*sub].venue + "/" + series.candidates[*sub].symbol);
         }
         if (!day.empty() && day > series.decided_day) {
-            const bool expiring = candidate_expiring(series.expiry_days, series.active_index, day);
-            const auto active_oi = prev_open_interest(series, series.active_index, day);
-            for (std::size_t m = series.active_index + 1; m < series.candidates.size(); ++m) {
-                const auto oi = prev_open_interest(series, m, day);
-                if (expiring || (oi && (!active_oi || *oi > *active_oi)))
+            for (std::size_t m = series.active_index; m < series.candidates.size(); ++m) {
+                const auto today = series.history[m].find(day);
+                if (!candidate_expiring(series.expiry_days, m, day)
+                    && (today == series.history[m].end() || !today->second.prev_open_interest))
                     out.insert(series.candidates[m].venue + "/" + series.candidates[m].symbol);
             }
+            if (const auto chosen = most_held_month(series, day, series.active_index))
+                out.insert(
+                    series.candidates[*chosen].venue + "/" + series.candidates[*chosen].symbol);
         }
     }
     return out;
@@ -158,11 +119,6 @@ void observe_series_quote(
                 awaited_changed = true;
             }
         }
-        if (observed.open_interest) {
-            if (!stats.prev_open_interest && stats.open_interest != observed.open_interest)
-                awaited_changed = true;
-            stats.open_interest = observed.open_interest;
-        }
     }
     if (matched && bars && awaited_changed) {
         last_awaited_day = day;
@@ -179,9 +135,6 @@ void record_series_step_bars(std::vector<LiveSeries>& live_series, const wire::B
             if (found != series.candidates.end()) {
                 series.active_index = static_cast<std::size_t>(found - series.candidates.begin());
                 series.decided_day = bar.trading_day();
-                auto& stats = series.history[series.active_index][bar.trading_day()];
-                if (bar.has_open_interest() && !bar.open_interest().text().empty())
-                    stats.open_interest = Decimal::parse(bar.open_interest().text());
                 if (bar.has_close() && !bar.close().text().empty()) {
                     const auto near_px = Decimal::parse(bar.close().text());
                     series.prev_bar_close[series.active_index] = near_px;
@@ -219,12 +172,11 @@ void record_series_step_bars(std::vector<LiveSeries>& live_series, const wire::B
 wire::Bars filter_and_roll_bars(
     const wire::Instance& instance,
     std::vector<LiveSeries>& live_series,
-    LiveSession* account,
-    const StrategyAuthorityPtr& authority,
-    StrategyBars* bars,
     const wire::Bars& raw,
-    const std::function<void(const std::string&)>& on_roll_event)
+    const std::function<void(std::size_t, const std::string&)>& on_roll)
 {
+    std::vector<std::tuple<std::size_t, std::string, std::size_t>> selections;
+    bool waiting = false;
     for (std::size_t s = 0; s < live_series.size(); ++s) {
         auto& series = live_series[s];
         std::string day;
@@ -235,28 +187,36 @@ wire::Bars filter_and_roll_bars(
                 && static_cast<std::size_t>(found - series.candidates.begin())
                     >= series.active_index) {
                 day = bar.trading_day();
-                break;
+                auto& stats =
+                    series
+                        .history[static_cast<std::size_t>(found - series.candidates.begin())][day];
+                if (bar.has_previous_open_interest())
+                    stats.prev_open_interest = Decimal::parse(bar.previous_open_interest().text());
+                if (bar.has_previous_settlement())
+                    stats.prev_settlement = Decimal::parse(bar.previous_settlement().text());
             }
         }
         if (day.empty() || day <= series.decided_day)
             continue;
-        const bool had_history = !series.decided_day.empty();
-        const auto chosen = choose_dominant(series, day, had_history, &raw);
-        if (chosen && *chosen > series.active_index) {
-            std::optional<Decimal> ratio;
-            if (had_history)
-                ratio = series_roll_ratio(series, *chosen, day);
-            account->roll_strategy_series(authority, s, series.candidates[*chosen]).get();
-            const auto old_symbol = series.candidates[series.active_index].symbol;
-            series.active_index = *chosen;
-            series.pending_roll_ratio = ratio;
-            bars->set_awaited(awaited_series_contracts(instance, live_series, day));
-            if (ratio)
-                on_roll_event(
-                    "rolled " + series.symbol + " from " + old_symbol + " to "
-                    + series.candidates[*chosen].symbol + " ratio=" + ratio->str());
-        }
+        const auto chosen = most_held_month(series, day, series.active_index);
+        if (!chosen)
+            waiting = true;
+        else
+            selections.emplace_back(s, day, *chosen);
+    }
+    if (waiting)
+        return {};
+    for (const auto& [s, day, chosen] : selections) {
+        auto& series = live_series[s];
+        if (chosen > series.active_index && !series.decided_day.empty())
+            series.pending_roll_ratio = series_roll_ratio(series, chosen, day);
         series.decided_day = day;
+        if (chosen == series.active_index)
+            continue;
+        const auto old = series.active_index;
+        series.active_index = chosen;
+        if (on_roll)
+            on_roll(s, series.candidates[old].symbol);
     }
     wire::Bars out;
     for (const auto& fixed : instance.instruments()) {
@@ -283,7 +243,8 @@ wire::Bars filter_and_roll_bars(
                             *series.prev_bar_close[series.active_index]))
                         *added->mutable_near_return() = protocol::decimal(*nr);
                 }
-                if (const auto sub = choose_sub_dominant(series, bar.trading_day(), &raw)) {
+                if (const auto sub =
+                        most_held_month(series, bar.trading_day(), series.active_index + 1)) {
                     const auto& far = series.candidates[*sub];
                     for (const auto& far_bar : raw.bars()) {
                         if (far_bar.instrument().exchange() == far.venue
@@ -324,12 +285,15 @@ wire::Bars filter_and_roll_bars(
     return out;
 }
 
-void roll_decision_for_live_day(
+std::string roll_decision_for_live_day(
     const std::vector<LiveSeries>& live_series,
     LiveSession* account,
     const StrategyAuthorityPtr& authority,
     wire::Decision& exec_decision)
 {
+    if (!exec_decision.ready())
+        return {};
+    std::vector<std::pair<std::size_t, std::size_t>> rolls;
     for (std::size_t s = 0; s < live_series.size(); ++s) {
         const auto& series = live_series[s];
         std::string live_day;
@@ -338,12 +302,22 @@ void roll_decision_for_live_day(
                 live_day = series.history[m].rbegin()->first;
         if (live_day.empty() || live_day <= series.decided_day)
             continue;
-        const auto chosen = choose_dominant(series, live_day, true);
-        if (!chosen || *chosen <= series.active_index)
-            continue;
+        const auto chosen = most_held_month(series, live_day, series.active_index);
+        if (!chosen) {
+            exec_decision.clear_targets();
+            exec_decision.set_ready(false);
+            return "target withheld: missing previous-day open interest for " + series.symbol
+                + " on " + live_day;
+        }
+        if (*chosen > series.active_index) {
+            (void)series_roll_ratio(series, *chosen, live_day);
+            rolls.emplace_back(s, *chosen);
+        }
+    }
+    for (const auto& [s, chosen] : rolls) {
+        const auto& series = live_series[s];
         const auto& from = series.candidates[series.active_index];
-        const auto& to = series.candidates[*chosen];
-        (void)series_roll_ratio(series, *chosen, live_day);
+        const auto& to = series.candidates[chosen];
         account->roll_strategy_series(authority, s, to).get();
         for (auto& target : *exec_decision.mutable_targets())
             if (target.instrument().exchange() == from.venue
@@ -352,6 +326,7 @@ void roll_decision_for_live_day(
                 target.mutable_instrument()->set_symbol(to.symbol);
             }
     }
+    return {};
 }
 
 } // namespace asterion::trading

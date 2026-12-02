@@ -54,6 +54,7 @@ class Dominant(unittest.TestCase):
         april = month("SHFE/cu/2026-04", ["70000", "70100", "70200", None, None, None],
                       [500, 500, 500, 0, 0, 0])
         june = month("SHFE/cu/2026-06", [str(72000 + 100 * d) for d in range(6)], [100] * 6)
+        april.delist_date, june.delist_date = DAYS[2], "2026-06-15"
         read = plan([april, june], traded=False)
         self.assertEqual(read.segments[1].begin, "2026-03-05")
         # June over April at the settlements of April's last day: 72200 / 70200.
@@ -76,6 +77,15 @@ class Dominant(unittest.TestCase):
                         [300, 400, 400, 450, 500, 550])
         with self.assertRaisesRegex(ValueError, "no bars from the roll day on"):
             plan([may, october], traded=True)
+
+    def test_missing_todays_settlement_cannot_change_which_contract_was_selected_before_open(self):
+        near = month("SHFE/rb/2026-05", ["100"] * 6, [800] * 6)
+        far = month("SHFE/rb/2026-10", ["120"] * 6, [400] * 6)
+        later = month("SHFE/rb/2027-01", ["130"] * 6, [200] * 6)
+        del near.settlement[DAYS[1]], far.settlement[DAYS[1]]
+        before = plan([near, far, later], traded=True, end=DAYS[1])
+        self.assertEqual([(s.begin, s.month) for s in before.segments], [(DAYS[1], 0)])
+        self.assertEqual(before.second[DAYS[1]], 1)
 
     def test_second_dominant_picks_most_held_later_month_and_roll_yield_sign(self):
         may = month("SHFE/rb/2026-05", ["3500"] * 6, [800, 700, 200, 100, 50, 20])

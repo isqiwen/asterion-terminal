@@ -19,21 +19,6 @@ protected:
         return decision;
     }
 
-    // Three lots wanted, one filled, then the batch expires: two lots are left.
-    void fill_one_of_three(LiveSession& session, asterion::trading::StrategyAuthorityPtr owner)
-    {
-        session.accept_target(owner, lots(3), {quote()}, steady_now(*clock) + 1500ms);
-        session.advance_target(owner).get();
-        exchange.call<void (*)(int, int)>("asterion_fake_trader_fill", 0, 1);
-        wait_for(session, [](const Json& s) {
-            return !s.at("orders").empty() && s.at("orders")[0].at("status") == "partially_filled";
-        });
-        progress(session, owner, [](const Json& s) {
-            return s.at("orders")[0].at("status") == "cancelled"
-                && s.at("positions_reconciled") == true;
-        });
-    }
-
     static ::strategy::Decision lots(std::int64_t quantity, std::uint64_t sequence = 1)
     {
         ::strategy::Decision decision;
@@ -104,6 +89,26 @@ protected:
                 return state;
             std::this_thread::sleep_for(test_clock ? 5ms : 20ms);
         }
+    }
+
+    // Three lots wanted, one filled, then the batch expires: two lots are left.
+    void fill_one_of_three(LiveSession& session, asterion::trading::StrategyAuthorityPtr owner)
+    {
+        session.accept_target(owner, lots(3), {quote()});
+        const auto accepted = progress(session, owner, resting(1));
+        ASSERT_EQ(accepted.at("orders").size(), 1U);
+        ASSERT_EQ(accepted.at("orders")[0].at("status"), "accepted");
+        exchange.call<void (*)(int, int)>("asterion_fake_trader_fill", 0, 1);
+        const auto partial = wait_for(session, [](const Json& s) {
+            return !s.at("orders").empty() && s.at("orders")[0].at("status") == "partially_filled";
+        });
+        ASSERT_EQ(partial.at("orders").at(0).at("status"), "partially_filled");
+        clock->advance(10s);
+        const auto cancelled = progress(session, owner, [](const Json& s) {
+            return s.at("orders")[0].at("status") == "cancelled"
+                && s.at("positions_reconciled") == true;
+        });
+        ASSERT_EQ(cancelled.at("orders").at(0).at("status"), "cancelled");
     }
 };
 

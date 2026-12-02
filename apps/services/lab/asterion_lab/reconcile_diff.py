@@ -179,21 +179,10 @@ def replay_backtest(
                 for unit in symbols:
                     engine.want(unit, None)
                 continue
-            if context.mode == "weights" and wanted:
-                sized = engine.weights(
-                    {units[s]: lab_data.raw(quantize_weight(w)) for s, w in wanted.items()},
-                    lab_data.raw(config.max_gross_weight),
-                    lab_data.raw(config.max_net_weight),
-                    lab_data.raw(config.max_margin_ratio),
-                    lab_data.raw(config.min_rebalance_weight),
-                )
-            else:
-                sized = {units[s]: lots * lab_data.R for s, lots in wanted.items()}
-            for unit, quantity in sized.items():
-                engine.want(unit, quantity)
+            backtest.apply_targets(engine, context.mode, wanted, units, config)
             engine.decide()
-            for bar in bars:
-                last_decision[units[bar.symbol]] = end_ms
+            for unit in symbols:
+                last_decision[unit] = end_ms
         positions = {}
         for c_idx, buy, today, raw_qty in engine.position_lots:
             key = (contracts[c_idx]["symbol"], "buy" if buy else "sell", "today" if today else "yesterday")

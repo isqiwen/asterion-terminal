@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { beforeEach, expect, test, vi } from "vitest";
-import { create } from "@bufbuild/protobuf";
+import { clone, create } from "@bufbuild/protobuf";
 import { Period } from "../../src/generated/asterion/common_pb";
 import {
   InstanceSchema,
@@ -10,9 +10,11 @@ import {
 } from "../../src/generated/asterion/strategy_pb";
 import {
   AccountSchema,
+  ContractTermsSchema,
   BrokerState,
   Environment,
   InstanceState,
+  ListedContractSchema,
   StrategiesSchema as HostStrategiesSchema,
   type Strategies,
 } from "../../src/generated/asterion/trading_pb";
@@ -27,6 +29,7 @@ import { useStrategyHost } from "../../src/host/trading-accounts";
 import type { Account } from "../../src/generated/asterion/trading_pb";
 import { NotificationCenter } from "../../src/host/notifications";
 import { feature } from "./feature";
+import * as liveShared from "./live-shared";
 
 vi.mock("../../src/bridge/lab", () => ({ lab: vi.fn() }));
 vi.mock("../../src/bridge/strategy", () => ({ strategyRequest: vi.fn() }));
@@ -200,7 +203,7 @@ test("deploying a backtest installs its frozen package and loads its settings be
       research: create(ResearchRunSchema, {
         runId: "chosen",
         datasetVersion: "fixed-data",
-        symbols: ["SHFE/rb"],
+        symbols: ["SHFE/rb/2026-10"],
         period: Period.MINUTES_5,
         params: { window: { value: { case: "integer", value: 9007199254740993n } } },
         weightLimits: { gross: { text: "0.8" }, net: { text: "0.4" } },
@@ -213,12 +216,20 @@ test("deploying a backtest installs its frozen package and loads its settings be
       packages: [operation.case === "publishStrategy" ? frozen.manifest! : code.manifest!],
     }),
   );
+  const portfolio = clone(AccountSchema, record);
+  portfolio.session!.policy!.contracts.push(
+    create(ContractTermsSchema, {
+      instrument: { exchange: "SHFE", symbol: "rb2701" },
+      product: "rb",
+      deliveryMonth: "2027-01",
+    }),
+  );
   render(
     <Packages
       account="account-a"
       repository="/edited"
       initialRun="chosen"
-      record={record}
+      record={portfolio}
       connected
     />,
   );
@@ -240,7 +251,7 @@ test("deploying a backtest installs its frozen package and loads its settings be
   expect((screen.getByLabelText("window") as HTMLInputElement).value).toBe("9007199254740993");
   expect((screen.getByLabelText("总绝对权重预算") as HTMLInputElement).value).toBe("0.8");
   expect((screen.getByLabelText("SHFE.rb2610") as HTMLInputElement).checked).toBe(false);
-  fireEvent.click(screen.getByRole("button", { name: "按来源品种勾选" }));
+  fireEvent.click(screen.getByRole("button", { name: "按来源标的勾选" }));
   expect((screen.getByLabelText("SHFE.rb2610") as HTMLInputElement).checked).toBe(true);
   fireEvent.change(screen.getByLabelText("实例 ID"), { target: { value: "from-backtest" } });
   await click("核对启动配置");
@@ -255,6 +266,61 @@ test("deploying a backtest installs its frozen package and loads its settings be
     weightLimits: frozen.manifest!.research!.weightLimits,
     instruments: [rb],
   });
+});
+
+test("a product whitelist can reproduce a fixed CZCE month and reports any missing source member", async () => {
+  const catalog = vi.spyOn(liveShared, "useTradingCatalog").mockReturnValue({
+    contracts: ["2026-09", "2027-01"].map((month, i) =>
+      create(ListedContractSchema, {
+        contract: `CZCE/sr/${month}`,
+        product: "SR",
+        instrument: { exchange: "CZCE", symbol: i ? "SR701" : "SR609" },
+      }),
+    ),
+    error: "",
+    ready: true,
+    retry: vi.fn(),
+  });
+  try {
+    const account = clone(AccountSchema, record);
+    account.session!.policy!.contracts = [
+      create(ContractTermsSchema, {
+        instrument: { exchange: "CZCE", symbol: "SR" },
+        product: "SR",
+      }),
+    ];
+    const start = vi.fn().mockResolvedValue(true);
+    const form = (symbols: string[]) => (
+      <StrategyInstance
+        published="example/one"
+        available
+        busy={false}
+        account={account}
+        start={start}
+        state={create(HostStrategiesSchema, {
+          packages: [
+            {
+              ...code.manifest!,
+              research: create(ResearchRunSchema, { runId: "sugar", symbols, period: Period.DAY }),
+            },
+          ],
+        })}
+      />
+    );
+    const view = render(form(["CZCE/sr/2027-01", "CZCE/sr/2027-05"]));
+    expect(screen.getByText(/当前无法匹配来源标的.*2027-05/)).toBeDefined();
+    expect(screen.queryByRole("button", { name: "按来源标的勾选" })).toBeNull();
+    view.rerender(form(["CZCE/sr/2027-01"]));
+    await click("按来源标的勾选");
+    await click("核对启动配置");
+    await click("确认启动");
+    expect(start.mock.calls[0]![0]).toMatchObject({
+      instruments: [{ exchange: "CZCE", symbol: "SR701" }],
+      series: [],
+    });
+  } finally {
+    catalog.mockRestore();
+  }
 });
 
 test("only the next step is highlighted: deploying a waiting backtest, then starting", async () => {

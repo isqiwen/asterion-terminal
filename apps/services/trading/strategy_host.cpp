@@ -296,9 +296,12 @@ struct StrategyHost::State
         if (!execute)
             return;
         auto exec_decision = decision;
-        roll_decision_for_live_day(live_series, account, authority, exec_decision);
+        const auto withheld =
+            roll_decision_for_live_day(live_series, account, authority, exec_decision);
         account->accept_strategy_target(authority, exec_decision, latest_quotes(), expires_at)
             .get();
+        if (!withheld.empty())
+            record_event(pb::INSTANCE_EVENT_KIND_BATCH_ABANDONED, withheld);
         (void)sync_target_status();
         save();
     }
@@ -450,12 +453,21 @@ struct StrategyHost::State
                             auto filtered = filter_and_roll_bars(
                                 instance.instance(),
                                 live_series,
-                                account,
-                                authority,
-                                bars.get(),
                                 input,
-                                [this](const std::string& message) {
-                                    record_event(pb::INSTANCE_EVENT_KIND_UNSPECIFIED, message);
+                                [this](std::size_t s, const std::string& old_symbol) {
+                                    const auto& series = live_series[s];
+                                    const auto& active = series.candidates[series.active_index];
+                                    account->roll_strategy_series(authority, s, active).get();
+                                    bars->set_awaited(awaited_series_contracts(
+                                        instance.instance(),
+                                        live_series,
+                                        series.decided_day));
+                                    if (series.pending_roll_ratio)
+                                        record_event(
+                                            pb::INSTANCE_EVENT_KIND_UNSPECIFIED,
+                                            "rolled " + series.symbol + " from " + old_symbol
+                                                + " to " + active.symbol
+                                                + " ratio=" + series.pending_roll_ratio->str());
                                 });
                             if (filtered.bars_size() > 0) {
                                 filtered.set_sequence(++live_sequence);
@@ -782,16 +794,10 @@ struct StrategyHost::State
         std::vector<DominantSeriesSpec> series_specs;
         live_series.clear();
         for (const auto& series : configuration.series()) {
+            auto state = make_live_series(series, expiries);
             DominantSeriesSpec spec;
-            spec.symbol = series_symbol(series);
-            LiveSeries state;
-            for (const auto& entry : series.contracts()) {
-                const InstrumentId id{entry.instrument().exchange(), entry.instrument().symbol()};
-                spec.candidates.push_back(id);
-                state.delivery_months.push_back(entry.delivery_month());
-                const auto exp = expiries.find(id);
-                state.expiry_days.push_back(exp == expiries.end() ? std::string{} : exp->second);
-            }
+            spec.symbol = state.symbol;
+            spec.candidates = state.candidates;
             for (auto it = replay.rbegin(); it != replay.rend(); ++it) {
                 bool matched = false;
                 for (const auto& bar : it->bars()) {
@@ -809,11 +815,7 @@ struct StrategyHost::State
             }
             for (std::size_t c = spec.initial_index; c < spec.candidates.size(); ++c)
                 subscribed.push_back(spec.candidates[c]);
-            state.symbol = spec.symbol;
-            state.candidates = spec.candidates;
             state.active_index = spec.initial_index;
-            state.history.resize(spec.candidates.size());
-            state.prev_bar_close.resize(spec.candidates.size());
             live_series.push_back(std::move(state));
             series_specs.push_back(std::move(spec));
         }

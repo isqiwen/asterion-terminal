@@ -184,6 +184,9 @@ message Bar {
   common.Decimal member_long = 16;
   common.Decimal member_short = 17;
   common.Decimal inventory_total = 18;
+  // Counter facts for selecting and rolling a month when raw Trading bars are replayed.
+  common.Decimal previous_open_interest = 19;
+  common.Decimal previous_settlement = 20;
 }
 
 // Targets are acted on only once the strategy is ready.

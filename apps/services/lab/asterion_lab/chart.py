@@ -260,6 +260,7 @@ def minute_coverage_columns(
     contract: str,
     calendar: dict,
     listed: datetime.date | None = None,
+    gaps: dict | None = None,
 ):
     """Fast C++ minute aggregation + coverage returning contiguous NumPy columns without Python tuples."""
     if not frame.is_empty():
@@ -288,6 +289,8 @@ def minute_coverage_columns(
         observed_by_day[d_idx].add(end_ms)
         if is_part:
             partial_count_by_day[d_idx] += 1
+            if gaps is not None:
+                gaps.setdefault(day_list[d_idx], []).append(end_ms)
 
     excluded = []
     coverage = dict(contract=contract, missing={}, zero_volume_minutes=0, unchecked_days=[])
@@ -297,6 +300,8 @@ def minute_coverage_columns(
         missing, unchecked = _missing_windows(day, observed_by_day[d_idx], session_windows, calendar, listed)
         if missing:
             coverage["missing"][day] = len(missing)
+            if gaps is not None:
+                gaps.setdefault(day, []).extend(missing)
         coverage["zero_volume_minutes"] += int(zero_vol_by_day[d_idx])
         if unchecked:
             coverage["unchecked_days"].append(day)

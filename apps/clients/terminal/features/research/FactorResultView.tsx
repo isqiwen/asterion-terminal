@@ -186,7 +186,7 @@ export function FactorResultView({
   const tabs = [
     ["overview", t("概览")],
     ...(result.skipped.length
-      ? [["skipped", t("未参与（{count}）", { count: result.skipped.length })] as const]
+      ? [["skipped", t("样本排除（{count}）", { count: result.skipped.length })] as const]
       : []),
   ] as const;
   return (
