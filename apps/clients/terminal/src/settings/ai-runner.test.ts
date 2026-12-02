@@ -346,7 +346,16 @@ setInterval(() => {}, 1000);
   expect(claudeRec.prompt).toContain("redteam");
   expect(claudeRec.mcpJson.mcpServers["asterion-lab"]).toEqual({
     command: "/opt/asterion/python3",
-    args: ["-I", "-B", "-m", "asterion_lab.mcp", "--root", path.join(root, "data")],
+    args: [
+      "-I",
+      "-B",
+      "-m",
+      "asterion_lab.mcp",
+      "--root",
+      path.join(root, "data"),
+      "--session",
+      "rs-test-2",
+    ],
   });
 
   // Only .log files are written into logDirectory (no temp .json files)

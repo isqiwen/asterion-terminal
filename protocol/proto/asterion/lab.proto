@@ -26,7 +26,7 @@ message Request {
     EvaluateFactor start_factor = 40;
     Backtest start_backtest = 41;
     ListRuns list_runs = 42;
-    RunId get_run = 43;
+    GetRun get_run = 43;
     RunId get_run_report = 44;
     RunId cancel_run = 45;
     Sweep start_sweep = 46;
@@ -52,6 +52,7 @@ message Request {
     ListResearchGraveyard list_research_graveyard = 65;
     ResetResearchSeats reset_research_seats = 66;
     GetReconcilePage get_reconcile_page = 67;
+    RunId start_research_replay = 68;
   }
 }
 
@@ -100,6 +101,7 @@ message Response {
     ResearchGraveyard list_research_graveyard = 65;
     ResearchSessionSummary reset_research_seats = 66;
     ReconcileResult get_reconcile_page = 67;
+    common.Empty start_research_replay = 68;
   }
 }
 
@@ -289,6 +291,8 @@ message EvaluateFactor {
   repeated ExtraFactor orthogonalize_against = 21;
   // Bar period: unspecified or day for daily bars, or 1 to 60 minutes.
   common.Period period = 22;
+  string dataset_version = 23;
+  ResearchTrial research = 24;
 }
 
 // Evaluates each factor in parallel under one shared dataset version.
@@ -412,10 +416,22 @@ message Backtest {
   common.Decimal margin_multiplier = 21;
   common.Decimal max_price_deviation = 22;
   uint32 max_daily_cancels_per_contract = 23;
+  string dataset_version = 24;
+  ResearchTrial research = 25;
+}
+
+message ResearchTrial {
+  string session_id = 1;
+  string hypothesis_id = 2;
 }
 
 message RunId {
   string id = 1;
+}
+
+message GetRun {
+  string id = 1;
+  bool settlements_only = 2;
 }
 
 // A name the user gives a run; empty gives it back its id.
@@ -785,6 +801,7 @@ message ResearchSessionSummary {
   uint32 seats_active = 13;
   uint32 checker_accepted = 14;
   uint32 checker_rejected = 15;
+  string opened_holdout_end = 16;
 }
 
 message ResearchSessions {
@@ -816,6 +833,16 @@ message ResearchHypothesis {
   map<string, double> metrics = 13;
   int64 created_ms = 14;
   int64 updated_ms = 15;
+  ResearchPlan plan = 16;
+  string holdout_run_id = 17;
+}
+
+message ResearchPlan {
+  string first_day = 1;
+  string development_end = 2;
+  string final_day = 3;
+  string period = 4;
+  uint32 primary_horizon = 5;
 }
 
 message ResearchEvent {

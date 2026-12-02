@@ -4,6 +4,8 @@ Every check runs against Lab's persisted factor/backtest/sweep records and logs
 its structured pass/fail verdict directly into `ResearchLedger`.
 """
 import ast
+import asyncio
+from decimal import Decimal
 import json
 import math
 
@@ -43,7 +45,7 @@ def _neg_int_literal(node: ast.AST) -> int | None:
     return None
 
 
-def inspect_source_ast(source: str) -> list[dict]:
+def inspect_source_ast(source: str | bytes) -> list[dict]:
     """Static checks for syntax errors, negative-shift lookahead, and forbidden I/O imports."""
     issues: list[dict] = []
     try:
@@ -126,6 +128,8 @@ async def barrier_check(
             failure_tags.append(tag)
 
     hyp = ledger.get_hypothesis(hypothesis_id) if hypothesis_id else None
+    if hyp and hyp["session_id"] != session_id:
+        raise ValueError("hypothesis belongs to another session")
     resolved_module = module_path or (hyp["module_ref"] if hyp else "") or ""
     resolved_factor = factor_id or (hyp["factor_id"] if hyp else "") or ""
 
@@ -179,39 +183,40 @@ async def barrier_check(
 
     # 3. Factor significance, redundancy correlation, turnover, and holdout sign check
     if resolved_factor:
+        if not any(t["id"] == resolved_factor and t["kind"] == "factor" and t["state"] == "admitted"
+                   and (not hyp or t["hypothesis_id"] == hyp["id"]) for t in ledger.trials(session_id)):
+            raise ValueError("factor was not admitted for this research hypothesis")
         res = (
             await client.call(Request(get_factor_result={"id": resolved_factor}))
         ).get_factor_result
-        if res.horizons:
-            best_h = max(res.horizons, key=lambda h: abs(h.ir) if h.HasField("ir") else -1.0)
-            best_icir = abs(best_h.ir) if best_h.HasField("ir") else 0.0
-            if min_abs_icir is not None:
-                ok_icir = best_icir >= float(min_abs_icir)
-                if not ok_icir:
-                    add_tag("weak_signal")
-                checks.append(
-                    {
-                        "name": "factor_icir",
-                        "passed": ok_icir,
-                        "value": best_icir,
-                        "threshold": float(min_abs_icir),
-                        "detail": f"max |ICIR|={best_icir:.3f} at H={best_h.horizon}",
-                    }
-                )
+        primary = next((h for h in res.horizons if h.horizon == res.evaluation.horizons[0]), None)
+        icir = abs(primary.ir) if primary is not None and primary.HasField("ir") else None
+        hac = primary.t_hac if primary is not None and primary.HasField("t_hac") else None
+        ok_icir = icir is not None and hac is not None and (min_abs_icir is None or icir >= min_abs_icir)
+        if not ok_icir:
+            add_tag("weak_signal")
+        checks.append({"name": "factor_icir", "passed": ok_icir, "value": icir, "t_hac": hac,
+                       "horizon": res.evaluation.horizons[0], "threshold": min_abs_icir,
+                       "observations": primary.days if primary is not None else 0})
         # Cross-factor correlation redundancy check when evaluated alongside extra_factors
         n_factors = len(res.factor_names)
-        if n_factors >= 2 and len(res.correlations) == n_factors * n_factors:
-            max_pair_corr = 0.0
+        if n_factors >= 2:
+            max_pair_corr = None
+            complete = len(res.correlations) == n_factors * n_factors
             max_pair_names = ""
             for i in range(n_factors):
                 for j in range(i + 1, n_factors):
+                    if i * n_factors + j >= len(res.correlations):
+                        continue
                     cell = res.correlations[i * n_factors + j]
                     if cell.HasField("value") and math.isfinite(cell.value):
                         val = abs(cell.value)
-                        if val > max_pair_corr:
+                        if max_pair_corr is None or val > max_pair_corr:
                             max_pair_corr = val
                             max_pair_names = f"{res.factor_names[i]} vs {res.factor_names[j]}"
-            ok_corr = max_pair_corr <= float(max_corr)
+                    else:
+                        complete = False
+            ok_corr = complete and max_pair_corr is not None and max_pair_corr <= float(max_corr)
             if not ok_corr:
                 add_tag("redundant_factor")
             checks.append(
@@ -228,22 +233,13 @@ async def barrier_check(
                 }
             )
         # Turnover check on top/bottom quantile groups
-        if max_turnover is not None and res.groups:
+        if max_turnover is not None:
             turnovers = [g.turnover for g in res.groups if g.HasField("turnover") and math.isfinite(g.turnover)]
-            if turnovers:
-                peak_to = max(turnovers)
-                ok_to = peak_to <= float(max_turnover)
-                if not ok_to:
-                    add_tag("cost_killed")
-                checks.append(
-                    {
-                        "name": "factor_turnover",
-                        "passed": ok_to,
-                        "value": peak_to,
-                        "threshold": float(max_turnover),
-                        "detail": f"peak group turnover={peak_to:.3f}",
-                    }
-                )
+            peak = max(turnovers, default=None)
+            ok = peak is not None and peak <= max_turnover
+            if not ok:
+                add_tag("cost_killed")
+            checks.append({"name": "factor_turnover", "passed": ok, "value": peak, "threshold": max_turnover})
         # Holdout IC sign flip check when holdout_day was evaluated
         if res.development_horizons and res.holdout_horizons:
             dev_ic = res.development_horizons[0].mean if res.development_horizons[0].HasField("mean") else None
@@ -260,7 +256,7 @@ async def barrier_check(
                     }
                 )
 
-    passed = all(c["passed"] for c in checks) if checks else True
+    passed = bool(resolved_module or resolved_factor) and all(c["passed"] for c in checks)
     summary = (
         f"Barrier {'PASS' if passed else 'FAIL'} ({sum(1 for c in checks if c['passed'])}/{len(checks)} checks)"
         + (f" [{', '.join(failure_tags)}]" if failure_tags else "")
@@ -293,26 +289,88 @@ async def barrier_check(
     }
 
 
-def _extract_daily_series(detail, diagnostics: dict) -> tuple[list[str], list[float]]:
-    daily = diagnostics.get("daily") if isinstance(diagnostics.get("daily"), dict) else {}
-    days = list(daily.get("days") or [])
-    returns = [float(r) for r in (daily.get("daily_return") or [])]
-    if days and len(days) == len(returns):
-        return days, returns
-    # Fallback to settlement equity series when diagnostics daily series is absent.
-    out_days: list[str] = []
-    out_rets: list[float] = []
-    prev_eq: float | None = None
-    for row in detail.days:
-        try:
-            eq = float(row.equity.text)
-        except ValueError:
+async def _run_record(client, identity):
+    return (await client.call(Request(get_run={"id": identity, "settlements_only": True}))).get_run
+
+
+def _daily_record(detail):
+    record = json.loads(detail.record)
+    previous = Decimal(record["costs"]["deposit"])
+    returns = {}
+    for day in detail.days:
+        equity = Decimal(day.equity.text)
+        if previous <= 0:
+            raise ValueError("settlement return is undefined after non-positive equity")
+        returns[day.trading_day] = float(equity / previous - 1)
+        previous = equity
+    return record, returns
+
+
+async def _development_evidence(client, trials, candidate, session):
+    curves, raw, missing = [], 0, 0
+    base = candidate.summary
+    for trial in trials:
+        if trial["kind"] in ("stress", "factor"):
             continue
-        if prev_eq is not None and prev_eq > 0.0:
-            out_days.append(row.trading_day)
-            out_rets.append((eq - prev_eq) / prev_eq)
-        prev_eq = eq
-    return out_days, out_rets
+        raw += trial["cost"]
+        if trial["state"] == "deleted":
+            missing += trial["cost"]
+            continue
+        if trial["state"] != "admitted":
+            raise ValueError("development submission is unresolved")
+        if trial["kind"] == "run":
+            ids = [trial["id"]]
+        else:
+            sweep = (await client.call(Request(get_sweep={"id": trial["id"]}))).get_sweep
+            if sweep.active:
+                raise ValueError("development sweep is still running")
+            ids = [r.id for r in sweep.runs if r.state == RunState.RUN_STATE_SUCCEEDED]
+            missing += trial["cost"] - len(ids)
+        for rid in ids:
+            item = candidate if rid == candidate.summary.id else await _run_record(client, rid)
+            if item.summary.state == RunState.RUN_STATE_RUNNING:
+                raise ValueError("development run is still running")
+            if item.summary.state != RunState.RUN_STATE_SUCCEEDED:
+                missing += 1
+                continue
+            _, curve = _daily_record(item)
+            if item.summary.pinned.dataset_version != session["dataset_version"] or (
+                session["holdout_begin"] and any(d >= session["holdout_begin"] for d in curve)
+            ):
+                raise ValueError("development evidence is outside the registered dataset or dates")
+            comparable = (item.summary.first_day, item.summary.last_day, item.summary.period) == (
+                base.first_day,
+                base.last_day,
+                base.period,
+            )
+            if not comparable or len(curve) < 4 or not all(math.isfinite(r) for r in curve.values()):
+                missing += 1
+            else:
+                curves.append(curve)
+    distinct, effective, variance, pbo = lab_stats.selection_evidence(curves)
+    return raw, distinct, effective + missing, variance if not missing else None, pbo, missing
+
+
+async def _frozen_files(client, run_id):
+    frozen = (await client.call(Request(build_package={"run_id": run_id}))).build_package
+    return {f.path: f.content for f in frozen.files}
+
+
+async def _stress_matches(client, run, base, candidate_files):
+    def settings(s):
+        return {f.name: v for f, v in s.settings.ListFields() if f.name != "slippage_ticks"}
+
+    same = (
+        run.strategy == base.strategy
+        and run.pinned.dataset_version == base.pinned.dataset_version
+        and run.first_day == base.first_day
+        and run.last_day == base.last_day
+        and run.period == base.period
+        and run.symbols == base.symbols
+        and run.params == base.params
+        and settings(run) == settings(base)
+    )
+    return same and await _frozen_files(client, run.id) == candidate_files
 
 
 async def red_team_audit(
@@ -323,13 +381,6 @@ async def red_team_audit(
     hypothesis_id: str,
     run_id: str,
     sweep_id: str = "",
-    min_dsr: float = 0.95,
-    max_pbo: float = 0.50,
-    min_breakeven_slippage_ticks: int = 2,
-    max_year_share: float = 0.60,
-    max_symbol_share: float = 0.60,
-    max_cap_hit_rate: float = 0.25,
-    min_holdout_sharpe: float = 0.0,
     seat: str = "red-team",
 ) -> dict:
     """Adversarial anti-overfitting audit required before marking a hypothesis `candidate`."""
@@ -338,20 +389,34 @@ async def red_team_audit(
     if hyp["session_id"] != session_id:
         raise ValueError(f"hypothesis {hypothesis_id} does not belong to session {session_id}")
 
-    detail = (await client.call(Request(get_run={"id": run_id}))).get_run
-    if detail.summary.state != RunState.RUN_STATE_SUCCEEDED:
-        raise ValueError(f"run {run_id} has not succeeded; cannot run Red-Team audit")
-
-    record = json.loads(detail.record) if detail.record else {}
-    data = record.get("data") if isinstance(record.get("data"), dict) else {}
-    diagnostics = data.get("diagnostics") if isinstance(data.get("diagnostics"), dict) else {}
-    metrics = dict(detail.summary.metrics)
-    daily_days, daily_returns = _extract_daily_series(detail, diagnostics)
-
-    sweep = None
-    if sweep_id:
-        sweep = (await client.call(Request(get_sweep={"id": sweep_id}))).get_sweep
-
+    if hyp["stage"] == "rejected":
+        raise ValueError("a rejected hypothesis must be revised as a new hypothesis")
+    trials = ledger.trials(session_id)
+    own = {
+        t["id"]: t["kind"] for t in trials if t["hypothesis_id"] == hypothesis_id and t["state"] == "admitted"
+    }
+    detail = await _run_record(client, run_id)
+    base = detail.summary
+    if own.get(run_id) != "run" and own.get(base.sweep_id) != "sweep":
+        raise ValueError("candidate is not a development run of this hypothesis")
+    if base.pinned.dataset_version != session["dataset_version"]:
+        raise ValueError("candidate dataset differs from its registered version")
+    if base.state != RunState.RUN_STATE_SUCCEEDED:
+        raise ValueError(f"run {run_id} has not succeeded")
+    if sweep_id and own.get(sweep_id) != "stress":
+        raise ValueError("slippage evidence must be an admitted stress sweep of this hypothesis")
+    record, curve = _daily_record(detail)
+    diagnostics = record["data"].get("diagnostics", {})
+    daily_days, daily_returns = list(curve), list(curve.values())
+    used = ledger.holdout_use(session_id)
+    if used:
+        used = ledger.open_holdout(session, hyp, run_id, record["started_ns"], sweep_id, trials)
+        if used["result"]:
+            return json.loads(used["result"])
+    metrics = dict(base.metrics)
+    raw, choices, effective_trials, sr_variance, pbo, missing = await _development_evidence(
+        client, trials, detail, session
+    )
     checks: list[dict] = []
     failure_tags: list[str] = []
 
@@ -359,22 +424,17 @@ async def red_team_audit(
         if tag not in failure_tags:
             failure_tags.append(tag)
 
-    # 1. Session-wide Deflated Sharpe Ratio (Bailey & López de Prado 2014)
-    diag_trials = int((diagnostics.get("significance") or {}).get("trials") or 1)
-    effective_trials = max(1, int(session["trials_used"]), diag_trials)
-    sr_variance = None
-    if sweep is not None:
-        sweep_sharpes = [
-            float(r.metrics["sharpe"])
-            for r in sweep.runs
-            if r.state == RunState.RUN_STATE_SUCCEEDED
-            and "sharpe" in r.metrics
-            and math.isfinite(r.metrics["sharpe"])
-        ]
-        if len(sweep_sharpes) >= 2:
-            sr_variance = float(np.var(sweep_sharpes, ddof=1))
-            effective_trials = max(effective_trials, len(sweep_sharpes))
+    candidate_files = await _frozen_files(client, run_id)
+    issues = [
+        {"path": path, **issue}
+        for path, source in candidate_files.items()
+        for issue in inspect_source_ast(source)
+    ]
+    for issue in issues:
+        add_tag(issue["tag"])
+    checks.append({"name": "frozen_source", "passed": not issues, "issues": issues})
 
+    # 1. Session-wide Deflated Sharpe Ratio (Bailey & López de Prado 2014)
     dsr_res = lab_stats.deflated_sharpe_ratio(
         daily_returns,
         trials=effective_trials,
@@ -382,7 +442,7 @@ async def red_team_audit(
         annual_periods=252.0,
     )
     dsr_val = dsr_res["dsr"] if dsr_res is not None else None
-    ok_dsr = dsr_val is not None and dsr_val >= float(min_dsr)
+    ok_dsr = dsr_val is not None and dsr_val >= 0.95
     if not ok_dsr:
         add_tag("overfit_dsr")
     checks.append(
@@ -390,8 +450,8 @@ async def red_team_audit(
             "name": "deflated_sharpe_ratio",
             "passed": ok_dsr,
             "value": dsr_val,
-            "threshold": float(min_dsr),
-            "trials": effective_trials,
+            "threshold": 0.95,
+            "trials": effective_trials, "attempts": raw, "distinct_curves": choices, "missing": missing,
             "detail": (
                 f"DSR={dsr_val:.3f} (N={effective_trials}, E[max SR]={dsr_res['expected_max_sharpe']:.2f})"
                 if dsr_res is not None
@@ -401,21 +461,13 @@ async def red_team_audit(
     )
 
     # 2. CSCV Probability of Backtest Overfitting (PBO) from sweep
-    pbo_val = None
-    if sweep is not None and sweep.HasField("pbo") and math.isfinite(sweep.pbo):
-        pbo_val = float(sweep.pbo)
-        ok_pbo = pbo_val <= float(max_pbo)
+    pbo_val = pbo["pbo"] if pbo else None
+    if pbo is not None or effective_trials > 1:
+        ok_pbo = pbo_val is not None and not missing and pbo_val <= 0.50
         if not ok_pbo:
             add_tag("overfit_pbo")
-        checks.append(
-            {
-                "name": "cscv_pbo",
-                "passed": ok_pbo,
-                "value": pbo_val,
-                "threshold": float(max_pbo),
-                "detail": f"PBO={pbo_val:.3f} (limit {max_pbo:.2f})",
-            }
-        )
+        checks.append({"name": "cscv_pbo", "passed": ok_pbo, "value": pbo_val, "threshold": 0.50,
+                       "detail": "CSCV on common development days" if pbo else "insufficient comparable samples"})
 
     # 3. Net profitability & slippage survival
     costs = diagnostics.get("costs") if isinstance(diagnostics.get("costs"), dict) else {}
@@ -439,29 +491,24 @@ async def red_team_audit(
         }
     )
 
-    if sweep is not None:
-        stress_runs = []
-        for r in sweep.runs:
-            if SLIPPAGE_STRESS in r.params and r.state == RunState.RUN_STATE_SUCCEEDED:
-                ticks = int(r.params[SLIPPAGE_STRESS].integer)
-                stress_runs.append((ticks, float(r.metrics.get("total_return", 0.0)), float(r.metrics.get("sharpe", 0.0))))
-        if stress_runs:
-            eligible = [item for item in stress_runs if item[0] >= int(min_breakeven_slippage_ticks)]
-            ok_slip = bool(eligible) and all(ret > 0.0 and sr > 0.0 for _, ret, sr in eligible)
-            if not ok_slip:
-                add_tag("cost_killed")
-            checks.append(
-                {
-                    "name": "slippage_stress_survival",
-                    "passed": ok_slip,
-                    "detail": (
-                        f"checked slippage >= {min_breakeven_slippage_ticks} ticks: "
-                        + ", ".join(f"{t}t: ret={ret:.2%} SR={sr:.2f}" for t, ret, sr in sorted(eligible))
-                        if eligible
-                        else f"no stress run at >= {min_breakeven_slippage_ticks} slippage ticks"
-                    ),
-                }
-            )
+    eligible = []
+    if sweep_id:
+        stress = (await client.call(Request(get_sweep={"id": sweep_id}))).get_sweep
+        if stress.active:
+            raise ValueError("slippage stress is still running")
+        for member in stress.runs:
+            if member.params[SLIPPAGE_STRESS].integer >= 2:
+                if member.state != RunState.RUN_STATE_SUCCEEDED:
+                    eligible.append(False)
+                    continue
+                run = (await client.call(Request(get_run_summary={"id": member.id}))).get_run_summary
+                eligible.append(await _stress_matches(client, run, base, candidate_files) and run.metrics.get("total_return", 0) > 0
+                                and run.metrics.get("sharpe", 0) > 0)
+    ok_slip = bool(eligible) and all(eligible)
+    if not ok_slip:
+        add_tag("cost_killed")
+    checks.append({"name": "slippage_stress_survival", "passed": ok_slip,
+                   "detail": "matching development run must survive at least two ticks of slippage"})
 
     # 4. Single-year PnL concentration (when spanning >= 2 calendar years)
     year_returns: dict[str, float] = {}
@@ -472,7 +519,7 @@ async def red_team_audit(
         pos_sum = sum(v for v in year_returns.values() if v > 0.0)
         top_yr, top_val = max(year_returns.items(), key=lambda kv: kv[1])
         year_share = (top_val / pos_sum) if pos_sum > 0.0 else 1.0
-        ok_yr = year_share <= float(max_year_share)
+        ok_yr = year_share <= 0.60
         if not ok_yr:
             add_tag("single_year_conc")
         checks.append(
@@ -480,7 +527,7 @@ async def red_team_audit(
                 "name": "year_concentration",
                 "passed": ok_yr,
                 "value": year_share,
-                "threshold": float(max_year_share),
+                "threshold": 0.60,
                 "detail": f"top year {top_yr} accounts for {year_share:.1%} of positive yearly return",
             }
         )
@@ -488,11 +535,11 @@ async def red_team_audit(
     # 5. Single-symbol PnL concentration (when >= 2 symbols traded)
     by_symbol = diagnostics.get("by_symbol") or []
     active_syms = [s for s in by_symbol if abs(float(s.get("net_pnl") or 0.0)) > 0.0]
-    if len(active_syms) >= 2:
+    if len(base.symbols) >= 2 and active_syms:
         pos_sym_sum = sum(float(s["net_pnl"]) for s in active_syms if float(s["net_pnl"]) > 0.0)
         top_sym = max(active_syms, key=lambda s: float(s["net_pnl"]))
         sym_share = (float(top_sym["net_pnl"]) / pos_sym_sum) if pos_sym_sum > 0.0 else 1.0
-        ok_sym = sym_share <= float(max_symbol_share)
+        ok_sym = sym_share <= 0.60
         if not ok_sym:
             add_tag("single_symbol_conc")
         checks.append(
@@ -500,7 +547,7 @@ async def red_team_audit(
                 "name": "symbol_concentration",
                 "passed": ok_sym,
                 "value": sym_share,
-                "threshold": float(max_symbol_share),
+                "threshold": 0.60,
                 "detail": f"top symbol {top_sym.get('symbol')} accounts for {sym_share:.1%} of positive net PnL",
             }
         )
@@ -508,45 +555,53 @@ async def red_team_audit(
     # 6. Capacity / 10% participation cap hit rate
     capacity = diagnostics.get("capacity") if isinstance(diagnostics.get("capacity"), dict) else {}
     cap_rate = capacity.get("cap_hit_rate")
-    if cap_rate is not None and math.isfinite(float(cap_rate)):
-        ok_cap = float(cap_rate) <= float(max_cap_hit_rate)
-        if not ok_cap:
-            add_tag("capacity_hit")
+    ok_cap = cap_rate is not None and math.isfinite(cap_rate) and cap_rate <= 0.25
+    if not ok_cap:
+        add_tag("capacity_hit")
+    checks.append({"name": "capacity_participation", "passed": ok_cap, "value": cap_rate, "threshold": 0.25})
+
+    oos_sharpe = None
+    begin = session["holdout_begin"]
+    if not begin or not hyp["plan"] or not hyp["plan"]["final_day"]:
+        add_tag("holdout_missing")
+        checks.append({"name": "holdout_oos", "passed": False, "detail": "no preregistered holdout"})
+    elif all(c["passed"] for c in checks):
+        used = ledger.open_holdout(session, hyp, run_id, record["started_ns"], sweep_id, trials)
+        await client.call(Request(start_research_replay={"id": used["replay_id"]}))
+        while True:
+            replay = await _run_record(client, used["replay_id"])
+            if replay.summary.state != RunState.RUN_STATE_RUNNING:
+                break
+            await asyncio.sleep(0.25)
+        oos = []
+        covers_end = False
+        replay_error = replay.summary.error
+        if replay.summary.state == RunState.RUN_STATE_SUCCEEDED:
+            _, replay_curve = _daily_record(replay)
+            if any(replay_curve.get(d) != r for d, r in curve.items()):
+                replay_error = "frozen replay differs from the development returns"
+                add_tag("implementation_bug")
+            else:
+                covers_end = used["last_day"] in replay_curve
+                oos = [r for d, r in replay_curve.items() if begin <= d <= used["last_day"]]
+        oos_ret = None
+        if len(oos) >= 4 and np.isfinite(oos).all() and np.std(oos, ddof=1) > 0:
+            oos_ret = float(np.prod(1.0 + np.asarray(oos)) - 1.0)
+            oos_sharpe = float(np.mean(oos) / np.std(oos, ddof=1) * math.sqrt(252))
+        ok = covers_end and oos_sharpe is not None and oos_sharpe >= 0 and oos_ret > 0
+        if not ok:
+            add_tag("holdout_decay")
         checks.append(
             {
-                "name": "capacity_participation",
-                "passed": ok_cap,
-                "value": float(cap_rate),
-                "threshold": float(max_cap_hit_rate),
-                "detail": f"10% bar-volume cap hit on {float(cap_rate):.1%} of active bars",
+                "name": "holdout_oos",
+                "passed": ok,
+                "value": oos_sharpe,
+                "oos_return": oos_ret,
+                "oos_days": len(oos),
+                "run_id": used["replay_id"],
+                "detail": replay_error or f"{begin} to {used['last_day']}",
             }
         )
-
-    # 7. Sealed Holdout OOS check when session defines holdout_begin and run spans it
-    oos_sharpe = None
-    holdout_begin = session.get("holdout_begin") or ""
-    if holdout_begin and daily_days:
-        oos_rets = [r for d, r in zip(daily_days, daily_returns) if d >= holdout_begin]
-        if len(oos_rets) >= 4:
-            oos_arr = np.asarray(oos_rets, dtype=float)
-            oos_std = float(np.std(oos_arr, ddof=1))
-            oos_ret = float(np.prod(1.0 + oos_arr) - 1.0)
-            oos_sharpe = (
-                float(np.mean(oos_arr)) / oos_std * math.sqrt(252.0) if oos_std > 0.0 else 0.0
-            )
-            ok_oos = oos_sharpe >= float(min_holdout_sharpe) and oos_ret > 0.0
-            if not ok_oos:
-                add_tag("holdout_decay")
-            checks.append(
-                {
-                    "name": "holdout_oos",
-                    "passed": ok_oos,
-                    "value": oos_sharpe,
-                    "oos_return": oos_ret,
-                    "oos_days": len(oos_rets),
-                    "detail": f"holdout >= {holdout_begin} ({len(oos_rets)}d): SR={oos_sharpe:.2f}, ret={oos_ret:.2%}",
-                }
-            )
 
     passed = all(c["passed"] for c in checks)
     headline = {
@@ -561,33 +616,41 @@ async def red_team_audit(
     if oos_sharpe is not None:
         headline["oos_sharpe"] = round(oos_sharpe, 4)
 
-    ledger.link_artifact(
-        hypothesis_id,
-        run_id=run_id,
-        sweep_id=sweep_id,
-        metrics=headline,
-    )
     summary = (
         f"Red-Team {'ACCEPTED' if passed else 'REJECTED'} {hypothesis_id} "
         f"({sum(1 for c in checks if c['passed'])}/{len(checks)} checks)"
         + (f" [{', '.join(failure_tags)}]" if failure_tags else "")
     )
+    result = {
+        "passed": passed,
+        "checks": checks,
+        "failure_tags": failure_tags,
+        "metrics": headline,
+        "effective_trials": effective_trials,
+        "candidate": {
+            "run_id": run_id,
+            "started_ns": str(record["started_ns"]),
+            "strategy": base.strategy,
+            "params": record["params"],
+            "symbols": list(base.symbols),
+            "dataset_version": base.pinned.dataset_version,
+            "commit": base.pinned.commit,
+            "changes": base.pinned.changes,
+            "stress_sweep_id": sweep_id,
+        },
+        "summary": summary,
+    }
+    if used:
+        return ledger.finish_holdout(used, result, seat)
     ledger.post_event(
         session_id=session_id,
         hypothesis_id=hypothesis_id,
         seat=seat,
         kind="verdict",
         summary=summary,
-        detail={"checks": checks, "failure_tags": failure_tags, "metrics": headline},
+        detail=result,
         run_id=run_id,
         sweep_id=sweep_id,
-        accepted=passed,
+        accepted=False,
     )
-    return {
-        "passed": passed,
-        "checks": checks,
-        "failure_tags": failure_tags,
-        "metrics": headline,
-        "effective_trials": effective_trials,
-        "summary": summary,
-    }
+    return result

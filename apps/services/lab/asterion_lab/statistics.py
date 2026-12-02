@@ -23,7 +23,7 @@ def _moments(arr: np.ndarray) -> tuple[float, float, float, float]:
     std = float(np.std(arr, ddof=1))
     if std <= 0.0 or not math.isfinite(std):
         return mean, 0.0, 0.0, 0.0
-    z = (arr - mean) / std
+    z = (arr - mean) / np.std(arr)
     skew = float(np.mean(z ** 3))
     excess_kurt = float(np.mean(z ** 4) - 3.0)
     return mean, std, skew, excess_kurt
@@ -289,6 +289,8 @@ def cscv_pbo(
         Precomputes per-block and boundary-embargo sufficient statistics (sum and
         sum of squares) so all C(S, S/2) combinations evaluate in vectorized NumPy
         while purging `embargo` OOS observations at every IS/OOS block boundary.
+        Tied IS winners share one split's weight. An OOS midrank at the median
+        receives half weight. Splits without a measurable ranking give no evidence.
     """
     mat = np.asarray(return_matrix, dtype=float)
     if mat.ndim != 2:
@@ -332,13 +334,14 @@ def cscv_pbo(
 
     def sharpe_from_sums(s1: np.ndarray, s2: np.ndarray, n_obs: float) -> np.ndarray:
         if n_obs < 2.0:
-            return np.zeros_like(s1)
+            return np.full_like(s1, np.nan)
         mean = s1 / n_obs
         var = np.maximum(0.0, (s2 - n_obs * mean * mean) / (n_obs - 1.0))
         std = np.sqrt(var)
-        return np.divide(mean, std, out=np.zeros_like(mean), where=std > 1e-18) * scale
+        return np.divide(mean, std, out=np.full_like(mean, np.nan), where=std > 1e-18) * scale
 
     logits = []
+    losses = []
     rank_corrs = []
     all_blocks = set(range(parts))
     for combo in itertools.combinations(range(parts), half):
@@ -364,11 +367,15 @@ def cscv_pbo(
         sr_is = sharpe_from_sums(is_sum, is_sq, is_n)
         sr_oos = sharpe_from_sums(oos_sum, oos_sq, oos_n)
 
-        winner = int(np.argmax(sr_is))
+        if not np.isfinite(sr_is).all() or not np.isfinite(sr_oos).all():
+            continue
+        winners = np.isclose(sr_is, sr_is.max(), rtol=1e-12, atol=1e-14)
+        if winners.all() or np.allclose(sr_oos, sr_oos[0], rtol=1e-12, atol=1e-14):
+            continue
         oos_ranks = sp_stats.rankdata(sr_oos, method="average")
-        w_bar = float(oos_ranks[winner]) / float(n_cand + 1)
-        w_bar = min(max(w_bar, 1e-9), 1.0 - 1e-9)
-        logits.append(math.log(w_bar / (1.0 - w_bar)))
+        relative = oos_ranks[winners] / (n_cand + 1)
+        losses.append(float(np.mean((relative < 0.5) + 0.5 * (relative == 0.5))))
+        logits.append(float(np.mean(np.log(relative / (1.0 - relative)))))
 
         if n_cand >= 3 and np.std(sr_is) > 0.0 and np.std(sr_oos) > 0.0:
             is_ranks = sp_stats.rankdata(sr_is, method="average")
@@ -376,10 +383,11 @@ def cscv_pbo(
             if math.isfinite(corr):
                 rank_corrs.append(corr)
 
-    logits_arr = np.asarray(logits, dtype=float)
+    if not losses:
+        return None
     return {
-        "pbo": float(np.mean(logits_arr <= 0.0)),
-        "logits_median": float(np.median(logits_arr)),
+        "pbo": float(np.mean(losses)),
+        "logits_median": float(np.median(logits)),
         "is_oos_rank_corr": float(np.mean(rank_corrs)) if rank_corrs else None,
         "partitions": parts,
         "embargo": emb,
@@ -387,6 +395,29 @@ def cscv_pbo(
         "candidates": n_cand,
         "observations": used_t,
     }
+
+
+def selection_evidence(series):
+    """Bailey & López de Prado (2014), Appendix 3: N = rho + (1-rho) M.
+
+    Collapse identical dated returns, align the remaining choices by settlement
+    day and round N up. Incomparable choices get no correlation discount.
+    """
+    distinct = list(dict.fromkeys(tuple(sorted(s.items())) for s in series))
+    count = len(distinct)
+    if count <= 1:
+        return count, count, None, None
+    curves = [dict(s) for s in distinct]
+    days = sorted(set.intersection(*(set(s) for s in curves)))
+    matrix = np.array([[s[d] for s in curves] for d in days], dtype=float)
+    if len(days) < 4 or np.any(np.std(matrix, axis=0) == 0):
+        return count, count, None, None
+    centered = matrix - matrix.mean(axis=0)
+    unit_sum = (centered / np.linalg.norm(centered, axis=0)).sum(axis=1)
+    rho = float(np.clip((unit_sum @ unit_sum - count) / (count * (count - 1)), 0, 1))
+    effective = math.ceil(round(1 + (count - 1) * (1 - rho), 12))
+    sharpes = matrix.mean(axis=0) / matrix.std(axis=0, ddof=1) * math.sqrt(252)
+    return count, effective, float(np.var(sharpes, ddof=1)), cscv_pbo(matrix)
 
 
 def return_correlation_matrix(return_matrix) -> np.ndarray | None:

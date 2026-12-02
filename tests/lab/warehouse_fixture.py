@@ -82,12 +82,14 @@ def closes(count):
     return result
 
 
-def warehouse(directory: Path, *, fundamentals=False):
+def warehouse(directory: Path, *, fundamentals=False, rising=False):
     """SHFE/rb with two months: 2605 most held until day 15, then 2610."""
     rows = []
-    for i, (day, close) in enumerate(zip(DAYS, closes(len(DAYS)))):
-        rows.append(daily("SHFE/rb/2026-05", day, close, 1000 if i < 15 else 100))
-        rows.append(daily("SHFE/rb/2026-10", day, close + 20, 500 if i < 15 else 2000))
+    prices = [3000 + 10*i for i in range(len(DAYS))] if rising else closes(len(DAYS))
+    for i, (day, close) in enumerate(zip(DAYS, prices)):
+        near_dominant = rising or i < 15
+        rows.append(daily("SHFE/rb/2026-05", day, close, 1000 if near_dominant else 100))
+        rows.append(daily("SHFE/rb/2026-10", day, close + 20, 500 if near_dominant else 2000))
     writer = Warehouse(directory).writer()
     writer.partitions.clear()
     calendar_days = [FIRST + datetime.timedelta(days=n)
@@ -121,4 +123,4 @@ def warehouse(directory: Path, *, fundamentals=False):
 if __name__ == "__main__":
     target = Path(sys.argv[1])
     target.mkdir(parents=True, exist_ok=True)
-    warehouse(target, fundamentals='--fundamentals' in sys.argv[2:])
+    warehouse(target, fundamentals='--fundamentals' in sys.argv[2:], rising='--rising' in sys.argv[2:])

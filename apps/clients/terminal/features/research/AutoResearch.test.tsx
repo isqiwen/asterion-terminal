@@ -608,6 +608,32 @@ test("starts and stops CLI runners with selected model and can restart completed
   }
 });
 
+test("reopening a studied holdout carries the research question into a fresh date selection", async () => {
+  const studied = create(ResearchSessionSummarySchema, {
+    id: "rs-studied",
+    title: "螺纹趋势",
+    status: "completed",
+    trialBudget: 10,
+    trialsUsed: 10,
+    holdoutBegin: "2026-05-01",
+    openedHoldoutEnd: "2026-05-29",
+  });
+  vi.mocked(lab).mockReset();
+  vi.mocked(lab).mockImplementation(async operation => {
+    if (operation?.case === "listResearchSessions") {
+      return create(ResearchSessionsSchema, { sessions: [studied] }) as never;
+    }
+    return create(ResearchGraveyardSchema) as never;
+  });
+  render(<AutoResearch {...makeContext()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "重开" }));
+  expect(screen.getByDisplayValue("螺纹趋势")).toBeTruthy();
+  expect((screen.getByLabelText("留出封存起始日") as HTMLInputElement).value).toBe("");
+  expect(
+    vi.mocked(lab).mock.calls.some(([operation]) => operation?.case === "createResearchSession"),
+  ).toBe(false);
+});
+
 test("reopens a budget-exhausted topic in one click with fresh budget and launches the active CLI", async () => {
   localStorage.clear();
   localStorage.setItem(

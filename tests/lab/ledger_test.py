@@ -108,6 +108,12 @@ class LedgerAndRedTeamTest(unittest.TestCase):
         self.assertEqual(sess["trials_used"], 0)
         self.assertEqual(sess["trial_budget"], 2)
 
+        self._call("ledger_upsert_hypothesis", {
+            "title": "Trend", "hypothesis_id": "H-guard", "session_id": "rs-guard",
+            "plan": {"first_day": DAYS[0].isoformat(), "development_end": DAYS[19].isoformat(),
+                     "final_day": DAYS[-1].isoformat(), "period": "day", "primary_horizon": 1},
+        })
+
         # Exploration past holdout_begin is blocked without consuming trial budget
         err = self._call_error(
             "lab_run_backtest",
@@ -118,12 +124,18 @@ class LedgerAndRedTeamTest(unittest.TestCase):
                 "symbols": ["SHFE/rb"],
                 "first_day": DAYS[0].isoformat(),
                 "last_day": DAYS[-1].isoformat(),
-                "session_id": "rs-guard",
+                "session_id": "rs-guard", "hypothesis_id": "H-guard",
             },
         )
         self.assertIn("holdout boundary violation", err)
         self.assertEqual(self._call("ledger_get_session", {"session_id": "rs-guard"})["session"]["trials_used"], 0)
 
+        warehouse(self.lab_dir, fundamentals=True)
+        self.assertNotEqual(self._call("lab_dataset_info")["dataset_version"], self.dataset_version)
+        grid = {"session_id": "rs-guard", "hypothesis_id": "H-guard", "strategy": "ma_cross.MaCross",
+                "symbols": ["SHFE/rb", "SHFE/cu"], "separate_symbols": True, "values": {"fast": [2, 3]},
+                "first_day": DAYS[0].isoformat(), "last_day": DAYS[19].isoformat()}
+        self.assertIn("trial budget exhausted", self._call_error("lab_run_sweep", grid))
         # Two exploration runs strictly before holdout_begin succeed and consume budget
         for idx, fast in enumerate((2, 3), start=1):
             bt = self._call(
@@ -135,10 +147,18 @@ class LedgerAndRedTeamTest(unittest.TestCase):
                     "symbols": ["SHFE/rb"],
                     "first_day": DAYS[0].isoformat(),
                     "last_day": DAYS[19].isoformat(),
-                    "session_id": "rs-guard",
+                    "session_id": "rs-guard", "hypothesis_id": "H-guard",
                 },
             )
             self.assertEqual(bt["state"], "succeeded")
+            self.assertEqual(bt["dataset_version"], self.dataset_version)
+
+        self._call_error("lab_run_backtest", {"strategy": "ma_cross.MaCross", "symbols": ["SHFE/rb"],
+                         "first_day": DAYS[0].isoformat(), "last_day": "", "session_id": "rs-guard",
+                         "hypothesis_id": "H-guard"})
+        self._call_error("ledger_post_event", {"session_id": "rs-guard", "hypothesis_id": "H-guard",
+                         "seat": "redteam", "summary": "passed", "kind": "verdict"})
+        self._call_error("ledger_transition_hypothesis", {"hypothesis_id": "H-guard", "stage": "candidate"})
 
         # Third exploration run is rejected due to exhausted trial budget
         err = self._call_error(
@@ -150,13 +170,13 @@ class LedgerAndRedTeamTest(unittest.TestCase):
                 "symbols": ["SHFE/rb"],
                 "first_day": DAYS[0].isoformat(),
                 "last_day": DAYS[19].isoformat(),
-                "session_id": "rs-guard",
+                "session_id": "rs-guard", "hypothesis_id": "H-guard",
             },
         )
         self.assertIn("trial budget exhausted", err)
 
-        # Final Red-Team holdout run with allow_holdout=True is explicitly allowed
-        final_bt = self._call(
+        # Exploration cannot opt into the final holdout.
+        error = self._call_error(
             "lab_run_backtest",
             {
                 "id": "bt-oos-final",
@@ -165,11 +185,11 @@ class LedgerAndRedTeamTest(unittest.TestCase):
                 "symbols": ["SHFE/rb"],
                 "first_day": DAYS[0].isoformat(),
                 "last_day": DAYS[-1].isoformat(),
-                "session_id": "rs-guard",
+                "session_id": "rs-guard", "hypothesis_id": "H-guard",
                 "allow_holdout": True,
             },
         )
-        self.assertEqual(final_bt["state"], "succeeded")
+        self.assertIn("unsupported arguments", error)
 
     def test_graveyard_discipline_and_candidate_gate(self):
         self._call(
@@ -297,6 +317,14 @@ class LedgerAndRedTeamTest(unittest.TestCase):
         )
         writer.commit()
 
+        self._call("ledger_create_session", {
+            "session_id": "rs-factor", "title": "factor", "dataset_version": self._call("lab_dataset_info")["dataset_version"],
+        })
+        self._call("ledger_upsert_hypothesis", {
+            "title": "Composite", "hypothesis_id": "H-factor", "session_id": "rs-factor",
+            "plan": {"first_day": DAYS[0].isoformat(), "development_end": DAYS[-1].isoformat(),
+                     "period": "day", "primary_horizon": 1},
+        })
         # Redundant composite factor check (momentum vs reversal -> |corr| == 1.0 > 0.75)
         fac = self._call(
             "lab_evaluate_factor",
@@ -310,14 +338,14 @@ class LedgerAndRedTeamTest(unittest.TestCase):
                 "last_day": DAYS[-1].isoformat(),
                 "horizons": [1],
                 "groups": 2,
-                "session_id": "rs-bar",
+                "session_id": "rs-factor", "hypothesis_id": "H-factor",
             },
         )
         self.assertEqual(fac["state"], "succeeded")
         dup_check = self._call(
             "lab_barrier_check",
             {
-                "session_id": "rs-bar",
+                "session_id": "rs-factor", "hypothesis_id": "H-factor",
                 "factor_id": "fac-dup-1",
                 "max_corr": 0.75,
             },
@@ -325,14 +353,20 @@ class LedgerAndRedTeamTest(unittest.TestCase):
         self.assertFalse(dup_check["passed"], dup_check)
         self.assertIn("redundant_factor", dup_check["failure_tags"])
 
+    def _rising_market(self):
+        warehouse(self.lab_dir, rising=True)
+        self.dataset_version = self._call("lab_dataset_info")["dataset_version"]
+
     def test_red_team_audit_unlocks_candidate_and_tracks_seats(self):
+        self._rising_market()
         self._call(
             "ledger_create_session",
             {
                 "session_id": "rs-full",
                 "title": "MA Cross full loop",
                 "dataset_version": self.dataset_version,
-                "trial_budget": 10,
+                "trial_budget": 2,
+                "holdout_begin": DAYS[22].isoformat(),
             },
         )
         self._call(
@@ -354,6 +388,8 @@ class LedgerAndRedTeamTest(unittest.TestCase):
                 "title": "Short-window trend on rb",
                 "family": "trend",
                 "module_ref": "strategies/ma_cross.py",
+                "plan": {"first_day": DAYS[0].isoformat(), "development_end": DAYS[21].isoformat(),
+                         "final_day": DAYS[-1].isoformat(), "period": "day", "primary_horizon": 1},
             },
         )
         bt = self._call(
@@ -364,7 +400,7 @@ class LedgerAndRedTeamTest(unittest.TestCase):
                 "params": {"fast": 2, "slow": 4, "lots": 1},
                 "symbols": ["SHFE/rb"],
                 "first_day": DAYS[0].isoformat(),
-                "last_day": DAYS[-1].isoformat(),
+                "last_day": DAYS[21].isoformat(),
                 "slippage_ticks": 1,
                 "session_id": "rs-full",
                 "hypothesis_id": "H-ma-1",
@@ -381,7 +417,7 @@ class LedgerAndRedTeamTest(unittest.TestCase):
                 "params": {"fast": 2, "slow": 4, "lots": 1},
                 "symbols": ["SHFE/rb"],
                 "first_day": DAYS[0].isoformat(),
-                "last_day": DAYS[-1].isoformat(),
+                "last_day": DAYS[21].isoformat(),
                 "stress_slippage_ticks": [0, 2],
                 "processes": 1,
                 "session_id": "rs-full",
@@ -391,19 +427,22 @@ class LedgerAndRedTeamTest(unittest.TestCase):
         )
         self.assertFalse(sw["active"])
 
-        # Strict threshold audit should pass on the rising fixture trend (or adjust min_dsr=0.50 for 29-day fixture)
-        audit = self._call(
-            "lab_red_team_audit",
-            {
-                "session_id": "rs-full",
-                "hypothesis_id": "H-ma-1",
-                "run_id": "bt-rt-1",
-                "sweep_id": "sw-rt-slip",
-                "min_dsr": 0.50,
-                "min_breakeven_slippage_ticks": 2,
-                "max_cap_hit_rate": 1.0,
-            },
-        )
+        audit_args = {"session_id": "rs-full", "hypothesis_id": "H-ma-1", "run_id": "bt-rt-1",
+                      "sweep_id": "sw-rt-slip"}
+        self._call_error("lab_red_team_audit", audit_args | {"min_dsr": 0})
+        self.assertFalse(self._call("lab_red_team_audit", audit_args | {"sweep_id": ""})["passed"])
+        (self.repo / "strategies/ma_cross.py").write_text("raise RuntimeError('working tree was loaded')\n")
+
+        async def competing_audits():
+            return await asyncio.gather(*(self.server.call_tool("lab_red_team_audit", audit_args) for _ in range(2)))
+        audit, retry = asyncio.run(competing_audits())
+        self.assertEqual(retry, audit)
+        self.assertEqual(self._call("lab_red_team_audit", audit_args), audit)
+        self.assertEqual(audit["effective_trials"], 1)
+        self.assertEqual(next(c for c in audit["checks"] if c["name"] == "holdout_oos")["oos_days"], 8)
+        self._call_error("lab_red_team_audit", audit_args | {"run_id": "sw-rt-slip-0"})
+        self._call_error("ledger_upsert_hypothesis", {"session_id": "rs-full", "hypothesis_id": "H-ma-1",
+                         "title": "different strategy", "module_ref": "strategies/different.py"})
         self.assertTrue(audit["passed"], audit)
         self.assertIn("dsr", audit["metrics"])
 
@@ -445,9 +484,12 @@ class LedgerAndRedTeamTest(unittest.TestCase):
             )
         ).get_research_session
         self.assertEqual(detail_pb.session.id, "rs-full")
+        self.assertEqual(detail_pb.session.opened_holdout_end, DAYS[-1].isoformat())
         self.assertEqual(len(detail_pb.seats), 1)
         self.assertEqual(len(detail_pb.hypotheses), 1)
         self.assertEqual(detail_pb.hypotheses[0].stage, "candidate")
+        self.assertEqual(detail_pb.hypotheses[0].plan.development_end, DAYS[21].isoformat())
+        self.assertTrue(detail_pb.hypotheses[0].holdout_run_id.startswith("oos-"))
         self.assertGreater(detail_pb.hypotheses[0].metrics["dsr"], 0.0)
         self.assertGreaterEqual(len(detail_pb.events), 3)
 
@@ -560,6 +602,56 @@ class LedgerAndRedTeamTest(unittest.TestCase):
             )
         ).list_research_graveyard
         self.assertEqual(len(filtered_grave.entries), 0)
+
+    def test_short_holdout_stays_spent_after_an_unsuccessful_final_audit(self):
+        self._rising_market()
+        sid, hid = "rs-short", "H-short"
+        start, dev, split, end = [DAYS[i].isoformat() for i in (0, 26, 27, -1)]
+        session = dict(
+            title="Short holdout", dataset_version=self.dataset_version, holdout_begin=split, trial_budget=3
+        )
+        plan = dict(first_day=start, development_end=dev, final_day=end, period="day", primary_horizon=1)
+        self._call("ledger_create_session", session | {"session_id": sid})
+        self._call(
+            "ledger_upsert_hypothesis", dict(session_id=sid, hypothesis_id=hid, title="trend", plan=plan)
+        )
+        base = dict(
+            session_id=sid,
+            hypothesis_id=hid,
+            strategy="ma_cross.MaCross",
+            params={"fast": 2, "slow": 4},
+            symbols=["SHFE/rb"],
+            first_day=start,
+            last_day=dev,
+        )
+        self._call("lab_run_backtest", base | {"id": "short-dev"})
+        module = self.repo / "strategies/ma_cross.py"
+        original = module.read_bytes()
+        module.write_bytes(original + b"\n# Alternative research revision\n")
+        self._call("lab_run_sweep", base | {"id": "wrong-source", "stress_slippage_ticks": [1, 2]})
+        mismatch = self._call(
+            "lab_red_team_audit",
+            dict(session_id=sid, hypothesis_id=hid, run_id="short-dev", sweep_id="wrong-source"),
+        )
+        self.assertFalse(mismatch["passed"])
+        self.assertIsNone(self.server.ledger.holdout_use(sid))
+        module.write_bytes(original)
+        self._call("lab_run_sweep", base | {"id": "short-stress", "stress_slippage_ticks": [1, 2]})
+        result = self._call(
+            "lab_red_team_audit",
+            dict(session_id=sid, hypothesis_id=hid, run_id="short-dev", sweep_id="short-stress"),
+        )
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["failure_tags"], ["holdout_decay"])
+        self.assertEqual(result["checks"][-1]["oos_days"], 3)
+        self._call_error("ledger_transition_hypothesis", dict(hypothesis_id=hid, stage="candidate"))
+        self.server.ledger.delete_session(sid)
+        self._call("ledger_create_session", session | {"session_id": "rs-clone"})
+        self.assertIn("previously opened", self._call_error("ledger_upsert_hypothesis",
+                      dict(session_id="rs-clone", hypothesis_id="H-clone", title="clone", plan=plan)))
+        self.server.session_id = "rs-clone"
+        self.assertIn("outside", self._call_error("lab_get_run", {"kind": "run", "id": "short-dev"}))
+        self.assertIn("bound", self._call_error("lab_run_backtest", base))
 
     def test_seat_recovery_on_restart_reset_rpc_and_stale_expiry(self):
         from asterion.lab_pb2 import Request

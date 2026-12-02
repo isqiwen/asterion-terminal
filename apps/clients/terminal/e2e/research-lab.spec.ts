@@ -6,18 +6,17 @@ import { test, expect, type Page } from "./test";
 
 const source = join(__dirname, "../../../..");
 
-// Lab's fixture warehouse in the independent fixture Warehouse directory, once
-// for the tests of this file.
-let prepared = false;
-function prepare() {
-  if (prepared) return;
-  prepared = true;
+let prepared: boolean | undefined;
+function prepare(rising = false) {
+  if (prepared === rising) return;
+  prepared = rising;
   execFileSync(join(source, "build/electron-resources/python/bin/python3"), [
     "-I",
     "-B",
     join(source, "tests/lab/warehouse_fixture.py"),
     join(source, "apps/services/lab"),
     join(process.env.ASTERION_TEST_WAREHOUSE_TLS!, "../../data"),
+    ...(rising ? ["--rising"] : []),
   ]);
 }
 
@@ -139,7 +138,7 @@ test(
   { tag: "@journey" },
   async ({ page }) => {
     test.setTimeout(90000);
-    prepare();
+    prepare(true);
     await page.goto("/");
     await openView(page, "autoResearch");
     await expect(page.getByText("尚无 AI 研究课题")).toBeVisible({ timeout: 15000 });
@@ -193,6 +192,8 @@ call("ledger_upsert_hypothesis", {
     "title": "双均线短周期趋势", "family": "trend",
     "thesis": "Fast/slow MA cross captures rb directional momentum.",
     "module_ref": "strategies/ma_cross.py",
+    "plan": {"first_day": "2026-01-05", "development_end": "2026-02-04",
+             "final_day": "2026-02-13", "period": "day", "primary_horizon": 1},
 })
 call("ledger_upsert_hypothesis", {
     "session_id": "rs-e2e-1", "hypothesis_id": "H-e2e-2", "parent_id": "H-e2e-1",
@@ -204,17 +205,19 @@ call("ledger_transition_hypothesis", {
     "verdict_reason": "Wiped out by 2-tick slippage",
     "failure_tags": ["cost_killed"], "seat": "barrier-1",
 })
-bt = call("lab_run_backtest", {
-    "id": "bt-e2e-auto-1", "strategy": "ma_cross.MaCross",
+base = {
+    "strategy": "ma_cross.MaCross",
     "params": {"fast": 2, "slow": 4, "lots": 1}, "symbols": ["SHFE/rb"],
-    "first_day": "2026-01-05", "last_day": "2026-02-13", "slippage_ticks": 1,
+    "first_day": "2026-01-05", "last_day": "2026-02-04", "slippage_ticks": 1,
     "session_id": "rs-e2e-1", "hypothesis_id": "H-e2e-1",
-    "seat": "builder-1", "allow_holdout": True,
-})
+    "seat": "builder-1",
+}
+bt = call("lab_run_backtest", base | {"id": "bt-e2e-auto-1"})
+call("lab_run_sweep", base | {"id": "cost-e2e-auto", "stress_slippage_ticks": [1, 2]})
 assert bt["state"] == "succeeded", bt
 audit = call("lab_red_team_audit", {
     "session_id": "rs-e2e-1", "hypothesis_id": "H-e2e-1", "run_id": "bt-e2e-auto-1",
-    "min_dsr": 0.5, "max_cap_hit_rate": 1.0, "min_holdout_sharpe": -10.0,
+    "sweep_id": "cost-e2e-auto",
 })
 assert audit["passed"], audit
 call("ledger_transition_hypothesis", {
@@ -234,7 +237,7 @@ proc.wait(timeout=15)
     // Terminal's topic list picks up the live topic written by the external MCP process.
     const topicsTable = page.getByRole("table", { name: "研究课题" });
     await expect(topicsTable.getByText("螺纹趋势自动研究")).toBeVisible({ timeout: 15000 });
-    await expect(topicsTable.getByText("1 / 10")).toBeVisible();
+    await expect(topicsTable.getByText("2 / 10")).toBeVisible();
     await page.screenshot({
       path: join(__dirname, "../test-results/research-lab-auto-list.png"),
     });
@@ -256,7 +259,7 @@ proc.wait(timeout=15)
     await expect(page.getByText(/Red-Team ACCEPTED H-e2e-1/)).toBeVisible({ timeout: 15000 });
     await expect(page.getByLabel("代理席位").getByText("H-e2e-1", { exact: true })).toBeVisible();
     await expect(page.getByLabel("代理席位").getByText("H-e2e-2")).toHaveCount(0);
-    await expect(page.getByText("1 / 10")).toBeVisible();
+    await expect(page.getByText("2 / 10")).toBeVisible();
 
     for (const width of [1440, 800]) {
       await page.setViewportSize({ width, height: 900 });
@@ -298,10 +301,9 @@ proc.wait(timeout=15)
     await page.screenshot({
       path: join(__dirname, "../test-results/research-lab-auto-hypotheses.png"),
     });
-    await page
-      .locator(".auto-table tbody tr", { hasText: "双均线短周期趋势" })
-      .getByRole("button", { name: "回测", exact: true })
-      .click();
+    await page.getByText("双均线短周期趋势", { exact: true }).click();
+    await expect(page.getByText("预登记", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "留出回测", exact: true }).click();
     await expect(page.getByRole("heading", { name: "月度收益" })).toBeVisible({ timeout: 15000 });
   },
 );

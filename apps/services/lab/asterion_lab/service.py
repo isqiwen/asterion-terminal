@@ -3,6 +3,7 @@ fixed Warehouse versions run on a small thread pool."""
 import asyncio
 import collections
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import datetime
 import json
 import math
@@ -72,6 +73,9 @@ class Service:
         self.runs.interrupt()
         if ledger := self._open_ledger():
             ledger.interrupt_seats()
+            for trial in ledger.pending_submissions():
+                ledger.resolve_submission(trial["session_id"], trial["hypothesis_id"], trial["id"], trial["kind"],
+                                          trial["cost"], self.has_research_artifact(trial["kind"], trial["id"]))
         self.prune_sources()
         self.backtests = {}  # run id -> its child process or _PooledWorker, while it runs
         self.waiting = collections.deque()  # (sweep, AdmittedRun, limit) not started yet
@@ -103,6 +107,7 @@ class Service:
             result = getattr(response, call)
             if call in (
                 "start_backtest",
+                "start_research_replay",
                 "start_sweep",
                 "cancel_run",
                 "cancel_sweep",
@@ -112,7 +117,12 @@ class Service:
                 "build_package",
             ):
                 async with self.admission:
-                    await handler(getattr(request, call), result)
+                    job = getattr(request, call)
+                    base = job.base if call == "start_sweep" else job
+                    if call in ("start_sweep", "start_factor", "start_backtest") and base.HasField("research"):
+                        await self.start_research_trial(call, job, base, handler, result)
+                    else:
+                        await handler(job, result)
             else:
                 await handler(getattr(request, call), result)
             result.SetInParent()
@@ -125,6 +135,48 @@ class Service:
             response.error.code = ErrorCode.ERROR_CODE_OPERATION_FAILED
             response.error.message = str(error)
         return response
+
+    def has_research_artifact(self, kind, identity):
+        if kind == "factor":
+            return self.factor_path(identity).exists()
+        if kind == "run":
+            return self.runs.get(identity) is not None
+        return identity in self.runs.sweep_ids()
+
+    async def start_research_trial(self, call, job, base, handler, result):
+        kind, cost = ("factor" if call == "start_factor" else "run"), 1
+        if call == "start_sweep":
+            parsed = sweeps.validate_sweep(job, self.waiting)
+            kind = "stress" if job.slippage_ticks else "sweep"
+            cost = (
+                parsed["max_trials"]
+                or len(job.strategies)
+                or len(parsed["symbol_items"]) * math.prod(parsed["axis_lengths"])
+            )
+        if not IDENTITY.fullmatch(job.id) or self.has_research_artifact(kind, job.id):
+            raise ValueError("research artifact id is invalid or already used")
+        sid, hid = base.research.session_id, base.research.hypothesis_id
+        period = PERIODS.get(base.period, "day")
+        with closing(ResearchLedger(self.directory)) as ledger:
+            base.dataset_version = ledger.reserve_trial(
+                sid,
+                hid,
+                job.id,
+                kind,
+                cost,
+                base.first_day,
+                base.last_day,
+                f"{period}m" if isinstance(period, int) else period,
+                getattr(base, "horizons", ()),
+            )
+            try:
+                await handler(job, result)
+            except BaseException:
+                ledger.resolve_submission(
+                    sid, hid, job.id, kind, cost, self.has_research_artifact(kind, job.id)
+                )
+                raise
+            ledger.resolve_submission(sid, hid, job.id, kind, cost, True)
 
     async def read(self, function, *arguments):
         return await asyncio.get_running_loop().run_in_executor(self.reads, function, *arguments)
@@ -145,16 +197,9 @@ class Service:
         record = self.runs.record(request.run_id)
         if "rolling" in record["statistics"]:
             raise ValueError("choose a single backtest from the rolling validation candidates")
-        name = f"sweep-{row['sweep']}" if row["sweep"] else f"run-{row['id']}"
-        copies = [
-            path
-            for path in (self.directory / "sources").glob(f"{name}-*")
-            if path.name.rsplit("-", 1)[0] == name
-        ]
-        if len(copies) != 1:
-            raise ValueError(f"the frozen source of run {request.run_id} is missing or ambiguous")
-        fields = repository.inspect_required_fields(copies[0], row["strategy"], row["params"])
-        result = package.build(copies[0], row["strategy"], required_fields=fields)
+        source = self.frozen_source(row)
+        fields = repository.inspect_required_fields(source, row["strategy"], row["params"])
+        result = package.build(source, row["strategy"], required_fields=fields)
         research = result.manifest.research
         research.run_id = request.run_id
         research.dataset_version = row["dataset_version"]
@@ -175,6 +220,14 @@ class Service:
 
     def build_warmup(self, request):
         return warmup.build_warmup(request, dataset=self.dataset, data_version=self.data_version)
+
+    def frozen_source(self, row):
+        name = f"sweep-{row['sweep']}" if row["sweep"] else f"run-{row['id']}"
+        copies = [path for path in (self.directory / "sources").glob(f"{name}-*")
+                  if path.name.rsplit("-", 1)[0] == name]
+        if len(copies) != 1:
+            raise ValueError(f"the frozen source of run {row['id']} is missing or ambiguous")
+        return copies[0]
 
     async def on_build_warmup(self, request, result):
         result.CopyFrom(await self.read(self.build_warmup, request))
@@ -242,7 +295,7 @@ class Service:
             raise ValueError("cost_bps must be a non-negative finite number")
         admitted = AdmittedFactor(evaluation=request)
         tables = ("daily", "minutes") if is_minutes else ("daily",)
-        admitted.pinned.dataset_version = self.data_version(version, tables)
+        admitted.pinned.dataset_version = self.data_version(version or request.dataset_version, tables)
         if request.symbols and (not request.first_day or not request.last_day):
             exchanges = frozenset(s.split("/")[0] for s in request.symbols if s)
             cache_key = (admitted.pinned.dataset_version, exchanges, is_minutes)
@@ -328,7 +381,7 @@ class Service:
         """The run with the research dataset version it reads."""
         tables = ("daily",) if request.period == Period.PERIOD_DAY else ("daily", "minutes")
         admitted = AdmittedRun(backtest=request)
-        admitted.pinned.dataset_version = self.data_version(version, tables)
+        admitted.pinned.dataset_version = self.data_version(version or request.dataset_version, tables)
         if resolve_dates and request.symbols and (not request.first_day or not request.last_day):
             is_minutes = request.period != Period.PERIOD_DAY
             exchanges = {s.split("/")[0] for s in request.symbols if s}
@@ -639,6 +692,11 @@ class Service:
             raise ValueError("factor batch id is invalid or already used")
         if not request.evaluations:
             raise ValueError("a factor batch requires one or more evaluations")
+        if any(item.HasField("research") for item in request.evaluations):
+            raise ValueError("submit registered factor evaluations individually")
+        versions = {item.dataset_version for item in request.evaluations if item.dataset_version}
+        if len(versions) > 1:
+            raise ValueError("a factor batch uses one dataset version")
         seen = set()
         for item in request.evaluations:
             if item.id in seen:
@@ -648,7 +706,7 @@ class Service:
             item.period not in (Period.PERIOD_UNSPECIFIED, Period.PERIOD_DAY)
             for item in request.evaluations
         )
-        version = self.data_version("", ("daily", "minutes") if needs_minutes else ("daily",))
+        version = self.data_version(next(iter(versions), ""), ("daily", "minutes") if needs_minutes else ("daily",))
         admitted_list, span_cache = [], {}
         try:
             for item in request.evaluations:
@@ -1083,6 +1141,50 @@ class Service:
         await self.checked_run(request)
         admitted = await self.read(self.pin_backtest, request)
         admitted = await asyncio.to_thread(self.with_source, admitted, f"run-{request.id}")
+        await self.start_admitted_backtest(admitted)
+
+    def research_replay(self, used):
+        row = self.runs.get(used["run_id"])
+        if row is None or row["state"] != "succeeded":
+            raise ValueError("a research replay requires a successful development run")
+        record = self.runs.record(row["id"])
+        if record["started_ns"] != used["started_ns"] or "rolling" in record["statistics"]:
+            raise ValueError("development record has changed or is a rolling selector")
+        if not row["end_day"] < used["first_day"] <= used["last_day"]:
+            raise ValueError("holdout must follow development")
+        admitted = AdmittedRun()
+        bt = admitted.backtest
+        bt.id, bt.strategy, bt.repository = (
+            used["replay_id"],
+            row["strategy"],
+            record["strategy"]["repository"],
+        )
+        bt.first_day, bt.last_day = row["begin_day"], used["last_day"]
+        bt.symbols.extend(row["symbols"])
+        bt.period = next(k for k, v in PERIODS.items() if str(v) == row["period"].removesuffix("m"))
+        parameters(bt.params, record["params"])
+        wire.run_settings(bt, row["settings"])
+        bt.holdout_day = used["first_day"]
+        admitted.pinned.dataset_version = row["dataset_version"]
+        admitted.pinned.commit, admitted.pinned.changes = row["commit"], row["changes"]
+        source = self.frozen_source(row)
+        admitted.source = tempfile.mkdtemp(prefix=f"run-{bt.id}-", dir=source.parent)
+        shutil.copytree(source, admitted.source, dirs_exist_ok=True)
+        return admitted
+
+    async def on_start_research_replay(self, request, _):
+        # Concurrent audit readers resume the single run allocated by the ledger.
+        ledger = self._open_ledger()
+        if ledger is None:
+            raise ValueError("no holdout admission for this replay")
+        used = ledger.authorized_replay(request.id)
+        if await self.read(self.runs.get, request.id) is not None:
+            return
+        self.check_run_id(request.id)
+        await self.start_admitted_backtest(await self.read(self.research_replay, used))
+
+    async def start_admitted_backtest(self, admitted):
+        request = admitted.backtest
         self.activity[request.id] = dict(
             id=request.id,
             kind="backtest",
@@ -1485,6 +1587,10 @@ class Service:
                 )
             ):
                 raise ValueError("a running or waiting run cannot be deleted")
+            if ledger := self._open_ledger():
+                ledger.discard_evidence(members, "run")
+                if sweep:
+                    ledger.discard_evidence([sweep], "sweep")
             await asyncio.to_thread(self.runs.delete, members)
             await asyncio.to_thread(
                 self.remove_sources,
@@ -1504,6 +1610,8 @@ class Service:
             path = self.factor_path(request.id)
             if not IDENTITY.fullmatch(request.id) or not path.exists():
                 raise ValueError(f"no factor result {request.id}")
+            if ledger := self._open_ledger():
+                ledger.discard_evidence([request.id], "factor")
             path.unlink()
             await asyncio.to_thread(self.remove_sources, f"factor-{request.id}")
             self.recent_tasks = collections.deque(
@@ -1517,29 +1625,22 @@ class Service:
             raise ValueError("no such run is running")
         process.terminate()
 
-    def run_detail(self, identity):
+    def run_detail(self, identity, settlements_only=False):
         row = self.runs.get(identity)
         if row is None:
             raise ValueError(f"no run {identity}")
         record = (self.runs.root / identity / "run.json").read_text()
         if row["state"] != "succeeded":
             return row, record, None
-        return row, record, {
-            name: self.runs.table(identity, name) for name in ("equity", "settlements", "fills")
-        }
+        names = ("settlements",) if settlements_only else ("equity", "settlements", "fills")
+        return row, record, {name: self.runs.table(identity, name) for name in names}
 
     async def on_get_run(self, request, reply):
-        row, record, tables = await self.read(self.run_detail, request.id)
+        row, record, tables = await self.read(self.run_detail, request.id, request.settlements_only)
         summary(reply.summary, row)
         reply.record = record
         if tables is None:
             return
-        for point in tables["equity"].iter_rows(named=True):
-            reply.equity.add(
-                time_ms=point["time_ns"] // 1_000_000,
-                equity=decimal(point["equity"]),
-                settlement=point["event"] == "settlement",
-            )
         for day in tables["settlements"].iter_rows(named=True):
             reply.days.add(
                 trading_day=day["trading_day"].isoformat(),
@@ -1548,6 +1649,14 @@ class Service:
                 balance=decimal(day["balance"]),
                 fees=decimal(day["fees"]),
                 margin=decimal(day["margin"]),
+            )
+        if request.settlements_only:
+            return
+        for point in tables["equity"].iter_rows(named=True):
+            reply.equity.add(
+                time_ms=point["time_ns"] // 1_000_000,
+                equity=decimal(point["equity"]),
+                settlement=point["event"] == "settlement",
             )
         for fill in tables["fills"].iter_rows(named=True):
             reply.fills.add(
@@ -1622,6 +1731,7 @@ class Service:
         target.seats_active = item["seats_active"]
         target.checker_accepted = item["checker_accepted"]
         target.checker_rejected = item["checker_rejected"]
+        target.opened_holdout_end = item["opened_holdout_end"] or ""
 
     async def on_list_research_sessions(self, request, result):
         ledger = self._open_ledger()
@@ -1645,6 +1755,10 @@ class Service:
         entry.factor_id = hyp["factor_id"] or ""
         entry.run_id = hyp["run_id"] or ""
         entry.sweep_id = hyp["sweep_id"] or ""
+        entry.holdout_run_id = hyp["holdout_run_id"] or ""
+        if plan := hyp["plan"]:
+            for field in entry.plan.DESCRIPTOR.fields:
+                setattr(entry.plan, field.name, plan[field.name])
         for k, v in hyp["metrics"].items():
             if isinstance(v, (int, float)) and math.isfinite(float(v)):
                 entry.metrics[k] = float(v)

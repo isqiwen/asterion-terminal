@@ -962,9 +962,10 @@ def statistics(horizon: int, ic, linear_ic=None) -> dict:
             result["ir"] = result["mean"] / deviation
             # Returns over `horizon` bars overlap: about count / horizon are independent.
             result["t"] = result["ir"] * math.sqrt(count / horizon)
-            nw = lab_stats.newey_west_tstat(ic, max_lag=max(1, horizon - 1))
-            if nw is not None and nw["t"] is not None:
-                result["t_hac"] = nw["t"]
+            if count >= horizon:
+                nw = lab_stats.newey_west_tstat(ic, max_lag=horizon - 1)
+                if nw is not None:
+                    result["t_hac"] = nw["t"]
     return result
 
 

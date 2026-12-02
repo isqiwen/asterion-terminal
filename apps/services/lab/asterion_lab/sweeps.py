@@ -259,7 +259,7 @@ def compute_sweep_pbo(runs_store, rows: list, embargo: int | None = None) -> dic
         and BATCH_STRATEGY not in row["params"]
         and SLIPPAGE_STRESS not in row["params"]
     ]
-    if len(succeeded) < 2:
+    if len(succeeded) < 2 or len(succeeded) != len(rows):
         return None
     series_by_run = []
     common_days = None
@@ -269,7 +269,7 @@ def compute_sweep_pbo(runs_store, rows: list, embargo: int | None = None) -> dic
             record = runs_store.record(row["id"])
             deposit = float(record["costs"]["deposit"])
             if deposit <= 0:
-                continue
+                return None
             ann = record.get("statistics", {}).get("annual_periods")
             if ann:
                 annual_periods = float(ann)
@@ -277,13 +277,18 @@ def compute_sweep_pbo(runs_store, rows: list, embargo: int | None = None) -> dic
             days = [d.isoformat() for d in settlements["trading_day"]]
             equities = [float(e) for e in settlements["equity"]]
         except (OSError, KeyError, ValueError):
-            continue
+            return None
         if len(days) < 16:
-            continue
+            return None
         rets = {}
         prev = deposit
+        holdout = record["statistics"].get("holdout_day")
         for d_str, eq in zip(days, equities):
-            rets[d_str] = (eq / prev - 1.0) if prev > 0 else 0.0
+            if holdout and d_str >= holdout:
+                break
+            if prev <= 0:
+                return None
+            rets[d_str] = eq / prev - 1.0
             prev = eq
         series_by_run.append(rets)
         day_set = set(rets)

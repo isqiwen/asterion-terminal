@@ -12,6 +12,7 @@ import argparse
 import asyncio
 import json
 import math
+import os
 from pathlib import Path
 import sys
 import time
@@ -31,9 +32,8 @@ from asterion.lab_pb2 import (
     WalkForward,
 )
 
-from asterion_lab.client import LabCallError, LabClient
+from asterion_lab.client import LabCallError, LabClient, default_root, live_endpoint
 from asterion_lab.ledger import (
-    EVENT_KINDS,
     SEAT_ROLES,
     SEAT_STATES,
     SESSION_STATUSES,
@@ -293,6 +293,18 @@ def _build_extra_factors(items) -> list[ExtraFactor]:
     return result
 
 
+_BACKTEST_SETTINGS = {
+    "periods_per_year": {"type": "number"},
+    "zero_risk_free_rate": {"type": "boolean"},
+    "max_daily_cancels_per_contract": {"type": "integer"},
+    "max_working_orders": {"type": "integer"},
+    **{name: {"type": "string"} for name in (
+        "fee_multiplier", "margin_multiplier", "max_order_lots", "max_contract_lots", "max_gross_lots",
+        "max_gross_weight", "max_net_weight", "max_margin_ratio", "min_rebalance_weight", "max_price_deviation",
+    )},
+}
+
+
 TOOLS = [
     {
         "name": "lab_dataset_info",
@@ -364,9 +376,8 @@ TOOLS = [
                 "min_volume": {"type": "number"},
                 "min_open_interest": {"type": "number"},
                 "session_id": {"type": "string", "description": "Optional research session ID to enforce guardrails and log checker events."},
-                "hypothesis_id": {"type": "string", "description": "Optional hypothesis ID to link this factor evaluation to."},
+                "hypothesis_id": {"type": "string", "description": "Registered hypothesis ID to link this factor evaluation to."},
                 "seat": {"type": "string", "description": "Optional agent seat name (default 'lab-checker')."},
-                "allow_holdout": {"type": "boolean", "description": "Set true only for final Red-Team audit past holdout_begin."},
                 "wait": {"type": "boolean", "description": "Wait for completion (default true)."},
                 "timeout_seconds": {"type": "number", "description": "Max wait seconds (default 300)."},
             },
@@ -389,16 +400,10 @@ TOOLS = [
                 "deposit": {"type": "string", "description": "Initial capital (default '1000000')."},
                 "slippage_ticks": {"type": "integer", "description": "Slippage in ticks (default 1)."},
                 "holdout_day": {"type": "string"},
-                "fee_multiplier": {"type": "string"},
-                "margin_multiplier": {"type": "string"},
-                "max_gross_weight": {"type": "string"},
-                "max_net_weight": {"type": "string"},
-                "max_margin_ratio": {"type": "string"},
-                "min_rebalance_weight": {"type": "string"},
+                **_BACKTEST_SETTINGS,
                 "session_id": {"type": "string", "description": "Optional research session ID to enforce guardrails and log checker events."},
-                "hypothesis_id": {"type": "string", "description": "Optional hypothesis ID to link this run to."},
+                "hypothesis_id": {"type": "string", "description": "Registered hypothesis ID to link this run to."},
                 "seat": {"type": "string", "description": "Optional agent seat name (default 'lab-checker')."},
-                "allow_holdout": {"type": "boolean", "description": "Set true only for final Red-Team audit past holdout_begin."},
                 "wait": {"type": "boolean", "description": "Wait for completion (default true)."},
                 "timeout_seconds": {"type": "number", "description": "Max wait seconds (default 300)."},
             },
@@ -420,6 +425,7 @@ TOOLS = [
                 "period": {"type": "string"},
                 "deposit": {"type": "string"},
                 "slippage_ticks": {"type": "integer"},
+                **_BACKTEST_SETTINGS,
                 "holdout_day": {"type": "string"},
                 "values": {
                     "type": "object",
@@ -453,9 +459,8 @@ TOOLS = [
                     },
                 },
                 "session_id": {"type": "string", "description": "Optional research session ID to enforce guardrails and log checker events."},
-                "hypothesis_id": {"type": "string", "description": "Optional hypothesis ID to link this sweep to."},
+                "hypothesis_id": {"type": "string", "description": "Registered hypothesis ID to link this sweep to."},
                 "seat": {"type": "string", "description": "Optional agent seat name (default 'lab-checker')."},
-                "allow_holdout": {"type": "boolean", "description": "Set true only for final Red-Team audit past holdout_begin."},
                 "wait": {"type": "boolean", "description": "Wait for completion (default true)."},
                 "timeout_seconds": {"type": "number", "description": "Max wait seconds (default 600)."},
             },
@@ -560,7 +565,7 @@ TOOLS = [
     },
     {
         "name": "ledger_upsert_hypothesis",
-        "description": "Create or update a research hypothesis with economic thesis, family, parent lineage, module path, or linked Lab artifact IDs.",
+        "description": "Create or update a research hypothesis with economic thesis, family, parent lineage, module path, and immutable evaluation plan.",
         "inputSchema": {
             "type": "object",
             "required": ["session_id", "title"],
@@ -572,10 +577,16 @@ TOOLS = [
                 "thesis": {"type": "string"},
                 "family": {"type": "string"},
                 "module_ref": {"type": "string"},
-                "factor_id": {"type": "string"},
-                "run_id": {"type": "string"},
-                "sweep_id": {"type": "string"},
-                "metrics": {"type": "object"},
+                "plan": {
+                    "type": "object",
+                    "description": "Register before evaluation. Dates are inclusive. final_day is required for a sealed topic.",
+                    "required": ["first_day", "development_end", "period", "primary_horizon"],
+                    "properties": {
+                        "first_day": {"type": "string"}, "development_end": {"type": "string"},
+                        "final_day": {"type": "string"}, "period": {"type": "string"},
+                        "primary_horizon": {"type": "integer", "minimum": 1},
+                    },
+                },
             },
         },
     },
@@ -603,17 +614,13 @@ TOOLS = [
             "properties": {
                 "session_id": {"type": "string"},
                 "seat": {"type": "string"},
-                "kind": {"type": "string", "enum": list(EVENT_KINDS), "description": "Default 'hub'."},
+                "kind": {"type": "string", "enum": ["hub", "note"], "description": "Default 'hub'."},
                 "summary": {"type": "string"},
                 "hypothesis_id": {"type": "string"},
                 "detail": {"type": "object"},
                 "run_id": {"type": "string"},
                 "factor_id": {"type": "string"},
                 "sweep_id": {"type": "string"},
-                "accepted": {
-                    "type": "boolean",
-                    "description": "Omit for ordinary progress notes; set only for explicit gate pass/fail outcomes.",
-                },
             },
         },
     },
@@ -675,14 +682,7 @@ TOOLS = [
                 "session_id": {"type": "string"},
                 "hypothesis_id": {"type": "string"},
                 "run_id": {"type": "string"},
-                "sweep_id": {"type": "string"},
-                "min_dsr": {"type": "number", "description": "Minimum Deflated Sharpe Ratio (default 0.95)."},
-                "max_pbo": {"type": "number", "description": "Maximum CSCV PBO (default 0.50)."},
-                "min_breakeven_slippage_ticks": {"type": "integer", "description": "Minimum slippage ticks that must stay profitable (default 2)."},
-                "max_year_share": {"type": "number", "description": "Max single-year share of positive returns (default 0.60)."},
-                "max_symbol_share": {"type": "number", "description": "Max single-symbol share of positive PnL (default 0.60)."},
-                "max_cap_hit_rate": {"type": "number", "description": "Max 10%-volume participation cap hit rate (default 0.25)."},
-                "min_holdout_sharpe": {"type": "number", "description": "Minimum sealed holdout OOS Sharpe (default 0.0)."},
+                "sweep_id": {"type": "string", "description": "Slippage stress sweep with the candidate configuration and at least one level of two ticks or more."},
                 "seat": {"type": "string"},
             },
         },
@@ -721,8 +721,9 @@ def _with_annotations(tool: dict) -> dict:
 class LabMCPServer:
     """MCP JSON-RPC 2.0 handler backed by `LabClient` and `ResearchLedger`."""
 
-    def __init__(self, client: LabClient, *, ledger: ResearchLedger | None = None):
+    def __init__(self, client: LabClient, *, ledger: ResearchLedger | None = None, session_id: str = ""):
         self.client = client
+        self.session_id = session_id
         self.ledger = ledger or ResearchLedger(client.lab_directory)
         self._owns_ledger = ledger is None
         self._extra_tools: list[dict] = []
@@ -835,7 +836,54 @@ class LabMCPServer:
                 return {"id": factor_id, "state": "running", "timed_out": True}
             await asyncio.sleep(0.25)
 
+    async def submit_trial(self, args, request):
+        job = getattr(request, request.WhichOneof("call"))
+        base = job.base if request.HasField("start_sweep") else job
+        if args.get("session_id") or args.get("hypothesis_id"):
+            if not args.get("session_id") or not args.get("hypothesis_id"):
+                raise ValueError("a research trial requires session_id and hypothesis_id")
+            base.research.session_id = args["session_id"]
+            base.research.hypothesis_id = args["hypothesis_id"]
+        await self.client.call(request)
+
+    async def scoped_args(self, name, args):
+        sid = self.session_id
+        if args.get("session_id", sid) != sid or name == "ledger_create_session":
+            raise ValueError("this runner is bound to its research session")
+        if (
+            name == "ledger_transition_hypothesis"
+            and self.ledger.get_hypothesis(args["hypothesis_id"])["session_id"] != sid
+        ):
+            raise ValueError("hypothesis belongs to another session")
+        if name in ("lab_get_run", "lab_cancel"):
+            kind, identity = args.get("kind", "run"), args["id"]
+            ids = {(t["kind"], t["id"]) for t in self.ledger.trials(sid) if t["state"] == "admitted"}
+            if (kind, identity) not in ids and not (kind == "sweep" and ("stress", identity) in ids):
+                if kind != "run":
+                    raise ValueError("artifact is outside this research session")
+                summary = (await self.client.call(Request(get_run_summary={"id": identity}))).get_run_summary
+                if not any((k, summary.sweep_id) in ids for k in ("sweep", "stress")):
+                    raise ValueError("run is outside this research session")
+        if name == "ledger_search_graveyard":
+            return args
+        if name == "lab_dataset_info":
+            args = {**args, "dataset_version": self.ledger.get_session_summary(sid)["dataset_version"]}
+        return {**args, "session_id": sid}
+
     async def call_tool(self, name: str, args: dict) -> dict:
+        if self.session_id:
+            args = await self.scoped_args(name, args)
+            if name == "ledger_list_sessions":
+                return {"sessions": [self.ledger.get_session_summary(self.session_id)]}
+            if name == "lab_list_runs":
+                return {"trials": self.ledger.trials(self.session_id)}
+        schema = next((t["inputSchema"] for t in TOOLS if t["name"] == name), None)
+        if schema and (
+            unknown := args.keys()
+            - schema["properties"].keys()
+            - ({"session_id"} if self.session_id else set())
+        ):
+            raise ValueError(f"unsupported arguments for {name}: {', '.join(sorted(unknown))}")
         if name in self._extra_handlers:
             return await self._extra_handlers[name](args)
 
@@ -960,12 +1008,6 @@ class LabMCPServer:
                 raise ValueError("symbols must be a non-empty list")
             session_id = str(args.get("session_id") or "").strip()
             hypothesis_id = str(args.get("hypothesis_id") or "").strip()
-            allow_holdout = bool(args.get("allow_holdout", False))
-            if session_id:
-                self.ledger.check_holdout_boundary(
-                    session_id, str(args["last_day"]), allow_holdout=allow_holdout
-                )
-                self.ledger.consume_trial(session_id, 1, allow_over_budget=allow_holdout)
             horizons = [int(h) for h in (args.get("horizons") or [1, 5, 10, 20])]
             req = EvaluateFactor(
                 id=factor_id,
@@ -991,25 +1033,21 @@ class LabMCPServer:
                 orthogonalize_against=_build_extra_factors(args.get("orthogonalize_against")),
             )
             write_parameters(req.params, dict(args.get("params") or {}))
-            await self.client.call(Request(start_factor=req))
+            await self.submit_trial(args, Request(start_factor=req))
             if not args.get("wait", True):
                 return {"id": factor_id, "state": "running"}
             result = await self._wait_factor(factor_id, float(args.get("timeout_seconds", 300)))
             if session_id:
                 ok = result.get("state") == "succeeded"
-                best_icir = None
+                primary_icir = None
                 if ok and result.get("horizons"):
-                    best_h = max(
-                        result["horizons"],
-                        key=lambda h: abs(h["icir"]) if h.get("icir") is not None else -1.0,
-                    )
-                    best_icir = best_h.get("icir")
+                    primary_icir = result["horizons"][0].get("icir")
                 if hypothesis_id and ok:
-                    snap = {"icir": round(best_icir, 4)} if best_icir is not None else {}
-                    self.ledger.link_artifact(hypothesis_id, factor_id=factor_id, metrics=snap)
+                    snap = {"icir": round(primary_icir, 4)} if primary_icir is not None else {}
+                    self.ledger.record_metrics(hypothesis_id, "factor_id", factor_id, snap)
                 summary = (
                     f"factor {args['factor']} ({factor_id})"
-                    + (f" ICIR={best_icir:.2f}" if best_icir is not None else "")
+                    + (f" ICIR={primary_icir:.2f}" if primary_icir is not None else "")
                     if ok
                     else f"factor {args['factor']} ({factor_id}) {result.get('state')}: {result.get('error') or ''}"
                 )
@@ -1028,14 +1066,8 @@ class LabMCPServer:
             run_id = str(args.get("id") or _gen_id("bt"))
             session_id = str(args.get("session_id") or "").strip()
             hypothesis_id = str(args.get("hypothesis_id") or "").strip()
-            allow_holdout = bool(args.get("allow_holdout", False))
-            if session_id:
-                self.ledger.check_holdout_boundary(
-                    session_id, str(args["last_day"]), allow_holdout=allow_holdout
-                )
-                self.ledger.consume_trial(session_id, 1, allow_over_budget=allow_holdout)
             bt = _build_backtest(args, self.client.repository, run_id)
-            await self.client.call(Request(start_backtest=bt))
+            await self.submit_trial(args, Request(start_backtest=bt))
             if not args.get("wait", True):
                 return {"id": run_id, "state": "running"}
             result = await self._wait_run(run_id, float(args.get("timeout_seconds", 300)))
@@ -1048,7 +1080,7 @@ class LabMCPServer:
                         for k in ("sharpe", "total_return", "max_drawdown")
                         if k in m and math.isfinite(float(m[k]))
                     }
-                    self.ledger.link_artifact(hypothesis_id, run_id=run_id, metrics=snap)
+                    self.ledger.record_metrics(hypothesis_id, "run_id", run_id, snap)
                 sr = m.get("sharpe")
                 ret = m.get("total_return")
                 summary = (
@@ -1072,27 +1104,6 @@ class LabMCPServer:
             sweep_id = str(args.get("id") or _gen_id("sw"))
             session_id = str(args.get("session_id") or "").strip()
             hypothesis_id = str(args.get("hypothesis_id") or "").strip()
-            allow_holdout = bool(args.get("allow_holdout", False))
-            if session_id:
-                self.ledger.check_holdout_boundary(
-                    session_id, str(args["last_day"]), allow_holdout=allow_holdout
-                )
-                # Slippage stress tests one fixed strategy across costs (1 trial); parameter/strategy searches charge full combos.
-                param_values = dict(args.get("values") or {})
-                strategies = list(args.get("strategies") or [])
-                if param_values or strategies:
-                    trials = 1
-                    for vals in param_values.values():
-                        trials *= max(1, len(vals))
-                    mode = str(args.get("search_mode") or "")
-                    max_t = int(args.get("max_trials", 0))
-                    if mode in ("lhs", "bayes") and max_t > 0:
-                        trials = min(trials, max_t)
-                    if strategies:
-                        trials *= len(strategies)
-                else:
-                    trials = 1
-                self.ledger.consume_trial(session_id, trials, allow_over_budget=allow_holdout)
             base = _build_backtest(args, self.client.repository, sweep_id)
             sweep = Sweep(
                 id=sweep_id,
@@ -1125,7 +1136,7 @@ class LabMCPServer:
                         anchored=bool(wf.get("anchored", False)),
                     )
                 )
-            await self.client.call(Request(start_sweep=sweep))
+            await self.submit_trial(args, Request(start_sweep=sweep))
             if not args.get("wait", True):
                 return {"id": sweep_id, "active": True}
             result = await self._wait_sweep(sweep_id, float(args.get("timeout_seconds", 600)))
@@ -1137,7 +1148,7 @@ class LabMCPServer:
                     snap = {}
                     if result.get("pbo") is not None:
                         snap["pbo"] = round(float(result["pbo"]), 4)
-                    self.ledger.link_artifact(hypothesis_id, sweep_id=sweep_id, metrics=snap)
+                    self.ledger.record_metrics(hypothesis_id, "sweep_id", sweep_id, snap)
                 pbo_str = f" PBO={result['pbo']:.2f}" if result.get("pbo") is not None else ""
                 self.ledger.post_event(
                     session_id=session_id,
@@ -1200,12 +1211,13 @@ class LabMCPServer:
 
         if name == "lab_get_activity":
             act = (await self.client.call(Request(get_activity={}))).get_activity
+            own = {t["id"] for t in self.ledger.trials(self.session_id)} if self.session_id else None
             return {
                 "running_processes": act.running_processes,
                 "max_processes": act.max_processes,
                 "queued_runs": act.queued_runs,
-                "active": [_task_to_dict(t) for t in act.active],
-                "recent": [_task_to_dict(t) for t in act.recent],
+                "active": [_task_to_dict(t) for t in act.active if own is None or t.id in own],
+                "recent": [_task_to_dict(t) for t in act.recent if own is None or t.id in own],
             }
 
         if name == "lab_cancel":
@@ -1253,13 +1265,17 @@ class LabMCPServer:
                 thesis=str(args.get("thesis") or ""),
                 family=str(args.get("family") or ""),
                 module_ref=str(args.get("module_ref") or ""),
-                factor_id=str(args.get("factor_id") or ""),
-                run_id=str(args.get("run_id") or ""),
-                sweep_id=str(args.get("sweep_id") or ""),
-                metrics=dict(args.get("metrics") or {}) if args.get("metrics") else None,
+                plan=args.get("plan"),
             )
 
         if name == "ledger_transition_hypothesis":
+            if args["stage"] == "candidate":
+                hyp = self.ledger.get_hypothesis(args["hypothesis_id"])
+                used = self.ledger.holdout_use(hyp["session_id"])
+                if used and used["hypothesis_id"] == hyp["id"]:
+                    evidence = (await self.client.call(Request(get_run={"id": used["run_id"], "settlements_only": True}))).get_run
+                    if json.loads(evidence.record)["started_ns"] != used["started_ns"]:
+                        raise ValueError("the audited development record has been replaced")
             return self.ledger.transition_hypothesis(
                 hypothesis_id=str(args["hypothesis_id"]),
                 stage=str(args["stage"]),
@@ -1269,6 +1285,8 @@ class LabMCPServer:
             )
 
         if name == "ledger_post_event":
+            if args.get("kind", "hub") not in ("hub", "note"):
+                raise ValueError("only Lab checks can publish an audit decision")
             return self.ledger.post_event(
                 session_id=str(args["session_id"]),
                 seat=str(args["seat"]),
@@ -1279,7 +1297,6 @@ class LabMCPServer:
                 run_id=str(args.get("run_id") or ""),
                 factor_id=str(args.get("factor_id") or ""),
                 sweep_id=str(args.get("sweep_id") or ""),
-                accepted=args.get("accepted"),
             )
 
         if name == "ledger_update_seat":
@@ -1293,15 +1310,15 @@ class LabMCPServer:
             )
 
         if name == "ledger_search_graveyard":
-            return {
-                "matches": self.ledger.search_graveyard(
-                    query=str(args.get("query") or ""),
-                    family=str(args.get("family") or ""),
-                    tag=str(args.get("tag") or ""),
-                    session_id=str(args.get("session_id") or ""),
-                    limit=int(args.get("limit", 30)),
-                )
-            }
+            matches = self.ledger.search_graveyard(
+                query=str(args.get("query") or ""), family=str(args.get("family") or ""),
+                tag=str(args.get("tag") or ""), session_id=str(args.get("session_id") or ""),
+                limit=int(args.get("limit", 30)),
+            )
+            if self.session_id:
+                matches = [{k: row[k] for k in ("id", "title", "family", "failure_tags", "verdict_reason")}
+                           for row in matches]
+            return {"matches": matches}
 
         if name == "lab_barrier_check":
             return await barrier_check(
@@ -1329,13 +1346,6 @@ class LabMCPServer:
                 hypothesis_id=str(args["hypothesis_id"]),
                 run_id=str(args["run_id"]),
                 sweep_id=str(args.get("sweep_id") or ""),
-                min_dsr=float(args.get("min_dsr", 0.95)),
-                max_pbo=float(args.get("max_pbo", 0.50)),
-                min_breakeven_slippage_ticks=int(args.get("min_breakeven_slippage_ticks", 2)),
-                max_year_share=float(args.get("max_year_share", 0.60)),
-                max_symbol_share=float(args.get("max_symbol_share", 0.60)),
-                max_cap_hit_rate=float(args.get("max_cap_hit_rate", 0.25)),
-                min_holdout_sharpe=float(args.get("min_holdout_sharpe", 0.0)),
                 seat=str(args.get("seat") or "red-team"),
             )
 
@@ -1438,9 +1448,15 @@ def main():
     parser.add_argument("--root", type=Path, default=None, help="Asterion root directory.")
     parser.add_argument("--repository", type=Path, default=None, help="Strategy/factor directory.")
     parser.add_argument("--endpoint", default=None, help="Explicit Lab Unix socket path.")
+    parser.add_argument("--session", default=os.environ.get("ASTERION_RESEARCH_SESSION", ""))
     args = parser.parse_args()
-    client = LabClient(args.root, endpoint=args.endpoint, repository=args.repository)
-    server = LabMCPServer(client)
+    endpoint = args.endpoint
+    if args.session and not endpoint:
+        endpoint = live_endpoint(args.root or default_root())
+        if not endpoint:
+            parser.error("the Terminal research runner requires its live Lab socket")
+    client = LabClient(args.root, endpoint=endpoint, repository=args.repository)
+    server = LabMCPServer(client, session_id=args.session)
 
     async def run_server():
         try:

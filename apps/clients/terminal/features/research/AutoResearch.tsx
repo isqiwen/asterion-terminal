@@ -73,9 +73,9 @@ function buildAiBrief(topic: ResearchSessionSummary): string {
       topic.goal ? `Goal: ${topic.goal}` : "",
       `Pinned dataset_version: ${topic.datasetVersion}`,
       topic.holdoutBegin
-        ? `Sealed holdout_begin: ${topic.holdoutBegin} (keep all exploration strictly before this date; use allow_holdout=true only for final lab_red_team_audit).`
+        ? `Sealed holdout_begin: ${topic.holdoutBegin} (only lab_red_team_audit can open this holdout once for the frozen candidate).`
         : "",
-      `Trial budget: ${topic.trialsUsed}/${topic.trialBudget} used (${remaining} remaining).`,
+      `Trial budget: ${topic.trialsUsed}/${topic.trialBudget} used (${remaining} remaining). Register first_day, development_end, final_day, period and primary_horizon under hypothesis plan before running trials. Include session_id and hypothesis_id on every trial. At zero budget, audit existing evidence.`,
       `Workflow: spawn four independent role subagents (thinker, barrier, builder, redteam; never agent-lead) and run them as an overlapping pipeline whenever budget allows — call ledger_search_graveyard first, report live states via ledger_update_seat, advance Thinker -> Barrier (lab_barrier_check) -> Builder (lab_run_backtest / lab_run_sweep) -> Red Team (lab_red_team_audit), and send failures to Graveyard with failure_tags.`,
     ]
       .filter(Boolean)
@@ -86,9 +86,9 @@ function buildAiBrief(topic: ResearchSessionSummary): string {
     topic.goal ? `研究目标：${topic.goal}` : "",
     `固定数据版本：${topic.datasetVersion}`,
     topic.holdoutBegin
-      ? `留出封存边界：${topic.holdoutBegin}（所有探索任务必须严格早于该日期，仅最终红队审计允许传 allow_holdout=true）。`
+      ? `留出封存边界：${topic.holdoutBegin}（由 lab_red_team_audit 为选定的冻结候选开封一次）。`
       : "",
-    `试错预算：已用 ${topic.trialsUsed} / ${topic.trialBudget}（剩余 ${remaining} 次）。`,
+    `试错预算：已用 ${topic.trialsUsed} / ${topic.trialBudget}（剩余 ${remaining} 次）。先在假设的 plan 登记 first_day、development_end、final_day、period 与 primary_horizon，每次试验使用 session_id 与 hypothesis_id。预算用尽后审计已有结果。`,
     `流程要求：拉起四个独立角色子代理（thinker、barrier、builder、redteam，不要注册 agent-lead）并以流水线并发推进；先查 ledger_search_graveyard 避开历史死路，通过 ledger_update_seat 实时上报席位，按 Thinker → Barrier（lab_barrier_check）→ Builder（lab_run_backtest / lab_run_sweep）→ Red Team（lab_red_team_audit）流转，所有证伪假设必须带 failure_tags 写入墓地。`,
   ]
     .filter(Boolean)
@@ -163,6 +163,7 @@ function resolveDefaultRunner(
 }
 
 function NewTopicDialog({
+  previous,
   availableRunners,
   defaultRunnerId,
   modelsByRunner,
@@ -171,6 +172,7 @@ function NewTopicDialog({
   onClose,
   onCreated,
 }: {
+  previous?: ResearchSessionSummary;
   availableRunners: AiRunnerInfo[];
   defaultRunnerId: "" | AiRunnerId;
   modelsByRunner: Partial<Record<AiRunnerId, AiModelOption[]>>;
@@ -183,10 +185,10 @@ function NewTopicDialog({
   ) => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  const [title, setTitle] = useState("");
-  const [goal, setGoal] = useState("");
+  const [title, setTitle] = useState(previous?.title ?? "");
+  const [goal, setGoal] = useState(previous?.goal ?? "");
   const [holdoutBegin, setHoldoutBegin] = useState("");
-  const [trialBudget, setTrialBudget] = useState("50");
+  const [trialBudget, setTrialBudget] = useState(String(previous?.trialBudget ?? 50));
   const [runnerId, setRunnerId] = useState<"" | AiRunnerId>(
     defaultRunnerId || availableRunners[0]?.id || "",
   );
@@ -376,7 +378,7 @@ export function AutoResearch(context: TerminalContext) {
   const [feedFilter, setFeedFilter] = useState<FeedFilter>("all");
   const [search, setSearch] = useState("");
   const [selectedHypId, setSelectedHypId] = useState<string>("");
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState<boolean | ResearchSessionSummary>(false);
   const [updatingStatus, setUpdatingStatus] = useState(false);
   const [runnerBusyId, setRunnerBusyId] = useState<string>("");
   const [aiRunners, setAiRunners] = useState<AiRunnerInfo[]>([]);
@@ -737,8 +739,12 @@ export function AutoResearch(context: TerminalContext) {
     }
   };
 
-  // Start a fresh round with the same configuration so prior trials and graveyard stay intact.
   const reopenTopic = async (source: ResearchSessionSummary) => {
+    if (source.openedHoldoutEnd) {
+      setOpenedId(null);
+      setCreating(source);
+      return;
+    }
     setRunnerBusyId(source.id);
     let created: ResearchSessionSummary | null = null;
     const ok = await acted.attempt(async () => {
@@ -883,6 +889,7 @@ export function AutoResearch(context: TerminalContext) {
         </div>
         {creating && (
           <NewTopicDialog
+            previous={typeof creating === "object" ? creating : undefined}
             availableRunners={canLaunchAi ? availableRunners : []}
             defaultRunnerId={activeRunner?.id ?? ""}
             modelsByRunner={modelsByRunner}
@@ -1113,7 +1120,7 @@ export function AutoResearch(context: TerminalContext) {
                             >
                               {t("停止")}
                             </button>
-                          ) : budgetExhausted ? (
+                          ) : budgetExhausted && item.status === "completed" ? (
                             <button
                               type="button"
                               className="lab-link"
@@ -1175,6 +1182,7 @@ export function AutoResearch(context: TerminalContext) {
 
         {creating && (
           <NewTopicDialog
+            previous={typeof creating === "object" ? creating : undefined}
             availableRunners={canLaunchAi ? availableRunners : []}
             defaultRunnerId={activeRunner?.id ?? ""}
             modelsByRunner={modelsByRunner}
@@ -1192,7 +1200,10 @@ export function AutoResearch(context: TerminalContext) {
   const budgetRatio =
     topic && topic.trialBudget > 0 ? Math.min(1, topic.trialsUsed / topic.trialBudget) : 0;
   const topicBudgetExhausted = Boolean(
-    topic && topic.trialBudget > 0 && topic.trialsUsed >= topic.trialBudget,
+    topic &&
+    topic.status === "completed" &&
+    topic.trialBudget > 0 &&
+    topic.trialsUsed >= topic.trialBudget,
   );
   const topicRun = topic ? (aiRuns[topic.id] ?? null) : null;
   const topicRunnerRunning = topicRun?.state === "running";
@@ -1764,6 +1775,36 @@ export function AutoResearch(context: TerminalContext) {
                                       <div className="auto-detail-line">
                                         <span className="auto-detail-key">{t("裁决")}</span>
                                         <span className="auto-detail-val">{h.verdictReason}</span>
+                                      </div>
+                                    )}
+                                    {h.plan && (
+                                      <div className="auto-detail-line">
+                                        <span className="auto-detail-key">{t("预登记")}</span>
+                                        <span className="auto-detail-val">
+                                          {h.plan.firstDay} – {h.plan.developmentEnd} ·{" "}
+                                          {h.plan.period} · H={h.plan.primaryHorizon}
+                                        </span>
+                                      </div>
+                                    )}
+                                    {h.plan?.finalDay && (
+                                      <div className="auto-detail-line">
+                                        <span className="auto-detail-key">{t("留出封存")}</span>
+                                        <span className="auto-detail-val">
+                                          {topic?.holdoutBegin} – {h.plan.finalDay}
+                                        </span>
+                                        {h.holdoutRunId && (
+                                          <button
+                                            type="button"
+                                            className="lab-link"
+                                            onClick={() =>
+                                              context.navigate("workspace.lab-runs", {
+                                                params: { run: h.holdoutRunId },
+                                              })
+                                            }
+                                          >
+                                            {t("留出回测")}
+                                          </button>
+                                        )}
                                       </div>
                                     )}
                                     {h.moduleRef && (

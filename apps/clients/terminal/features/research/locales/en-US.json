@@ -696,6 +696,8 @@
   "版本 / 封存": "Dataset / Holdout",
   "更新": "Updated",
   "版本": "Dataset",
+  "预登记": "Registered study",
+  "留出回测": "Holdout run",
   "留出封存": "Holdout",
   "试错预算": "Trial budget",
   "活跃席位": "Active seats",

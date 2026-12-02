@@ -5,11 +5,12 @@ rejection records), Hub/Checker events, and live agent seat status in
 `<lab_data>/research_ledger.sqlite` (SQLite WAL).
 
 Enforces three anti-overfitting guardrails in code:
-1. Session-wide trial budget (`trials_used <= trial_budget`) feeding DSR.
+1. Session-wide trial budget charged at development admission.
 2. Sealed holdout boundary (`holdout_begin`) blocked during exploration.
 3. Graveyard discipline (rejections require reason + failure tags; promoting
    to `candidate` requires a recorded passing Red-Team audit verdict).
 """
+from datetime import date
 import json
 from pathlib import Path
 import re
@@ -49,6 +50,8 @@ def _validate_day(value: str, label: str) -> str:
     text = str(value or "").strip()
     if text and not ISO_DAY.match(text):
         raise ValueError(f"invalid {label} (expected YYYY-MM-DD): {value!r}")
+    if text:
+        date.fromisoformat(text)
     return text
 
 
@@ -114,6 +117,28 @@ class ResearchLedger:
                 created_ms integer not null,
                 updated_ms integer not null
             );
+
+            create table if not exists research_plans (
+                hypothesis_id text primary key references hypotheses(id) on delete cascade,
+                first_day text not null, development_end text not null, final_day text not null,
+                period text not null, primary_horizon integer not null
+            );
+            create table if not exists research_trials (
+                id text primary key, hypothesis_id text not null references hypotheses(id) on delete cascade,
+                kind text not null, cost integer not null, state text not null default 'pending'
+            );
+            create table if not exists holdout_uses (
+                session_id text primary key, dataset_version text not null, first_day text not null,
+                last_day text not null, hypothesis_id text not null, run_id text not null,
+                started_ns integer not null, sweep_id text not null, replay_id text not null unique,
+                result text
+            );
+
+            create view if not exists research_stages as
+                select h.id, h.session_id,
+                       case when h.stage = 'candidate' and a.session_id is null then 'red_team' else h.stage end as stage
+                from hypotheses h left join holdout_uses a on h.session_id = a.session_id and h.id = a.hypothesis_id
+                    and h.run_id = a.run_id and h.sweep_id = a.sweep_id and json_extract(a.result, '$.passed') = 1;
 
             create table if not exists events (
                 id integer primary key autoincrement,
@@ -323,52 +348,201 @@ class ResearchLedger:
 
     # ── Guardrails ───────────────────────────────────────────────────────────
 
-    def check_holdout_boundary(
-        self, session_id: str, last_day: str, *, allow_holdout: bool = False
-    ) -> None:
-        """Block exploration runs from reading past the session's sealed holdout date."""
+    def study_plan(self, hypothesis_id):
         row = self.db.execute(
-            "select holdout_begin from sessions where id = ?", (session_id,)
+            "select * from research_plans where hypothesis_id = ?", (hypothesis_id,)
         ).fetchone()
-        if row is None:
-            raise KeyError(f"session not found: {session_id}")
-        holdout = row["holdout_begin"]
-        if holdout and not allow_holdout and str(last_day or "") >= holdout:
-            raise ValueError(
-                f"holdout boundary violation: last_day {last_day} reaches sealed "
-                f"holdout_begin {holdout} for session {session_id}; keep exploration "
-                f"strictly before {holdout}, or set allow_holdout=true only for final Red-Team audit"
-            )
+        return dict(row) if row else None
 
-    def consume_trial(
-        self, session_id: str, count: int = 1, *, allow_over_budget: bool = False
-    ) -> dict:
-        """Atomically charge `count` trial(s) against the session's trial_budget."""
-        delta = max(1, int(count))
-        now = _now_ms()
+    def trials(self, session_id):
+        rows = self.db.execute(
+            "select t.* from research_trials t join hypotheses h on h.id = t.hypothesis_id "
+            "where h.session_id = ? order by t.id",
+            (session_id,),
+        )
+        return [dict(row) for row in rows]
+
+    def pending_submissions(self):
+        return self.db.execute(
+            "select t.*, h.session_id from research_trials t join hypotheses h "
+            "on h.id = t.hypothesis_id where t.state = 'pending'"
+        ).fetchall()
+
+    def reserve_trial(
+        self, session_id, hypothesis_id, identity, kind, cost, first, last, period, horizons=()
+    ):
         with self.db:
             self.db.execute("begin immediate")
-            row = self.db.execute(
-                "select trial_budget, trials_used, status from sessions where id = ?",
-                (session_id,),
-            ).fetchone()
-            if row is None:
-                raise KeyError(f"session not found: {session_id}")
-            if row["status"] == "completed":
-                raise ValueError(f"session {session_id} is completed; cannot consume new trials")
-            used = int(row["trials_used"])
-            budget = int(row["trial_budget"])
-            if not allow_over_budget and used + delta > budget:
+            session = self.get_session_summary(session_id)
+            if session["status"] != "active":
+                raise ValueError("research session is not active")
+            if not first or not last or (session["holdout_begin"] and last >= session["holdout_begin"]):
                 raise ValueError(
-                    f"trial budget exhausted for session {session_id}: "
-                    f"{used} used + {delta} requested > budget {budget}"
+                    "holdout boundary violation: explicit development dates must precede holdout_begin"
                 )
-            new_used = used + delta
+            hyp = self.get_hypothesis(hypothesis_id)
+            if hyp["session_id"] != session_id:
+                raise ValueError("hypothesis belongs to another session")
+            if hyp["stage"] == "rejected":
+                raise ValueError("register a new hypothesis to revisit a rejection")
+            plan = hyp["plan"]
+            if not plan or (first, last, period) != (
+                plan["first_day"],
+                plan["development_end"],
+                plan["period"],
+            ):
+                raise ValueError("trial must use the preregistered development dates and bar period")
+            if horizons and horizons[0] != plan["primary_horizon"]:
+                raise ValueError("the first factor horizon must be the preregistered primary horizon")
+            if self.holdout_use(session_id):
+                raise ValueError("development is closed after opening the holdout")
+            if self.db.execute(
+                "select 1 from holdout_uses where dataset_version = ? and first_day <= ? and last_day >= ?",
+                (session["dataset_version"], last, first),
+            ).fetchone():
+                raise ValueError("development overlaps an opened holdout on this dataset")
+            if session["trials_used"] + cost > session["trial_budget"]:
+                raise ValueError(
+                    f"trial budget exhausted: {session['trials_used']} + {cost} > {session['trial_budget']}"
+                )
+            if self.db.execute("select 1 from research_trials where id = ?", (identity,)).fetchone():
+                raise ValueError(f"trial id is already reserved: {identity}")
             self.db.execute(
-                "update sessions set trials_used = ?, updated_ms = ? where id = ?",
-                (new_used, now, session_id),
+                "insert into research_trials values (?, ?, ?, ?, 'pending')",
+                (identity, hypothesis_id, kind, cost),
             )
-        return {"trials_used": new_used, "trial_budget": budget}
+            self.db.execute(
+                "update sessions set trials_used = trials_used + ?, updated_ms = ? where id = ?",
+                (cost, _now_ms(), session_id),
+            )
+        return session["dataset_version"]
+
+    def resolve_submission(self, session_id, hypothesis_id, identity, kind, cost, accepted):
+        with self.db:
+            self.db.execute("begin immediate")
+            if accepted:
+                self.db.execute("update research_trials set state = 'admitted' where id = ?", (identity,))
+                column = {"factor": "factor_id", "run": "run_id", "sweep": "sweep_id", "stress": "sweep_id"}[
+                    kind
+                ]
+                self.db.execute(
+                    f"update hypotheses set {column} = ?, updated_ms = ? where id = ?",
+                    (identity, _now_ms(), hypothesis_id),
+                )
+            else:
+                self.db.execute("delete from research_trials where id = ?", (identity,))
+                self.db.execute(
+                    "update sessions set trials_used = trials_used - ? where id = ?", (cost, session_id)
+                )
+
+    def discard_evidence(self, identities, kind):
+        with self.db:
+            self.db.execute("begin immediate")
+            targets = json.dumps(identities)
+            kinds = ("sweep", "stress") if kind == "sweep" else (kind, kind)
+            self.db.execute(
+                "update research_trials set state = 'deleted' where id in (select value from json_each(?)) "
+                "and kind in (?, ?)",
+                (targets, *kinds),
+            )
+            column = {"run": "run_id", "sweep": "sweep_id", "factor": "factor_id"}[kind]
+            self.db.execute(
+                f"update hypotheses set {column} = '' where {column} in (select value from json_each(?))",
+                (targets,),
+            )
+            if kind == "run":
+                self.db.execute(
+                    "update hypotheses set run_id = '' where id in "
+                    "(select hypothesis_id from holdout_uses where replay_id in (select value from json_each(?)))",
+                    (targets,),
+                )
+
+    def holdout_use(self, session_id):
+        row = self.db.execute("select * from holdout_uses where session_id = ?", (session_id,)).fetchone()
+        return dict(row) if row else None
+
+    def check_unused_holdout(self, version, first, last):
+        if self.db.execute("select 1 from holdout_uses where dataset_version = ? and first_day <= ? and last_day >= ?",
+                           (version, last, first)).fetchone():
+            raise ValueError("this dataset interval overlaps a previously opened holdout")
+
+    def authorized_replay(self, identity):
+        row = self.db.execute("select * from holdout_uses where replay_id = ?", (identity,)).fetchone()
+        if not row:
+            raise ValueError("no holdout admission for this replay")
+        return dict(row)
+
+    def open_holdout(self, session, hyp, run_id, started_ns, sweep_id, trials):
+        with self.db:
+            self.db.execute("begin immediate")
+            sid, hid = session["id"], hyp["id"]
+            used = self.holdout_use(sid)
+            if used:
+                if (used["hypothesis_id"], used["run_id"], used["started_ns"], used["sweep_id"]) != (
+                    hid,
+                    run_id,
+                    started_ns,
+                    sweep_id,
+                ):
+                    raise ValueError("holdout was opened for a different candidate")
+                return used
+            if (
+                self.get_session_summary(sid)["status"] != "active"
+                or self.trials(sid) != trials
+                or self.get_hypothesis(hid)["stage"] == "rejected"
+            ):
+                raise ValueError("development changed during audit; repeat the development checks")
+            begin, end = session["holdout_begin"], hyp["plan"]["final_day"]
+            self.check_unused_holdout(session["dataset_version"], begin, end)
+            self.db.execute(
+                "insert into holdout_uses values (?, ?, ?, ?, ?, ?, ?, ?, ?, null)",
+                (
+                    sid,
+                    session["dataset_version"],
+                    begin,
+                    end,
+                    hid,
+                    run_id,
+                    started_ns,
+                    sweep_id,
+                    f"oos-{uuid.uuid4().hex}",
+                ),
+            )
+            self.db.execute(
+                "update hypotheses set run_id = ?, sweep_id = ? where id = ?", (run_id, sweep_id, hid)
+            )
+        return self.holdout_use(sid)
+
+    def finish_holdout(self, used, verdict, seat):
+        with self.db:
+            self.db.execute("begin immediate")
+            changed = self.db.execute(
+                "update holdout_uses set result = ? where replay_id = ? and result is null",
+                (json.dumps(verdict, allow_nan=False), used["replay_id"]),
+            ).rowcount
+            if changed:
+                now = _now_ms()
+                self.db.execute(
+                    "update hypotheses set metrics = ?, updated_ms = ? where id = ?",
+                    (json.dumps(verdict["metrics"]), now, used["hypothesis_id"]),
+                )
+                self.db.execute(
+                    "insert into events (session_id,hypothesis_id,seat,kind,summary,detail,run_id,sweep_id,accepted,time_ms) "
+                    "values (?, ?, ?, 'verdict', ?, ?, ?, ?, ?, ?)",
+                    (
+                        used["session_id"],
+                        used["hypothesis_id"],
+                        seat,
+                        verdict["summary"],
+                        json.dumps(verdict),
+                        used["run_id"],
+                        used["sweep_id"],
+                        verdict["passed"],
+                        now,
+                    ),
+                )
+                self.db.execute("update sessions set updated_ms = ? where id = ?", (now, used["session_id"]))
+        return json.loads(self.holdout_use(used["session_id"])["result"])
 
     # ── Hypotheses & Graveyard ───────────────────────────────────────────────
 
@@ -382,10 +556,7 @@ class ResearchLedger:
         thesis: str = "",
         family: str = "",
         module_ref: str = "",
-        factor_id: str = "",
-        run_id: str = "",
-        sweep_id: str = "",
-        metrics: dict | None = None,
+        plan: dict | None = None,
     ) -> dict:
         hid = _validate_id(hypothesis_id or _gen_id("H"), "hypothesis_id")
         clean_title = str(title).strip()
@@ -396,122 +567,100 @@ class ResearchLedger:
             self.db.execute("begin immediate")
             if self.db.execute("select 1 from sessions where id = ?", (session_id,)).fetchone() is None:
                 raise KeyError(f"session not found: {session_id}")
-            existing = self.db.execute(
-                "select * from hypotheses where id = ?", (hid,)
-            ).fetchone()
+            existing = self.db.execute("select * from hypotheses where id = ?", (hid,)).fetchone()
             if existing is None:
                 self.db.execute(
                     """
-                    insert into hypotheses
-                        (id, session_id, parent_id, title, thesis, family, stage,
-                         verdict_reason, failure_tags, module_ref, factor_id, run_id,
-                         sweep_id, metrics, created_ms, updated_ms)
-                    values (?, ?, ?, ?, ?, ?, 'proposed', '', '[]', ?, ?, ?, ?, ?, ?, ?)
+                    insert into hypotheses (id, session_id, parent_id, title, thesis, family, module_ref, created_ms, updated_ms)
+                    values (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         hid,
                         session_id,
-                        str(parent_id or "").strip(),
+                        parent_id.strip(),
                         clean_title,
-                        str(thesis or "").strip(),
-                        str(family or "").strip(),
-                        str(module_ref or "").strip(),
-                        str(factor_id or "").strip(),
-                        str(run_id or "").strip(),
-                        str(sweep_id or "").strip(),
-                        json.dumps(metrics or {}, ensure_ascii=False),
+                        thesis.strip(),
+                        family.strip(),
+                        module_ref.strip(),
                         now,
                         now,
                     ),
                 )
                 self.db.execute(
-                    """
-                    insert into events
-                        (session_id, hypothesis_id, seat, kind, summary, detail,
-                         run_id, factor_id, sweep_id, accepted, time_ms)
-                    values (?, ?, 'thinker', 'hub', ?, ?, ?, ?, ?, null, ?)
-                    """,
-                    (
-                        session_id,
-                        hid,
-                        f"{hid} → proposed: {clean_title}",
-                        json.dumps({"stage": "proposed"}, ensure_ascii=False),
-                        str(run_id or "").strip(),
-                        str(factor_id or "").strip(),
-                        str(sweep_id or "").strip(),
-                        now,
-                    ),
+                    "insert into events (session_id, hypothesis_id, seat, kind, summary, detail, time_ms) "
+                    "values (?, ?, 'thinker', 'hub', ?, ?, ?)",
+                    (session_id, hid, f"{hid} → proposed: {clean_title}", '{"stage": "proposed"}', now),
                 )
             else:
                 if existing["session_id"] != session_id:
                     raise ValueError(f"hypothesis {hid} belongs to another session")
-                merged_metrics = _json_loads(existing["metrics"], {})
-                if metrics:
-                    merged_metrics.update(metrics)
+                proposed = {
+                    "parent_id": parent_id,
+                    "title": clean_title,
+                    "thesis": thesis,
+                    "family": family,
+                    "module_ref": module_ref,
+                }
+                if any(
+                    value and value != existing[key] for key, value in proposed.items()
+                ) and self.study_plan(hid):
+                    raise ValueError("the registered hypothesis is frozen; register a new hypothesis")
                 self.db.execute(
-                    """
-                    update hypotheses
-                    set parent_id = ?, title = ?, thesis = ?, family = ?,
-                        module_ref = ?, factor_id = ?, run_id = ?, sweep_id = ?,
-                        metrics = ?, updated_ms = ?
-                    where id = ?
-                    """,
+                    "update hypotheses set parent_id = ?, title = ?, thesis = ?, family = ?, module_ref = ?, updated_ms = ? where id = ?",
                     (
-                        str(parent_id).strip() if parent_id else existing["parent_id"],
+                        parent_id or existing["parent_id"],
                         clean_title,
-                        str(thesis).strip() if thesis else existing["thesis"],
-                        str(family).strip() if family else existing["family"],
-                        str(module_ref).strip() if module_ref else existing["module_ref"],
-                        str(factor_id).strip() if factor_id else existing["factor_id"],
-                        str(run_id).strip() if run_id else existing["run_id"],
-                        str(sweep_id).strip() if sweep_id else existing["sweep_id"],
-                        json.dumps(merged_metrics, ensure_ascii=False),
+                        thesis or existing["thesis"],
+                        family or existing["family"],
+                        module_ref or existing["module_ref"],
                         now,
                         hid,
                     ),
                 )
+            if plan is not None:
+                first, dev, end = (
+                    _validate_day(plan.get(k), k) for k in ("first_day", "development_end", "final_day")
+                )
+                begin = self.get_session_summary(session_id)["holdout_begin"]
+                if not first or first > dev or (begin and not dev < begin <= end) or (not begin and end):
+                    raise ValueError("expected first_day <= development_end < holdout_begin <= final_day")
+                period, horizon = plan["period"], plan["primary_horizon"]
+                if (
+                    period not in ("day", "1m", "5m", "10m", "15m", "30m", "60m")
+                    or type(horizon) is not int
+                    or horizon < 1
+                ):
+                    raise ValueError("invalid registered bar period or primary horizon")
+                values = (hid, first, dev, end, period, horizon)
+                current = self.study_plan(hid)
+                if (
+                    current
+                    and (
+                        current["first_day"],
+                        current["development_end"],
+                        current["final_day"],
+                        current["period"],
+                        current["primary_horizon"],
+                    )
+                    != values[1:]
+                ):
+                    raise ValueError("a registered plan is immutable; register a new hypothesis")
+                if not current:
+                    if begin:
+                        self.check_unused_holdout(self.get_session_summary(session_id)["dataset_version"], begin, end)
+                    self.db.execute("insert into research_plans values (?, ?, ?, ?, ?, ?)", values)
             self.db.execute("update sessions set updated_ms = ? where id = ?", (now, session_id))
         return self.get_hypothesis(hid)
 
-    def link_artifact(
-        self,
-        hypothesis_id: str,
-        *,
-        factor_id: str = "",
-        run_id: str = "",
-        sweep_id: str = "",
-        metrics: dict | None = None,
-    ) -> dict:
-        now = _now_ms()
+    def record_metrics(self, hypothesis_id, column, identity, metrics):
         with self.db:
             self.db.execute("begin immediate")
-            row = self.db.execute(
-                "select * from hypotheses where id = ?", (hypothesis_id,)
-            ).fetchone()
-            if row is None:
-                raise KeyError(f"hypothesis not found: {hypothesis_id}")
-            merged_metrics = _json_loads(row["metrics"], {})
-            if metrics:
-                merged_metrics.update(metrics)
-            self.db.execute(
-                """
-                update hypotheses
-                set factor_id = ?, run_id = ?, sweep_id = ?, metrics = ?, updated_ms = ?
-                where id = ?
-                """,
-                (
-                    factor_id or row["factor_id"],
-                    run_id or row["run_id"],
-                    sweep_id or row["sweep_id"],
-                    json.dumps(merged_metrics, ensure_ascii=False),
-                    now,
-                    hypothesis_id,
-                ),
-            )
-            self.db.execute(
-                "update sessions set updated_ms = ? where id = ?", (now, row["session_id"])
-            )
-        return self.get_hypothesis(hypothesis_id)
+            hyp = self.get_hypothesis(hypothesis_id)
+            if hyp[column] == identity and not self.holdout_use(hyp["session_id"]):
+                self.db.execute(
+                    "update hypotheses set metrics = ? where id = ?",
+                    (json.dumps(hyp["metrics"] | metrics), hypothesis_id),
+                )
 
     def transition_hypothesis(
         self,
@@ -541,17 +690,12 @@ class ResearchLedger:
             if row is None:
                 raise KeyError(f"hypothesis not found: {hypothesis_id}")
 
+            if row["stage"] == "rejected" and stage != "rejected":
+                raise ValueError("register a new hypothesis to revisit a rejection")
             if stage == "candidate":
-                passed = self.db.execute(
-                    """
-                    select 1 from events
-                    where session_id = ? and hypothesis_id = ?
-                      and kind = 'verdict' and accepted = 1
-                    limit 1
-                    """,
-                    (row["session_id"], hypothesis_id),
-                ).fetchone()
-                if passed is None:
+                audit = self.holdout_use(row["session_id"])
+                if not (audit and audit["hypothesis_id"] == hypothesis_id and audit["run_id"] == row["run_id"]
+                        and audit["sweep_id"] == row["sweep_id"] and audit["result"] and json.loads(audit["result"])["passed"]):
                     raise ValueError(
                         f"cannot mark hypothesis {hypothesis_id} as candidate without a passing "
                         f"lab_red_team_audit verdict recorded in the ledger"
@@ -774,7 +918,7 @@ class ResearchLedger:
         sid = row["id"]
         stage_counts = {stage: 0 for stage in STAGES}
         for s_row in self.db.execute(
-            "select stage, count(*) as n from hypotheses where session_id = ? group by stage",
+            "select stage, count(*) as n from research_stages where session_id = ? group by stage",
             (sid,),
         ):
             if s_row["stage"] in stage_counts:
@@ -811,22 +955,26 @@ class ResearchLedger:
             "created_ms": int(row["created_ms"]),
             "updated_ms": int(row["updated_ms"]),
             "stage_counts": stage_counts,
+            "opened_holdout_end": opened["last_day"] if (opened := self.holdout_use(sid)) else None,
             "seats_total": int(seat_counts["total"] or 0),
             "seats_active": int(seat_counts["active"] or 0),
             "checker_accepted": int(checker_counts["accepted"] or 0),
             "checker_rejected": int(checker_counts["rejected"] or 0),
         }
 
-    @staticmethod
-    def _format_hypothesis(row: sqlite3.Row) -> dict:
+    def _format_hypothesis(self, row: sqlite3.Row) -> dict:
+        used = self.holdout_use(row["session_id"])
         return {
             "id": row["id"],
             "session_id": row["session_id"],
             "parent_id": row["parent_id"] or None,
+            "plan": self.study_plan(row["id"]),
+            "holdout_run_id": used["replay_id"] if used and used["hypothesis_id"] == row["id"] and used["run_id"] == row["run_id"] else None,
             "title": row["title"],
             "thesis": row["thesis"],
             "family": row["family"],
-            "stage": row["stage"],
+            "stage": (self.db.execute("select stage from research_stages where id = ?", (row["id"],)).fetchone()[0]
+                      if row["stage"] == "candidate" else row["stage"]),
             "verdict_reason": row["verdict_reason"],
             "failure_tags": _json_loads(row["failure_tags"], []),
             "module_ref": row["module_ref"] or None,

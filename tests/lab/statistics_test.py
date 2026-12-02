@@ -93,6 +93,26 @@ class StatisticsTest(unittest.TestCase):
         self.assertLess(skill_pbo["pbo"], 0.10)
         self.assertGreater(skill_pbo["is_oos_rank_corr"], 0.25)
 
+    def test_selection_counts_duplicate_and_correlated_strategies_on_common_days(self):
+        rng = np.random.default_rng(17)
+        a, b = rng.normal(size=(2, 80))
+        def curve(r):
+            return dict(enumerate(r))
+        choices, effective, _, pbo = lab_stats.selection_evidence([curve(a), curve(a), curve(2*a)])
+        self.assertEqual((choices, effective, pbo), (2, 1, None))
+        curves = [curve(a), curve(a), curve(a+0.1*b), curve(a-0.1*b)]
+        self.assertEqual(lab_stats.selection_evidence(curves)[:2], (3, 2))
+
+    def test_tied_training_winners_share_the_split_independently_of_column_order(self):
+        rng = np.random.default_rng(918)
+        matrix = rng.normal(size=(32, 3))
+        matrix[:16, 1] = matrix[:16, 0]
+        matrix[:16, 2] -= 2
+        result = lab_stats.cscv_pbo(matrix, n_partitions=4, embargo=0)
+        self.assertEqual(result["pbo"], lab_stats.cscv_pbo(matrix[:, [1, 0, 2]], n_partitions=4, embargo=0)["pbo"])
+        self.assertIsNone(lab_stats.cscv_pbo(matrix[:, [0, 0]]))
+        self.assertIsNone(lab_stats.cscv_pbo(matrix[:15]))
+
     def test_cscv_pbo_embargo_and_return_correlation_matrix(self):
         rng = np.random.default_rng(314)
         data = rng.normal(0.0, 0.01, size=(160, 6))

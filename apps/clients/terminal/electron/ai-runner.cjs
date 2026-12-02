@@ -195,11 +195,11 @@ function buildTopicPrompt(topic, locale = "zh-CN") {
       topic.goal ? `Goal: ${topic.goal}` : "",
       topic.datasetVersion ? `Pinned dataset_version: ${topic.datasetVersion}` : "",
       topic.holdoutBegin
-        ? `Sealed holdout_begin: ${topic.holdoutBegin} (keep all exploration strictly before this date; use allow_holdout=true only for final lab_red_team_audit).`
+        ? `Sealed holdout_begin: ${topic.holdoutBegin} (only lab_red_team_audit can open this holdout once for the frozen candidate).`
         : "",
-      `Trial budget: ${topic.trialsUsed}/${topic.trialBudget} used (${remaining} remaining).`,
+      `Trial budget: ${topic.trialsUsed}/${topic.trialBudget} used (${remaining} remaining). Register first_day, development_end, final_day, period and primary_horizon under hypothesis plan before running trials. Include session_id and hypothesis_id on every trial. At zero budget, audit existing evidence.`,
       `Multi-agent workflow: spawn independent subagents (without inheriting parent history) for the four adversarial roles so each works in an isolated context with MCP tools (especially Red Team auditing Builder without confirmation bias). Register and report seats strictly under the four role seats \`thinker\` (role=thinker), \`barrier\` (role=barrier), \`builder\` (role=builder), and \`redteam\` (role=red_team) via ledger_update_seat — do not register a generic coordinator seat like agent-lead.`,
-      `Pipelined concurrency: run the four stages as an overlapping pipeline rather than a strictly serial relay whenever remaining budget allows — while builder builds and backtests a hypothesis that passed Barrier, run thinker in parallel to draft the next wave from freshly recorded Graveyard failure_tags and barrier to screen new factors; once any backtest finishes, launch redteam to audit it in parallel with builder's next build.`,
+      `Pipelined concurrency: run the four stages as an overlapping pipeline rather than a strictly serial relay whenever remaining budget allows — while builder builds and backtests a hypothesis that passed Barrier, run thinker in parallel to draft the next wave from freshly recorded Graveyard failure_tags and barrier to screen new factors; finish development, select a single frozen run and its matching slippage stress sweep, then open the final holdout.`,
       `Steps: (1) on your very first turn before waiting for subagents to boot, mark the active role seat(s) (e.g. thinker) working via ledger_update_seat in parallel with spawning the subagents so progress appears immediately, then thinker calls ledger_get_session & ledger_search_graveyard and proposes hypotheses via ledger_upsert_hypothesis; (2) barrier evaluates factors and runs lab_barrier_check; (3) builder writes strategy code via lab_save_source and runs lab_run_backtest / lab_run_sweep; (4) redteam adversarially audits with lab_red_team_audit, sending failures to Graveyard with failure_tags. Keep ledger_post_event concise without setting accepted=true on ordinary progress notes. Mark all seats idle before finishing.`,
     ]
       .filter(Boolean)
@@ -210,11 +210,11 @@ function buildTopicPrompt(topic, locale = "zh-CN") {
     topic.goal ? `研究目标：${topic.goal}` : "",
     topic.datasetVersion ? `固定数据版本：${topic.datasetVersion}` : "",
     topic.holdoutBegin
-      ? `留出封存边界：${topic.holdoutBegin}（所有探索任务必须严格早于该日期，仅最终红队审计允许传 allow_holdout=true）。`
+      ? `留出封存边界：${topic.holdoutBegin}（由 lab_red_team_audit 为选定的冻结候选开封一次）。`
       : "",
-    `试错预算：已用 ${topic.trialsUsed} / ${topic.trialBudget}（剩余 ${remaining} 次）。`,
+    `试错预算：已用 ${topic.trialsUsed} / ${topic.trialBudget}（剩余 ${remaining} 次）。先在假设的 plan 登记 first_day、development_end、final_day、period 与 primary_horizon，每次试验使用 session_id 与 hypothesis_id。预算用尽后审计已有结果。`,
     `多代理协作要求：请为四个对抗角色分别拉起不继承父历史的独立子代理（均携带 MCP 工具权限）协同推进，尤其确保红队在独立上下文中审查构建结果、避免确认偏误。请严格使用四个角色席位名上报 ledger_update_seat：\`thinker\`（role=thinker）、\`barrier\`（role=barrier）、\`builder\`（role=builder）、\`redteam\`（role=red_team），不要注册 \`agent-lead\` 这类通用总控席位。`,
-    `流水线并发要求：在剩余预算允许时保持多席位流水线并发，不要退化成单棒串行等待——例如 builder 正在写策略跑回测时，同步让 thinker 吸收刚进墓地的死因起草下一批假设、让 barrier 并行筛查；一旦有回测完成，立即拉起 redteam 与 builder 的下一项构建并行推进。`,
+    `流水线并发要求：在剩余预算允许时保持多席位流水线并发，不要退化成单棒串行等待——例如 builder 正在写策略跑回测时，同步让 thinker 吸收刚进墓地的死因起草下一批假设、让 barrier 并行筛查；结束探索后选定一个开发回测及同配置滑点压力扫描，再交红队开封。`,
     `执行流程：（1）首轮响应立即由主控调用 ledger_update_seat 将即将派发的角色席位（如 thinker）标为 working，并同步拉起子代理接管执行（不要干等子代理冷启动完才首次上报）；随后由 thinker 调用 ledger_get_session 与 ledger_search_graveyard 避开历史死路并通过 ledger_upsert_hypothesis 提案；（2）barrier 做因子评价并执行 lab_barrier_check 前置拦截；（3）builder 用 lab_save_source 写策略并运行 lab_run_backtest / lab_run_sweep；（4）redteam 用 lab_red_team_audit 做对抗审查，证伪假设带 failure_tags 写入墓地。普通进度说明调用 ledger_post_event 时勿传 accepted=true（仅门禁通过/驳回才标 accepted）。结束前将全部席位更新为 idle。`,
   ]
     .filter(Boolean)
@@ -511,7 +511,7 @@ function createAiRunnerManager({
 
     const prompt = buildTopicPrompt(cleanTopic, locale);
     const startedMs = Date.now();
-    const childEnv = buildChildEnv();
+    const childEnv = { ...buildChildEnv(), ASTERION_RESEARCH_SESSION: cleanTopic.id };
     const logPath = path.join(logsDir, `ai-${cleanTopic.id}-${startedMs}.log`);
     const logStream = fs.createWriteStream(logPath, { flags: "w", mode: 0o600 });
 
@@ -547,7 +547,12 @@ function createAiRunnerManager({
     } else if (runner.id === "claude") {
       const { model: claudeModel, effort: claudeEffort } = parseModelSpec(cleanModel);
       const mcpConfigJson = JSON.stringify({
-        mcpServers: { [mcpClients.SERVER_NAME]: { command: spec.command, args: spec.args } },
+        mcpServers: {
+          [mcpClients.SERVER_NAME]: {
+            command: spec.command,
+            args: [...spec.args, "--session", cleanTopic.id],
+          },
+        },
       });
       args = [
         "-p",
@@ -581,7 +586,7 @@ function createAiRunnerManager({
         "-c",
         `mcp_servers.${mcpClients.SERVER_NAME}.command=${JSON.stringify(spec.command)}`,
         "-c",
-        `mcp_servers.${mcpClients.SERVER_NAME}.args=${JSON.stringify(spec.args)}`,
+        `mcp_servers.${mcpClients.SERVER_NAME}.args=${JSON.stringify([...spec.args, "--session", cleanTopic.id])}`,
         "-c",
         `mcp_servers.${mcpClients.SERVER_NAME}.required=true`,
         "-c",
