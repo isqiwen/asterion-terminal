@@ -104,8 +104,15 @@ test("market board groups exchanges and links contract selection without inventi
   await page.screenshot({ path: "build/market-board-desktop.png" });
   await page.setViewportSize({ width: 2048, height: 1152 });
   // A wide window lays the groups side by side instead of stretching them.
-  const left = async (name: string) => (await board.getByRole("region", { name }).boundingBox())!.x;
-  await expect.poll(() => left("大连商品期货")).toBeGreaterThan(await left("上海商品期货"));
+  await expect
+    .poll(async () => {
+      const [shanghai, dalian] = await Promise.all([
+        board.getByRole("region", { name: "上海商品期货" }).boundingBox(),
+        board.getByRole("region", { name: "大连商品期货" }).boundingBox(),
+      ]);
+      return shanghai && dalian ? dalian.x - shanghai.x : 0;
+    })
+    .toBeGreaterThan(0);
   await page.screenshot({ path: "build/market-board-wide.png" });
   await page.setViewportSize({ width: 800, height: 900 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
