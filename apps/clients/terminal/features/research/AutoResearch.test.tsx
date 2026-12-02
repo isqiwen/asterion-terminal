@@ -512,6 +512,13 @@ test("starts and stops CLI runners with selected model and can restart completed
         status: operation.value.status ?? topic.status,
       }) as never;
     }
+    if (operation?.case === "resetResearchSeats") {
+      return create(ResearchSessionSummarySchema, {
+        ...topic,
+        status: "active",
+        seatsActive: 0,
+      }) as never;
+    }
     throw new Error(`unexpected call: ${String(operation?.case)}`);
   });
 
@@ -577,6 +584,12 @@ test("starts and stops CLI runners with selected model and can restart completed
 
     fireEvent.click(screen.getByRole("button", { name: "停止" }));
     await waitFor(() => expect(aiStop).toHaveBeenCalledWith("rs-launch-1"));
+    await waitFor(() =>
+      expect(lab).toHaveBeenCalledWith({
+        case: "resetResearchSeats",
+        value: { sessionId: "rs-launch-1", seat: "", reason: "", beforeMs: 0n },
+      }),
+    );
 
     // Switch CLI to Claude Code and select its model + effort entry
     fireEvent.change(await screen.findByLabelText("AI 启动器"), { target: { value: "claude" } });
@@ -794,4 +807,76 @@ test("extractHandoffs emits only clockwise pipeline and graveyard feedback arcs 
     { from: "barrier", to: "builder" },
     { from: "thinker", to: "barrier" },
   ]);
+});
+
+test("reconciles orphaned seats and records failure reason when a local AI runner exits unexpectedly", async () => {
+  const now = BigInt(Date.now());
+  const finishedMs = Date.now() - 2000;
+  let seatsActive = 1;
+  const makeSummary = () =>
+    create(ResearchSessionSummarySchema, {
+      id: "rs-crashed-1",
+      title: "崩溃恢复测试",
+      goal: "验证异常退出清理席位",
+      datasetVersion: "abcdef1234567890",
+      holdoutBegin: "2026-01-01",
+      trialBudget: 25,
+      trialsUsed: 0,
+      status: "active",
+      createdMs: now,
+      updatedMs: now,
+      seatsTotal: 2,
+      seatsActive,
+    });
+
+  vi.mocked(lab).mockReset();
+  vi.mocked(lab).mockImplementation(async operation => {
+    if (operation?.case === "listResearchSessions") {
+      return create(ResearchSessionsSchema, { sessions: [makeSummary()] }) as never;
+    }
+    if (operation?.case === "resetResearchSeats") {
+      seatsActive = 0;
+      return makeSummary() as never;
+    }
+    throw new Error(`unexpected call: ${String(operation?.case)}`);
+  });
+
+  const failedRun = {
+    topicId: "rs-crashed-1",
+    runnerId: "antigravity" as const,
+    runnerName: "Antigravity",
+    model: "gemini-4-neon-xhigh",
+    state: "failed" as const,
+    pid: 9999,
+    startedMs: finishedMs - 60_000,
+    finishedMs,
+    exitCode: 1,
+    logPath: "/tmp/ai-crashed.log",
+    lastLine: "process crashed",
+    error: "process crashed",
+  };
+  vi.stubGlobal("asterionDesktop", {
+    mcpStatus: vi.fn().mockResolvedValue([]),
+    aiState: vi.fn().mockResolvedValue({ runners: [], runs: [failedRun] }),
+  });
+
+  try {
+    render(<AutoResearch {...makeContext()} />);
+    await waitFor(() =>
+      expect(lab).toHaveBeenCalledWith({
+        case: "resetResearchSeats",
+        value: {
+          sessionId: "rs-crashed-1",
+          seat: "Antigravity",
+          reason: "Antigravity 异常退出：process crashed",
+          beforeMs: BigInt(finishedMs),
+        },
+      }),
+    );
+    const table = await screen.findByRole("table", { name: "研究课题" });
+    expect(within(table).queryByText("LIVE")).toBeNull();
+    expect(within(table).getByText("/ 2").parentElement?.textContent).toBe("0 / 2");
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

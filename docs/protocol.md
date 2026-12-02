@@ -177,7 +177,7 @@ sequenceDiagram
 | `delete_run` / `delete_factor_result` | 运行 ID / 评价 ID | 删除已结束运行或评价及其结果与源码副本（删除扫描成员会连带删除整个扫描） |
 | `rename_run` | 运行 ID、名称 | 为运行设置名称（空名称恢复显示编号） |
 | `list_research_sessions` / `get_research_session` | 上限 / 会话 ID 与事件上限 | 查询外部 AI 助手写入 `research_ledger.sqlite` 的会话摘要、代理席位、假设与证伪墓地及审验事件流 |
-| `create_research_session` / `update_research_session_status` / `delete_research_session` | 主题、目标、可选固定版本（空则自动锁定当前研究版本）、留出封存日、试错预算 / 课题 ID 与状态 / 课题 ID | 在 Terminal 创建、暂停/恢复/结束或删除研究课题（删除级联清理该课题的假设、席位与事件，不删 Lab 运行结果） |
+| `create_research_session` / `update_research_session_status` / `reset_research_seats` / `delete_research_session` | 主题、目标、可选固定版本（空则自动锁定当前研究版本）、留出封存日、试错预算 / 课题 ID 与状态 / 课题 ID、可选截止时点与异常原因 / 课题 ID | 在 Terminal 创建、暂停/恢复/结束、复位已终止执行器的残留席位（异常退出时可附带写入 Hub 记录）或删除研究课题（删除级联清理该课题的假设、席位与事件，不删 Lab 运行结果） |
 
 - 回测与因子评价在接纳时由 Lab 固定研究数据版本与源码副本（范围与策略包一致：主模块及目录内传递导入的本地模块）。结果的 `pinned` 字段记录数据版本、Git 提交号及未提交改动摘要，因子结果另存评价时的模块源码。理由：前端请求只表达计算意图，由 Lab 在接纳瞬间统一固定版本，确保参数扫描的全部候选读取完全一致的数据。
 - Lab 传给计算子进程的 `AdmittedRun`、`RollingRun` 与 `AdmittedFactor` 均在请求基础上附加固定版本与源码副本路径；它们定义在 `lab.proto` 中，仅供 Lab 内部使用。

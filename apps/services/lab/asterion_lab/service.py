@@ -66,8 +66,10 @@ class Service:
         self.reads = ThreadPoolExecutor(max_workers=2, thread_name_prefix="warehouse-read")
         self.runs = Runs(directory)
         self._ledger: ResearchLedger | None = None
-        # Runs a stopped service left running ended with it.
+        # Runs and agent seats a stopped service left active ended with it.
         self.runs.interrupt()
+        if ledger := self._open_ledger():
+            ledger.interrupt_seats()
         self.prune_sources()
         self.backtests = {}  # run id -> its child process or _PooledWorker, while it runs
         self.waiting = collections.deque()  # (sweep, AdmittedRun, limit) not started yet
@@ -1671,6 +1673,23 @@ class Service:
         try:
             item = await self.read(
                 lambda: ledger.update_session_status(request.session_id, request.status)
+            )
+        except KeyError as err:
+            raise ValueError(str(err)) from None
+        self._fill_research_session(result, item)
+
+    async def on_reset_research_seats(self, request, result):
+        ledger = self._open_ledger()
+        if ledger is None:
+            raise ValueError(f"session not found: {request.session_id}")
+        try:
+            item = await self.read(
+                lambda: ledger.interrupt_seats(
+                    request.session_id,
+                    seat=request.seat or "lab-checker",
+                    reason=request.reason,
+                    before_ms=int(request.before_ms),
+                )
             )
         except KeyError as err:
             raise ValueError(str(err)) from None

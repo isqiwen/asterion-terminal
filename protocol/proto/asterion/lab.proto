@@ -49,6 +49,7 @@ message Request {
     UpdateResearchSessionStatus update_research_session_status = 63;
     DeleteResearchSession delete_research_session = 64;
     ListResearchGraveyard list_research_graveyard = 65;
+    ResetResearchSeats reset_research_seats = 66;
   }
 }
 
@@ -95,6 +96,7 @@ message Response {
     ResearchSessionSummary update_research_session_status = 63;
     common.Empty delete_research_session = 64;
     ResearchGraveyard list_research_graveyard = 65;
+    ResearchSessionSummary reset_research_seats = 66;
   }
 }
 
@@ -739,6 +741,14 @@ message CreateResearchSession {
 message UpdateResearchSessionStatus {
   string session_id = 1;
   string status = 2;
+}
+
+message ResetResearchSeats {
+  string session_id = 1;
+  string seat = 2;
+  string reason = 3;
+  // When > 0, only seats last updated at or before this timestamp (ms) are reset.
+  int64 before_ms = 4;
 }
 
 message DeleteResearchSession {

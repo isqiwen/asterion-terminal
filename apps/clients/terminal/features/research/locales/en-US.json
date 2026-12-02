@@ -741,6 +741,7 @@
   "通过": "Passed",
   "驳回": "Rejected",
   "本轮执行已结束": "Run finished",
+  "{name} 异常退出：{error}": "{name} exited unexpectedly: {error}",
   "{name} 正在连接并调度席位…": "{name} connecting & dispatching seats…",
   "{count} 个席位已接入，等待首条事件…": "{count} seats online, awaiting first event…",
   "席位运行中，等待首条 Checker 验收…": "Seats running, awaiting first Checker verdict…",

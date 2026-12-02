@@ -23,7 +23,7 @@ Lab 通过标准 MCP stdio 协议（`asterion_lab.mcp`）作为外部 AI 助手�
 - **Claude Code（`claude`）**：以 `-p --restricted --strict-mcp-config --mcp-config <内联MCP JSON> --allowedTools mcp__asterion-lab__*,Agent --permission-mode dontAsk` 开放 `asterion-lab` MCP 与原生子代理委派，传 `--model`。
 - **Codex（`codex`）**：以 `codex exec --skip-git-repo-check --trust -s read-only -c agents.max_threads=4` 注入必选的 `asterion-lab` MCP（`required=true`），原生启用 `collaboration.spawn_agent` 四子代理并行（含主代理共 5 并发槽位），从 `~/.codex/models_cache.json` 与 `~/.codex/config.toml` 读取可用模型与支持的思考程度（`supported_reasoning_levels`），启动时传 `-m` 与 `-c model_reasoning_effort=...`（未指定时沿用 `~/.codex/config.toml` 的 `model_reasoning_effort` 或模型默认档位）。
 - **多代理对抗协作**：三个外部 CLI（Antigravity `agy`、Claude Code 与 Codex）均具备原生子代理委派与 MCP 权限继承；启动指令要求按四个不继承父历史的独立角色子代理（`thinker`、`barrier`、`builder`、`redteam`）以流水线并发推进并各自上报席位（构建或审计进行中时上游继续构思与筛查，避免单棒串行等待与确认偏误），且不在 Terminal 内自建大模型编排器。常规因子评价、回测与扫描仅记录运行摘要，只有 `lab_barrier_check`、`lab_red_team_audit` 与假设进入候选/墓地等显式门禁裁决才标记通过/驳回并计入门禁统计。
-- **默认配置与日志**：可在 **「设置 → 研究服务 → 外部 AI 接入（MCP）」** 或「研究 → AI」顶栏直接切换 CLI 与按 CLI 记住的默认模型；运行日志落在 `<根>/terminal/logs/ai/`（与 `crashes/` 并列，点击状态条「日志」直接打开当前日志文件），不向磁盘写入临时配置 JSON，关闭 Terminal 时自动终止运行中的子进程。删除课题仅清理账本记录，保留已生成的因子与回测报告。
+- **默认配置与日志**：可在 **「设置 → 研究服务 → 外部 AI 接入（MCP）」** 或「研究 → AI」顶栏直接切换 CLI 与按 CLI 记住的默认模型；运行日志落在 `<根>/terminal/logs/ai/`（与 `crashes/` 并列，点击状态条「日志」直接打开当前日志文件），不向磁盘写入临时配置 JSON，关闭 Terminal 时自动终止运行中的子进程。Lab 重启、本机执行器停止/异常退出时会自动将残留席位复位为 `idle`（异常退出同步写入 Hub 记录），外部 MCP 客户端失联超期（30 分钟无席位或事件更新）亦按 `idle` 展示，防止进程终止后残留虚假活跃态。删除课题仅清理账本记录，保留已生成的因子与回测报告。
 
 当 Terminal 处于运行状态时，`asterion_lab.mcp` 会自动经 `<根>/lab/endpoint.json`（权限 `0600`）复用同一活跃 Lab 进程，所有运行记录与进度实时显示在 Terminal 中；Terminal 关闭时自动回退为无头本地实例，仍共享同一 `<根>/lab/data/` 目录。
 

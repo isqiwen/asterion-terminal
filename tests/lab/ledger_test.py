@@ -561,6 +561,128 @@ class LedgerAndRedTeamTest(unittest.TestCase):
         ).list_research_graveyard
         self.assertEqual(len(filtered_grave.entries), 0)
 
+    def test_seat_recovery_on_restart_reset_rpc_and_stale_expiry(self):
+        from asterion.lab_pb2 import Request
+        from asterion_lab.ledger import SEAT_STALE_MS
+
+        self._call(
+            "ledger_create_session",
+            {
+                "session_id": "rs-seat-rec",
+                "title": "Seat recovery test",
+                "dataset_version": self.dataset_version,
+            },
+        )
+        thinker = self._call(
+            "ledger_update_seat",
+            {
+                "session_id": "rs-seat-rec",
+                "seat": "thinker",
+                "role": "thinker",
+                "state": "working",
+                "task": "Drafting hypotheses",
+            },
+        )
+        self._call(
+            "ledger_update_seat",
+            {
+                "session_id": "rs-seat-rec",
+                "seat": "builder",
+                "role": "builder",
+                "state": "waiting",
+                "task": "Awaiting barrier",
+            },
+        )
+
+        # Reset with before_ms earlier than seat update leaves fresher seats untouched
+        before_old = int(thinker["updated_ms"]) - 10_000
+        kept = asyncio.run(
+            self.service.reply(
+                Request(
+                    id=20,
+                    reset_research_seats={
+                        "session_id": "rs-seat-rec",
+                        "before_ms": before_old,
+                    },
+                )
+            )
+        ).reset_research_seats
+        self.assertEqual(kept.seats_active, 1)
+
+        # Reset with before_ms >= seat update idles all seats and records a deduplicated failure note
+        finished_ms = int(thinker["updated_ms"]) + 5_000
+        reset_req = {
+            "session_id": "rs-seat-rec",
+            "seat": "Antigravity",
+            "reason": "Antigravity exited unexpectedly: exit 1",
+            "before_ms": finished_ms,
+        }
+        cleared = asyncio.run(
+            self.service.reply(Request(id=21, reset_research_seats=reset_req))
+        ).reset_research_seats
+        self.assertEqual(cleared.seats_active, 0)
+        # Re-sending the same finished_ms must not duplicate the failure event
+        asyncio.run(self.service.reply(Request(id=22, reset_research_seats=reset_req)))
+
+        detail = self._call("ledger_get_session", {"session_id": "rs-seat-rec"})
+        self.assertEqual([s["state"] for s in detail["seats"]], ["idle", "idle"])
+        self.assertEqual([s["task"] for s in detail["seats"]], ["", ""])
+        fail_events = [ev for ev in detail["events"] if "exited unexpectedly" in ev["summary"]]
+        self.assertEqual(len(fail_events), 1)
+        self.assertEqual(fail_events[0]["seat"], "Antigravity")
+
+        # Stale external seat expires to idle on read; post_event refreshes liveness
+        self._call(
+            "ledger_update_seat",
+            {
+                "session_id": "rs-seat-rec",
+                "seat": "thinker",
+                "role": "thinker",
+                "state": "working",
+                "task": "Long external step",
+            },
+        )
+        stale_ts = int(thinker["updated_ms"]) - SEAT_STALE_MS - 60_000
+        self.server.ledger.db.execute(
+            "update seats set updated_ms = ? where session_id = ? and seat = 'thinker'",
+            (stale_ts, "rs-seat-rec"),
+        )
+        expired = self._call("ledger_get_session", {"session_id": "rs-seat-rec"})
+        self.assertEqual(expired["session"]["seats_active"], 0)
+        thinker_row = next(s for s in expired["seats"] if s["seat"] == "thinker")
+        self.assertEqual(thinker_row["state"], "idle")
+        self.assertEqual(thinker_row["task"], "")
+
+        # A real event posted by the seat refreshes updated_ms and keeps it active
+        self._call(
+            "ledger_post_event",
+            {
+                "session_id": "rs-seat-rec",
+                "seat": "thinker",
+                "summary": "Still working on factor synthesis",
+            },
+        )
+        refreshed = self._call("ledger_get_session", {"session_id": "rs-seat-rec"})
+        self.assertEqual(refreshed["session"]["seats_active"], 1)
+        session_updated_before_restart = refreshed["session"]["updated_ms"]
+
+        # Starting a fresh Lab Service (simulating Terminal/Lab restart) resets leftover seats
+        restarted = Service("lab", self.lab_dir, ProcessLog("ledger_restart", self.lab_home))
+        try:
+            restarted.initialized = True
+            after_restart = asyncio.run(
+                restarted.reply(
+                    Request(id=23, get_research_session={"session_id": "rs-seat-rec", "event_limit": 20})
+                )
+            ).get_research_session
+            self.assertEqual(after_restart.session.seats_active, 0)
+            self.assertEqual(after_restart.session.updated_ms, session_updated_before_restart)
+            self.assertTrue(all(s.state == "idle" and s.task == "" for s in after_restart.seats))
+        finally:
+            if restarted._ledger is not None:
+                restarted._ledger.close()
+            restarted.reads.shutdown(wait=True)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -346,6 +346,7 @@ export function FleetConstellation({
           const singleInRole = roleSeats.length === 1;
           for (const seat of roleSeats.slice(0, 2)) {
             const working = seat.state === "working";
+            const idle = seat.state === "idle";
             const taskText = seat.hypothesisId
               ? `${seat.hypothesisId}${seat.task ? ` · ${seat.task}` : ""}`
               : seat.task || "";
@@ -359,7 +360,7 @@ export function FleetConstellation({
               anchor: spec.anchor,
               tone: spec.role,
               title: label,
-              subtitle: taskText || seat.state || "idle",
+              subtitle: idle ? "idle" : taskText || seat.state || "idle",
               badge: seat.state === "blocked" ? "blocked" : "",
               active: working,
               phaseSec: spec.phaseSec,

@@ -22,6 +22,9 @@ SESSION_STATUSES = ("active", "paused", "completed")
 SEAT_ROLES = ("thinker", "barrier", "builder", "red_team")
 SEAT_STATES = ("idle", "working", "waiting", "blocked")
 EVENT_KINDS = ("hub", "checker", "verdict", "note")
+# Non-idle seats without any seat/event activity past this window are treated as idle so
+# crashed external MCP clients cannot leave topics permanently showing live activity.
+SEAT_STALE_MS = 30 * 60 * 1000
 
 IDENTITY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 ISO_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -199,9 +202,79 @@ class ResearchLedger:
                 raise KeyError(f"session not found: {session_id}")
             if status in ("paused", "completed"):
                 self.db.execute(
-                    "update seats set state = 'idle', updated_ms = ? where session_id = ? and state != 'idle'",
+                    "update seats set state = 'idle', hypothesis_id = '', task = '', updated_ms = ? "
+                    "where session_id = ? and state != 'idle'",
                     (now, session_id),
                 )
+        return self.get_session_summary(session_id)
+
+    def interrupt_seats(
+        self,
+        session_id: str | None = None,
+        *,
+        seat: str = "lab-checker",
+        reason: str = "",
+        before_ms: int = 0,
+    ) -> int | dict:
+        """Reset non-idle seats left behind when Lab or a Terminal-managed runner stops."""
+        now = _now_ms()
+        with self.db:
+            self.db.execute("begin immediate")
+            if session_id is None:
+                cur = self.db.execute(
+                    "update seats set state = 'idle', hypothesis_id = '', task = '', updated_ms = ? "
+                    "where state != 'idle'",
+                    (now,),
+                )
+                return int(cur.rowcount)
+            if self.db.execute("select 1 from sessions where id = ?", (session_id,)).fetchone() is None:
+                raise KeyError(f"session not found: {session_id}")
+            if before_ms > 0:
+                self.db.execute(
+                    "update seats set state = 'idle', hypothesis_id = '', task = '', updated_ms = ? "
+                    "where session_id = ? and state != 'idle' and updated_ms <= ?",
+                    (now, session_id, int(before_ms)),
+                )
+            else:
+                self.db.execute(
+                    "update seats set state = 'idle', hypothesis_id = '', task = '', updated_ms = ? "
+                    "where session_id = ? and state != 'idle'",
+                    (now, session_id),
+                )
+            clean_reason = str(reason or "").strip()
+            if clean_reason:
+                detail = (
+                    json.dumps({"runner_finished_ms": int(before_ms)}, ensure_ascii=False)
+                    if before_ms > 0
+                    else "{}"
+                )
+                duplicate = (
+                    before_ms > 0
+                    and self.db.execute(
+                        "select 1 from events where session_id = ? and kind = 'hub' and detail = ? limit 1",
+                        (session_id, detail),
+                    ).fetchone()
+                    is not None
+                )
+                if not duplicate:
+                    self.db.execute(
+                        """
+                        insert into events
+                            (session_id, hypothesis_id, seat, kind, summary, detail,
+                             run_id, factor_id, sweep_id, accepted, time_ms)
+                        values (?, '', ?, 'hub', ?, ?, '', '', '', null, ?)
+                        """,
+                        (
+                            session_id,
+                            str(seat or "lab-checker").strip() or "lab-checker",
+                            clean_reason,
+                            detail,
+                            now,
+                        ),
+                    )
+                    self.db.execute(
+                        "update sessions set updated_ms = ? where id = ?", (now, session_id)
+                    )
         return self.get_session_summary(session_id)
 
     def delete_session(self, session_id: str) -> None:
@@ -240,9 +313,10 @@ class ResearchLedger:
             "select * from events where session_id = ? order by id desc limit ?",
             (session_id, max(1, int(event_limit))),
         ).fetchall()
+        cutoff = _now_ms() - SEAT_STALE_MS
         return {
             "session": summary,
-            "seats": [self._format_seat(r) for r in seat_rows],
+            "seats": [self._format_seat(r, cutoff=cutoff) for r in seat_rows],
             "hypotheses": [self._format_hypothesis(r) for r in hyp_rows],
             "events": [self._format_event(r) for r in event_rows],
         }
@@ -496,6 +570,7 @@ class ResearchLedger:
             )
             accepted = 1 if stage == "candidate" else (0 if stage == "rejected" else None)
             summary = f"{hypothesis_id} → {stage}" + (f": {reason}" if reason else "")
+            clean_seat = str(seat or "thinker").strip()
             self.db.execute(
                 """
                 insert into events
@@ -506,7 +581,7 @@ class ResearchLedger:
                 (
                     row["session_id"],
                     hypothesis_id,
-                    str(seat or "thinker").strip(),
+                    clean_seat,
                     summary,
                     json.dumps({"stage": stage, "failure_tags": next_tags}, ensure_ascii=False),
                     row["run_id"],
@@ -515,6 +590,10 @@ class ResearchLedger:
                     accepted,
                     now,
                 ),
+            )
+            self.db.execute(
+                "update seats set updated_ms = ? where session_id = ? and seat = ? and state != 'idle'",
+                (now, row["session_id"], clean_seat),
             )
             self.db.execute(
                 "update sessions set updated_ms = ? where id = ?", (now, row["session_id"])
@@ -631,6 +710,10 @@ class ResearchLedger:
                     now,
                 ),
             )
+            self.db.execute(
+                "update seats set updated_ms = ? where session_id = ? and seat = ? and state != 'idle'",
+                (now, session_id, clean_seat),
+            )
             self.db.execute("update sessions set updated_ms = ? where id = ?", (now, session_id))
             event_id = cur.lastrowid
         row = self.db.execute("select * from events where id = ?", (event_id,)).fetchone()
@@ -696,15 +779,16 @@ class ResearchLedger:
         ):
             if s_row["stage"] in stage_counts:
                 stage_counts[s_row["stage"]] = int(s_row["n"])
+        cutoff = _now_ms() - SEAT_STALE_MS
         seat_counts = self.db.execute(
             """
             select
                 count(*) as total,
-                sum(case when state = 'working' then 1 else 0 end) as active
+                sum(case when state = 'working' and updated_ms >= ? then 1 else 0 end) as active
             from seats
             where session_id = ? and role in ('thinker', 'barrier', 'builder', 'red_team')
             """,
-            (sid,),
+            (cutoff, sid),
         ).fetchone()
         checker_counts = self.db.execute(
             """
@@ -773,13 +857,15 @@ class ResearchLedger:
         }
 
     @staticmethod
-    def _format_seat(row: sqlite3.Row) -> dict:
+    def _format_seat(row: sqlite3.Row, *, cutoff: int | None = None) -> dict:
+        updated_ms = int(row["updated_ms"])
+        stale = cutoff is not None and row["state"] != "idle" and updated_ms < cutoff
         return {
             "session_id": row["session_id"],
             "seat": row["seat"],
             "role": row["role"],
-            "state": row["state"],
-            "hypothesis_id": row["hypothesis_id"] or None,
-            "task": row["task"],
-            "updated_ms": int(row["updated_ms"]),
+            "state": "idle" if stale else row["state"],
+            "hypothesis_id": None if stale else (row["hypothesis_id"] or None),
+            "task": "" if stale else row["task"],
+            "updated_ms": updated_ms,
         }
