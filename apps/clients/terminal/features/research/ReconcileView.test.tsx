@@ -4,16 +4,8 @@ import { beforeEach, expect, test, vi } from "vitest";
 import type { TradingConnection } from "../../src/bridge/client";
 import { lab } from "../../src/bridge/lab";
 import { tradingCall } from "../../src/bridge/trading";
-import { Offset, Period, Side } from "../../src/generated/asterion/common_pb";
 import { ReconcileResultSchema } from "../../src/generated/asterion/lab_pb";
-import { BarSchema, InstanceSchema } from "../../src/generated/asterion/strategy_pb";
-import {
-  DaySchema,
-  RecordedBarsSchema,
-  StrategiesSchema,
-  StrategyRunSchema,
-  StrategyRunsSchema,
-} from "../../src/generated/asterion/trading_pb";
+import { StrategyRunsSchema } from "../../src/generated/asterion/trading_pb";
 import { ReconcileView } from "./ReconcileView";
 import { readConditions } from "./research-lab";
 import { registerTerminalFeatures } from "../../src/host/feature-registry";
@@ -39,161 +31,20 @@ const account: TradingConnection = {
 };
 
 test("reconciles paginated live records, renders diffs, and applies slippage to backtest conditions", async () => {
-  const inst = { exchange: "SHFE", symbol: "rb2605" };
-  const configuration = create(InstanceSchema, {
-    id: "inst-1",
-    packageName: "ma_cross.MaCross",
-    packageVersion: "20260101-000000",
-    period: Period.DAY,
-    instruments: [inst],
-    warmup: { datasetVersion: "a".repeat(64), sha256: "b".repeat(64) },
-  });
-  const bar = create(BarSchema, {
-    instrument: inst,
-    tradingDay: "2026-01-05",
-    endMs: 1767596400000n,
-    open: { text: "3500" },
-    high: { text: "3520" },
-    low: { text: "3490" },
-    close: { text: "3510" },
-    volume: 100n,
-  });
-  const recordedBars = Array.from({ length: 501 }, (_, index) =>
-    create(BarSchema, { ...bar, endMs: bar.endMs + BigInt(index) * 60000n }),
+  vi.mocked(tradingCall).mockResolvedValue(
+    create(StrategyRunsSchema, {
+      runs: [{ id: "inst-1", steps: 10001n, active: true }, { id: "absent" }],
+    }) as never,
   );
-  const steps = Array.from({ length: 10_001 }, (_, index) => {
-    const sequence = BigInt(index + 1);
-    return {
-      input: { sequence, bars: [{ ...bar, endMs: bar.endMs + BigInt(index) * 60000n }] },
-      decision: { sequence, ready: true },
-    };
-  });
-  const accountBars = [
-    create(BarSchema, { ...bar, endMs: bar.endMs - 60000n }),
-    ...recordedBars,
-    create(BarSchema, { ...bar, endMs: bar.endMs + BigInt(steps.length) * 60000n }),
-  ];
-  const trades = Array.from({ length: 201 }, (_, index) => ({
-    id: `trd-${index}`,
-    orderId: `ord-${index}`,
-    strategyInstance: configuration.id,
-    instrument: inst,
-    side: Side.BUY,
-    offset: Offset.OPEN,
-    lots: { text: "2" },
-    price: { text: "3512" },
-    tradingDay: "2026-01-05",
-  }));
-  trades.push({ ...trades[0]!, id: "manual", strategyInstance: "" });
-  trades.push({ ...trades[0]!, id: "other", strategyInstance: "inst-2" });
-
-  vi.mocked(tradingCall).mockImplementation(async (_account, op) => {
-    switch (op.case) {
-      case "getStrategies":
-        return create(StrategiesSchema, {
-          packages: [
-            {
-              name: "ma_cross.MaCross",
-              version: "20260101-000000",
-              research: { runId: "bt-1", datasetVersion: "a".repeat(64) },
-            },
-          ],
-          instance: { instance: configuration, completedSteps: 1n },
-        }) as never;
-      case "listStrategyRuns":
-        return create(StrategyRunsSchema, {
-          runs: [
-            {
-              id: "inst-1",
-              packageName: "ma_cross.MaCross",
-              packageVersion: "20260101-000000",
-              period: Period.DAY,
-              steps: BigInt(steps.length),
-              firstDay: "2026-01-05",
-              lastDay: "2026-01-05",
-              active: true,
-            },
-            {
-              id: "absent",
-              packageName: "ma_cross.MaCross",
-              packageVersion: "20251231-000000",
-              period: Period.DAY,
-              steps: 12n,
-              firstDay: "2026-01-02",
-              lastDay: "2026-01-02",
-              active: false,
-            },
-          ],
-        }) as never;
-      case "getStrategyRun":
-        return create(StrategyRunSchema, {
-          configuration,
-          steps: steps.slice(
-            Number(op.value.afterSequence),
-            Number(op.value.afterSequence) + op.value.limit!,
-          ),
-        }) as never;
-      case "getRecordedBars":
-        if (!op.value.limit || op.value.limit > 500)
-          throw new Error("recorded bar pages contain 1 to 500 bars");
-        return create(RecordedBarsSchema, {
-          bars: accountBars
-            .filter(item => item.endMs > (op.value.afterEndMs ?? 0n))
-            .slice(0, op.value.limit),
-        }) as never;
-      case "getDay":
-        expect(op.value.settledOnly).toBe(true);
-        if (!op.value.limit || op.value.limit > 200)
-          throw new Error("trade pages contain 1 to 200 records");
-        if (op.value.tradingDay === "2026-01-04") {
-          return create(DaySchema, { total: 1 }) as never;
-        }
-        if (op.value.tradingDay === "2026-01-02") {
-          return create(DaySchema, {
-            tradingDays: ["2026-01-02", "2026-01-04", "2026-01-05"],
-            total: 0,
-            close: {
-              tradingDay: "2026-01-02",
-              funds: { preBalance: { text: "500000" }, balance: { text: "500000" } },
-              positions: [
-                {
-                  instrument: inst,
-                  side: Side.BUY,
-                  todayLots: { text: "0" },
-                  yesterdayLots: { text: "2" },
-                  cost: { text: "70000" },
-                },
-                {
-                  instrument: { exchange: "DCE", symbol: "m2609" },
-                  side: Side.SELL,
-                  todayLots: { text: "1" },
-                  yesterdayLots: { text: "0" },
-                  cost: { text: "30000" },
-                },
-              ],
-            },
-          }) as never;
-        }
-        return create(DaySchema, {
-          tradingDays: ["2026-01-02", "2026-01-04", "2026-01-05"],
-          total: trades.length,
-          trades: trades.slice(op.value.offset ?? 0, (op.value.offset ?? 0) + op.value.limit),
-          close: {
-            tradingDay: "2026-01-05",
-            funds: {
-              preBalance: { text: "500000" },
-              balance: { text: "500180" },
-              commission: { text: "12.5" },
-              margin: { text: "14040" },
-            },
-          },
-        }) as never;
-    }
-    return {} as never;
-  });
 
   const report = {
     ok: false,
+    totals: { fill_diffs: 1, account_diffs: 1, bar_diffs: 1 },
+    statement_diffs: [],
+    opening_positions: [],
+    matched_fills: [],
+    unfilled_orders: [],
+    other_fills: [],
     metadata: {
       instance_id: "inst-1",
       run_id: "bt-1",
@@ -209,6 +60,7 @@ test("reconciles paginated live records, renders diffs, and applies slippage to 
       fill_window_begin: "2026-01-05",
     },
     summary: {
+      statement: { status: "pending" },
       bars: {
         matched: 1,
         missing_in_live: 0,
@@ -242,7 +94,8 @@ test("reconciles paginated live records, renders diffs, and applies slippage to 
         backtest_only: 0,
         mismatched: 1,
         max_price_diff: "2",
-        mean_adverse_price: "2",
+        p90_relative_ticks: 0,
+        slippage_buckets: [0, 0, 1, 0],
         slippage_samples: 1,
         mean_slippage_ticks: 1.5,
         median_slippage_ticks: 1.5,
@@ -276,8 +129,8 @@ test("reconciles paginated live records, renders diffs, and applies slippage to 
     bar_diffs: [
       {
         kind: "field_mismatch",
-        end_ms: Number(bar.endMs),
-        trading_day: bar.tradingDay,
+        end_ms: 1767596400000,
+        trading_day: "2026-01-05",
         symbol: "SHFE/rb",
         contract: "SHFE/rb/2026-05",
         far_contract: "SHFE/rb/2026-10",
@@ -298,8 +151,14 @@ test("reconciles paginated live records, renders diffs, and applies slippage to 
         live_vwap: "3512",
         backtest_vwap: "3510",
         price_delta: "2",
-        adverse_price: "2",
-        adverse_ticks: 2.0,
+        absolute_ticks: 2,
+        relative_ticks: 0,
+        target_sequence: 12,
+        orders: [],
+        backtest_fills: [],
+        live_fills: [
+          { trade_id: "SHFE:42", order_id: "order-1", leg: 1, quantity: "1", price: "3512" },
+        ],
       },
     ],
     account_diffs: [
@@ -307,6 +166,7 @@ test("reconciles paginated live records, renders diffs, and applies slippage to 
         trading_day: "2026-01-05",
         live_commission: "12.5",
         backtest_commission: "10",
+        positions: [],
         commission_delta: "2.5",
         live_margin: "14040",
         backtest_margin: "14040",
@@ -321,11 +181,14 @@ test("reconciles paginated live records, renders diffs, and applies slippage to 
     ],
   };
 
-  vi.mocked(lab).mockResolvedValue(
-    create(ReconcileResultSchema, {
-      ok: false,
-      report: JSON.stringify(report),
-    }) as never,
+  vi.mocked(lab).mockImplementation(
+    async op =>
+      create(
+        ReconcileResultSchema,
+        op.case === "reconcileLive"
+          ? { reportId: "r1" }
+          : { pages: 2, report: JSON.stringify(report) },
+      ) as never,
   );
 
   const openRun = vi.fn();
@@ -341,26 +204,26 @@ test("reconciles paginated live records, renders diffs, and applies slippage to 
   );
 
   await screen.findByText("发现差异");
-  expect(vi.mocked(lab)).toHaveBeenCalledWith(
-    expect.objectContaining({
-      case: "reconcileLive",
-      value: expect.objectContaining({
-        runId: "bt-1",
-        repository: "/tmp/repo",
-        recordedBars,
-      }),
+  expect(vi.mocked(lab)).toHaveBeenCalledWith({
+    case: "reconcileLive",
+    value: {
+      tradingConnection: "acct-sim",
+      instance: { id: "" },
+      repository: "/tmp/repo",
+      datasetVersion: "",
+      runId: "",
+      beginDay: "",
+      endDay: "",
+      settlementStatement: undefined,
+    },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+  await waitFor(() =>
+    expect(vi.mocked(lab)).toHaveBeenCalledWith({
+      case: "getReconcilePage",
+      value: { reportId: "r1", page: 1 },
     }),
   );
-  const reconciliation = vi.mocked(lab).mock.calls[0]?.[0];
-  expect(reconciliation?.case).toBe("reconcileLive");
-  if (reconciliation?.case === "reconcileLive") {
-    expect(reconciliation.value.liveFills).toHaveLength(201);
-    expect(reconciliation.value.steps).toHaveLength(steps.length);
-    expect(reconciliation.value.dayAccounts).toHaveLength(2);
-    expect(reconciliation.value.dayAccounts?.[0]?.tradingDay).toBe("2026-01-02");
-    expect(reconciliation.value.dayAccounts?.[0]?.positions).toHaveLength(1);
-    expect(reconciliation.value.dayAccounts?.[1]?.tradingDay).toBe("2026-01-05");
-  }
   expect(screen.getByText("+1.50 / +1.80 跳")).toBeTruthy();
   expect(screen.getByText("成交与滑点差异（1）")).toBeTruthy();
   expect(screen.getByText("账户结算与费用差异（1）")).toBeTruthy();
@@ -382,7 +245,7 @@ test("reconciles paginated live records, renders diffs, and applies slippage to 
     target: { value: "absent" },
   });
   expect(screen.queryByRole("button", { name: "复制摘要" })).toBeNull();
-  vi.mocked(tradingCall).mockRejectedValueOnce(new Error("no recorded strategy instance: absent"));
+  vi.mocked(lab).mockRejectedValueOnce(new Error("no recorded strategy instance: absent"));
   fireEvent.click(screen.getByRole("button", { name: "开始对账" }));
   expect((await screen.findByRole("alert")).textContent).toContain(
     "no recorded strategy instance: absent",

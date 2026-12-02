@@ -139,10 +139,10 @@ def _alert_digest(audit_report: dict | None, account_results: list[dict]) -> str
             continue
         issue = {key: item[key] for key in ("account", "instance_id", "error") if key in item}
         if report := item.get("report"):
-            for key in ("bar_diffs", "recorded_bar_diffs", "decision_diffs", "fill_diffs", "account_diffs"):
+            for key in ("bar_diffs", "recorded_bar_diffs", "decision_diffs", "fill_diffs", "account_diffs", "statement_diffs"):
                 if report[key]:
                     issue[key] = report[key]
-            for key in ("missing_in_live", "missing_in_backtest"):
+            for key in ("missing_in_live", "missing_in_backtest", "missing_live_steps"):
                 if missing := report["summary"]["account"][key]:
                     issue[key] = missing
         issues.append(issue)
@@ -206,6 +206,7 @@ def _build_headline_and_details(audit_report: dict | None, account_results: list
             issues.append(f"账户 {item['account']} 对账失败({item['error']})")
         else:
             s = item["summary"]
+            entry["statement"] = s["statement"]["status"]
             entry["bars_ok"] = s["bars"]["ok"]
             entry["decisions_ok"] = s["decisions"]["ok"]
             entry["fills_ok"] = s["fills"]["ok"]
@@ -225,9 +226,11 @@ def _build_headline_and_details(audit_report: dict | None, account_results: list
                     diffs.append("决策差异")
                 if not coverage["ok"]:
                     diffs.append("资金结算差异")
-                    for key, label in (("missing_in_live", "柜台缺日"), ("missing_in_backtest", "回放缺日")):
+                    for key, label in (("missing_in_live", "柜台缺日"), ("missing_in_backtest", "回放缺日"), ("missing_live_steps", "策略缺日")):
                         if coverage[key]:
                             diffs.append(label + " " + ", ".join(coverage[key]))
+                if s["statement"]["status"] == "mismatch":
+                    diffs.append("独立结算单差异")
                 if not s["fills"]["ok"]:
                     diffs.append("成交/滑点差异")
                 issues.append(f"账户 {item['account']}({item['instance_id']}) 对账异常: " + ", ".join(diffs))
@@ -265,6 +268,7 @@ def run_inspection(
     warehouse_dir: Path | None = None,
     lab_dir: Path | None = None,
     terminal_data: Path | None = None,
+    statement_dir: Path | None = None,
     provider: str = "research",
     version_id: str = "",
     exchanges: set[str] | None = None,
@@ -344,13 +348,18 @@ def run_inspection(
         except Exception as err:
             audit_report = {"ok": False, "error": str(err)}
 
+    pinned = version_id or (audit_report or {}).get("dataset_version", "")
     account_results = []
     for account_path, instance_id, run_id in account_list:
         account_name = account_path.name or str(account_path)
         try:
-            request = ReconcileLive(run_id=run_id, dataset_version=version_id, begin_day=eff_begin, end_day=end_day,
+            if not pinned and endpoint:
+                pinned = Dataset(lab_root, history=endpoint).current().identity
+            request = ReconcileLive(run_id=run_id, dataset_version=pinned, begin_day=eff_begin, end_day=end_day,
                                     repository=str(strategy_source) if strategy_source else "")
             request.instance.id = instance_id or reconcile_live.default_instance_id(account_path)
+            if statement_dir:
+                request.settlement_statement = (statement_dir / (account_name + ".json")).read_bytes()
             if deposit is not None:
                 request.deposit.text = str(deposit)
             rec = reconcile.isolated(
@@ -386,7 +395,6 @@ def run_inspection(
                 "error": str(err),
             })
 
-    pinned = version_id or (audit_report or {}).get("dataset_version", "")
     for connection in connections or ():
         try:
             dataset = Dataset(lab_root, history=endpoint)
@@ -407,7 +415,7 @@ def run_inspection(
                 try:
                     report = post_close_trading.read_instance(
                         reader, lab_root, run.id, packages, terminal_data=terminal_data,
-                        dataset_version=pinned, deposit=deposit,
+                        dataset_version=pinned, deposit=deposit, statement_dir=statement_dir,
                         begin_day=eff_begin, end_day=end_day, price_tol=price_tol,
                         volume_tol=reconcile_volume_tol, weight_tol=weight_tol, fill_price_tol=fill_price_tol,
                     )
@@ -515,6 +523,7 @@ def main(argv=None):
     )
     parser.add_argument("--warehouse-dir", type=Path, default=None, help="Local Warehouse data directory")
     parser.add_argument("--lab-dir", type=Path, default=None, help="Lab data directory (runs/ & warehouse-cache/)")
+    parser.add_argument("--statement-dir", type=Path, help="Directory of independent settlement statements by account id")
     parser.add_argument("--terminal-data", type=Path, default=None, help="Terminal data dir for remote fetch")
     parser.add_argument("--provider", default="research", help="Warehouse provider store (default: research)")
     parser.add_argument("--version", default="", help="Fixed Warehouse dataset version SHA-256")
@@ -557,7 +566,7 @@ def main(argv=None):
     report = run_inspection(
         warehouse_dir=args.warehouse_dir,
         lab_dir=args.lab_dir,
-        terminal_data=args.terminal_data,
+        terminal_data=args.terminal_data, statement_dir=args.statement_dir,
         provider=args.provider,
         version_id=args.version,
         exchanges=set(args.exchange) if args.exchange else None,

@@ -29,6 +29,10 @@ void LiveAccountState::record_submission(
         submit.strategy ? submit.strategy->instance : "",
         request.id,
         broker_key,
+        order.side,
+        submit.offset,
+        submit.strategy ? submit.strategy->target_sequence : 0,
+        submit.strategy ? submit.strategy->leg : 0,
         order.quantity
     };
     if (submit.strategy)
@@ -528,6 +532,12 @@ std::optional<::trading::DayClose> LiveAccountState::unclosed() const
     row.mutable_reference()->set_request_id(origin.request_id);
     row.set_trading_day(origin.day);
     row.set_broker_key(origin.broker_key);
+    row.set_side(origin.side == Side::buy ? ::common::SIDE_BUY : ::common::SIDE_SELL);
+    row.set_offset(wire_offset(origin.offset));
+    if (!origin.strategy_instance.empty()) {
+        row.set_target_sequence(origin.target_sequence);
+        row.set_leg(origin.leg);
+    }
     put(row.mutable_instrument(), origin.instrument);
     put(row.mutable_lots(), origin.lots);
     row.set_evidence(origin.evidence);
@@ -603,9 +613,18 @@ std::optional<::trading::DayClose> LiveAccountState::unclosed() const
         };
         for (const auto& [id, intent] : intents_) {
             if (intent.strategy && intent.strategy->instance == instance->first) {
-                include(id);
+                if (!query.oldest_first())
+                    include(id);
                 result.set_outstanding(result.outstanding() + 1);
             }
+        }
+        if (query.oldest_first()) {
+            const auto end = std::min(instance->second.size(), std::size_t{query.offset()} + limit);
+            for (std::size_t i = query.offset(); i < end; ++i) {
+                const auto& id = instance->second[i];
+                *result.add_receipts() = order_receipt(id, order_origins_.at(id), state);
+            }
+            return result;
         }
         for (auto it = instance->second.rbegin();
             it != instance->second.rend() && static_cast<unsigned>(result.receipts_size()) < limit;
@@ -703,6 +722,11 @@ std::optional<::trading::DayClose> LiveAccountState::unclosed() const
         const auto origin = order_origins_.find(trade.order_id());
         trade.set_strategy_instance(
             origin == order_origins_.end() ? "" : origin->second.strategy_instance);
+        trade.set_external(origin == order_origins_.end());
+        if (!trade.strategy_instance().empty()) {
+            trade.set_target_sequence(origin->second.target_sequence);
+            trade.set_leg(origin->second.leg);
+        }
     }
     return result;
 }

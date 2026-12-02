@@ -619,6 +619,20 @@ public:
         return result;
     }
 
+    py::list position_lots() const
+    {
+        py::list result;
+        const auto& account = replay_->execution().account();
+        for (const auto& lot : account.positions())
+            result.append(
+                py::make_tuple(
+                    account.contract_index(lot.instrument),
+                    lot.side == Side::buy,
+                    lot.today,
+                    lot.quantity.raw()));
+        return result;
+    }
+
     py::list positions() const
     {
         py::list result;
@@ -1173,5 +1187,6 @@ PYBIND11_MODULE(asterion_engine, module)
         .def_property_readonly("equity", &Engine::equity)
         .def_property_readonly("settlements", &Engine::settlements)
         .def_property_readonly("positions", &Engine::positions)
+        .def_property_readonly("position_lots", &Engine::position_lots)
         .def_property_readonly("rejections", &Engine::rejections);
 }

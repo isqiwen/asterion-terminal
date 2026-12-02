@@ -94,6 +94,9 @@ def main():
             (root / 'ctp-flow/disconnect').unlink()
             until(observe, lambda state: state.completed_steps >= 3, seconds=150)
             live_run = rpc(host, 'get_strategy_run', {})
+            assert live_run.last_sequence == live_run.steps[-1].input.sequence
+            assert live_run.opening_account.trading_day == live_run.steps[0].input.bars[0].trading_day
+            assert live_run.opening_account.funds.pre_balance.text
             assert live_run.configuration.id == config.id and len(live_run.steps) >= 3
             recorded_bars = rpc(host, 'get_recorded_bars', dict(
                 period=common.PERIOD_MINUTES_1,

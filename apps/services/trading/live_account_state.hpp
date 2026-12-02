@@ -271,6 +271,10 @@ private:
         std::string day;
         InstrumentId instrument;
         std::string strategy_instance, request_id, broker_key;
+        Side side;
+        Offset offset;
+        std::uint64_t target_sequence = 0;
+        std::uint32_t leg = 0;
         Decimal lots, filled{}, recorded_fills{};
         ::trading::ReceiptEvidence evidence = ::trading::RECEIPT_EVIDENCE_RECORDED;
         ::trading::OrderState state = ::trading::ORDER_STATE_UNSPECIFIED;

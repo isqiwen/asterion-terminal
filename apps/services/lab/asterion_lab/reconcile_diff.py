@@ -6,7 +6,7 @@ import math
 from operator import itemgetter
 
 from asterion_lab import backtest, chart, data as lab_data
-from asterion_lab.reconcile_live import format_decimal, parse_decimal
+from asterion_lab.reconcile_live import canonical_contract, format_decimal, parse_decimal
 from asterion_strategy import Context, Strategy, quantize_weight, step
 
 BAR_PRICE_FIELDS = ("open", "high", "low", "close")
@@ -18,30 +18,23 @@ def _resolve_seed_price(data: lab_data.Data, contracts: list, c_idx: int, pos: d
         return explicit
     contract_name = contracts[c_idx]["symbol"]
     if not pos.get("today", False):
-        prev_raw = None
-        for d, s_raw in contracts[c_idx].get("settlements", ()):
-            if d < seed_day and s_raw > 0:
-                prev_raw = s_raw
-            elif d >= seed_day:
-                break
-        if prev_raw is None:
-            ex, prod, _ = contract_name.split("/")
-            daily = data.product(ex, prod).get(contract_name)
-            if daily is not None:
-                for d in sorted(daily.days):
-                    if d >= seed_day:
-                        break
-                    s_val = daily.days[d].get("settlement")
-                    if s_val is not None and s_val > 0:
-                        prev_raw = lab_data.raw(s_val)
-        if prev_raw is not None and prev_raw > 0:
-            return Decimal(prev_raw).scaleb(-8)
+        exchange, product, _ = contract_name.split("/")
+        previous = max((d for d, opened in data.calendar(exchange).items() if opened and d < seed_day), default=None)
+        month = data.product(exchange, product).get(contract_name)
+        row = month.days.get(previous) if month else None
+        if row and (price := row.get("settlement")) is not None and price > 0:
+            return price
     cost = pos.get("cost")
     lots = pos["lots"]
     mult = Decimal(contracts[c_idx]["multiplier"]).scaleb(-8)
     if cost is not None and cost > 0 and lots > 0 and mult > 0:
+        if yesterday := pos.get("yesterday_lots"):
+            prior = _resolve_seed_price(data, contracts, c_idx, {"today": False, "lots": yesterday}, seed_day)
+            cost -= prior * mult * yesterday
+            if cost <= 0:
+                raise ValueError(f"opening cost does not cover today's lots for {contract_name} on {seed_day}")
         return (cost / (lots * mult)).quantize(Decimal("0.00000001"))
-    raise ValueError(f"cannot determine price basis for initial position {contract_name}")
+    raise ValueError(f"cannot determine price basis for initial position {contract_name} on {seed_day}")
 
 
 def replay_backtest(
@@ -96,6 +89,10 @@ def replay_backtest(
     replayed_bars = {}
     decisions = {}
     prev_contracts = {}
+    last_decision = {}
+    next_opens = {}
+    closing_positions = {}
+    opening_positions = []
     seed_list = list(initial_positions or ())
     seeded = not seed_list
 
@@ -110,6 +107,9 @@ def replay_backtest(
                         if c_idx is None or pos["lots"] <= 0:
                             continue
                         price = _resolve_seed_price(data, contracts, c_idx, pos, seed_day)
+                        opening_positions.append({"contract": pos["contract"], "side": pos["side"],
+                                                  "bucket": "today" if pos["today"] else "yesterday",
+                                                  "lots": format_decimal(pos["lots"]), "price": format_decimal(price)})
                         engine.seed_position(
                             c_idx,
                             pos["side"] == "buy",
@@ -119,6 +119,10 @@ def replay_backtest(
                         )
                     seeded = True
             replayed = engine.next()
+            for _, c_idx, unit, _, _, time_ns, open_raw, *_ in replayed:
+                next_opens[(time_ns, contracts[c_idx]["symbol"])] = (
+                    last_decision.get(unit), Decimal(open_raw).scaleb(-8)
+                )
             bars = backtest.visible(replayed, symbols, contracts, contract_views)
             if not bars:
                 continue
@@ -188,6 +192,13 @@ def replay_backtest(
             for unit, quantity in sized.items():
                 engine.want(unit, quantity)
             engine.decide()
+            for bar in bars:
+                last_decision[units[bar.symbol]] = end_ms
+        positions = {}
+        for c_idx, buy, today, raw_qty in engine.position_lots:
+            key = (contracts[c_idx]["symbol"], "buy" if buy else "sell", "today" if today else "yesterday")
+            positions[key] = positions.get(key, Decimal(0)) + Decimal(raw_qty).scaleb(-8)
+        closing_positions[engine.trading_day] = positions
         engine.settle()
 
     backtest.held_without_prices(engine, contracts)
@@ -198,6 +209,10 @@ def replay_backtest(
         "bars": replayed_bars,
         "decisions": decisions,
         "fills": all_tables["fills"],
+        "order_benchmarks": {order: next_opens[(time_ns, name)] for order, time_ns, name in
+                             all_tables["orders"].select("order", "time_ns", "contract").iter_rows()},
+        "closing_positions": closing_positions,
+        "opening_positions": opening_positions,
         "settlements": all_tables["settlements"],
     }
 
@@ -492,124 +507,105 @@ def compare_decisions(
     return summary, diffs
 
 
-def aggregate_fills(rows: list) -> dict:
-    """Aggregate fills by (trading_day, contract, side, offset) -> total qty, VWAP, count."""
+def aggregate_fills(rows: list, source: str) -> dict:
     grouped = {}
     for row in rows:
-        exchange = row["contract"].split("/", 1)[0]
         offset = row["offset"]
-        if exchange not in ("SHFE", "INE") and offset in ("close_today", "close_yesterday"):
+        if row["contract"].split("/", 1)[0] not in ("SHFE", "INE") and offset in ("close_today", "close_yesterday"):
             offset = "close"
-        key = (row["trading_day"], row["contract"], row["side"], offset)
-        entry = grouped.setdefault(key, {"qty": Decimal(0), "notional": Decimal(0), "count": 0})
-        qty, price = row["quantity"], row["price"]
-        entry["qty"] += qty
-        entry["notional"] += qty * price
-        entry["count"] += 1
-    for entry in grouped.values():
-        entry["vwap"] = entry["notional"] / entry["qty"] if entry["qty"] > 0 else Decimal(0)
+        seq = row.get("target_sequence")
+        # An absent decision is evidence on one side only, including across missing live bars.
+        unknown = "" if seq is not None else f"{source}:{row.get('decision_ms') or row.get('order_id', '')}"
+        key = (row["trading_day"], row["contract"], row["side"], offset, seq or 0, unknown)
+        grouped.setdefault(key, []).append(row)
     return grouped
 
 
-def compare_fills(
-    live_fills: list,
-    bt_fills: list,
-    fill_price_tol: Decimal,
-    *,
-    tick_lookup=None,
-) -> tuple[dict, list]:
-    live_agg = aggregate_fills(live_fills)
-    bt_agg = aggregate_fills(bt_fills)
-    diffs = []
-    matched = live_only = backtest_only = mismatched = 0
-    max_price_diff = Decimal(0)
-    adverse_prices: list[Decimal] = []
-    adverse_ticks: list[float] = []
-
-    for key in sorted(set(live_agg) | set(bt_agg)):
-        day, contract, side, offset = key
-        l_entry = live_agg.get(key)
-        b_entry = bt_agg.get(key)
-        if l_entry is None:
-            backtest_only += 1
-            diffs.append({
-                "kind": "backtest_only",
-                "trading_day": day,
-                "contract": contract,
-                "side": side,
-                "offset": offset,
-                "backtest_qty": format_decimal(b_entry["qty"]),
-                "backtest_vwap": format_decimal(b_entry["vwap"]),
-            })
-            continue
-        if b_entry is None:
-            live_only += 1
-            diffs.append({
-                "kind": "live_only",
-                "trading_day": day,
-                "contract": contract,
-                "side": side,
-                "offset": offset,
-                "live_qty": format_decimal(l_entry["qty"]),
-                "live_vwap": format_decimal(l_entry["vwap"]),
-            })
-            continue
-        qty_ok = l_entry["qty"] == b_entry["qty"]
-        price_delta = l_entry["vwap"] - b_entry["vwap"]
-        # Positive adverse slippage means live filled worse than backtest (buy higher / sell lower).
-        adverse = price_delta if side == "buy" else -price_delta
-        adverse_prices.append(adverse)
-        tick = tick_lookup(contract, day) if tick_lookup is not None else None
-        slip_ticks = float(adverse / tick) if tick is not None and tick > 0 else None
-        if slip_ticks is not None:
-            adverse_ticks.append(slip_ticks)
-        if abs(price_delta) > max_price_diff:
-            max_price_diff = abs(price_delta)
-        price_ok = abs(price_delta) <= fill_price_tol
-        if not qty_ok or not price_ok:
-            mismatched += 1
-            diff = {
-                "kind": "fill_mismatch",
-                "trading_day": day,
-                "contract": contract,
-                "side": side,
-                "offset": offset,
-                "live_qty": format_decimal(l_entry["qty"]),
-                "backtest_qty": format_decimal(b_entry["qty"]),
-                "qty_delta": format_decimal(l_entry["qty"] - b_entry["qty"]),
-                "live_vwap": format_decimal(l_entry["vwap"]),
-                "backtest_vwap": format_decimal(b_entry["vwap"]),
-                "price_delta": format_decimal(price_delta),
-                "adverse_price": format_decimal(adverse),
-            }
-            if slip_ticks is not None:
-                diff["adverse_ticks"] = round(slip_ticks, 4)
-            diffs.append(diff)
-        else:
-            matched += 1
-
-    ordered_ticks = sorted(adverse_ticks)
-    summary = {
-        "live_fill_count": len(live_fills),
-        "backtest_fill_count": len(bt_fills),
-        "matched": matched,
-        "live_only": live_only,
-        "backtest_only": backtest_only,
-        "mismatched": mismatched,
-        "max_price_diff": format_decimal(max_price_diff),
-        "mean_adverse_price": (
-            format_decimal(sum(adverse_prices, Decimal(0)) / len(adverse_prices))
-            if adverse_prices
-            else None
-        ),
-        "slippage_samples": len(ordered_ticks),
-        "mean_slippage_ticks": round(sum(ordered_ticks) / len(ordered_ticks), 4) if ordered_ticks else None,
-        "median_slippage_ticks": round(_percentile(ordered_ticks, 0.5), 4) if ordered_ticks else None,
-        "p90_slippage_ticks": round(_percentile(ordered_ticks, 0.9), 4) if ordered_ticks else None,
-        "max_slippage_ticks": round(ordered_ticks[-1], 4) if ordered_ticks else None,
-        "ok": live_only == 0 and backtest_only == 0 and mismatched == 0,
+def fill_evidence(row):
+    return {
+        "order_id": row["order_id"], "trade_id": row["trade_id"], "leg": row.get("leg"),
+        "quantity": format_decimal(row["quantity"]), "price": format_decimal(row["price"]),
     }
-    return summary, diffs
+
+
+def compare_fills(live_fills: list, bt_fills: list, fill_price_tol: Decimal, *, orders=(), tick_lookup=None) -> tuple[dict, list]:
+    live, replay = aggregate_fills(live_fills, "live"), aggregate_fills(bt_fills, "replay")
+    attempts = aggregate_fills(orders, "live")
+    rows = []
+    counts = dict(matched=0, live_only=0, backtest_only=0, mismatched=0, unfilled_order=0)
+    max_price_diff = Decimal(0)
+    absolute_ticks, relative_ticks = [], []
+    for key in sorted(live.keys() | replay.keys() | attempts.keys()):
+        day, contract, side, offset, seq, unknown = key
+        actual, expected = live.get(key, []), replay.get(key, [])
+        filled = {}
+        for trade in actual:
+            oid = trade["order_id"]
+            filled[oid] = filled.get(oid, Decimal(0)) + trade["quantity"]
+        row = {"trading_day": day, "contract": contract, "side": side, "offset": offset,
+               "target_sequence": None if unknown else seq, "live_fills": [fill_evidence(t) for t in actual],
+               "orders": [{"order_id": order["order_id"], "leg": order["leg"],
+                           "quantity": format_decimal(order["quantity"]),
+                           "filled": format_decimal(filled.get(order["order_id"], Decimal(0))),
+                           "reported_filled": format_decimal(order.get("reported_filled"))}
+                          for order in attempts.get(key, ())],
+               "backtest_fills": [fill_evidence(t) for t in expected]}
+        receipt_diff = any(o["reported_filled"] is not None and o["reported_filled"] != o["filled"] for o in row["orders"])
+        if expected:
+            row["decision_ms"] = expected[0].get("decision_ms")
+        for prefix, trades in (("live", actual), ("backtest", expected)):
+            if trades:
+                qty = sum(t["quantity"] for t in trades)
+                row[prefix + "_qty"] = format_decimal(qty)
+                row[prefix + "_vwap"] = format_decimal(sum(t["quantity"] * t["price"] for t in trades) / qty)
+        if actual and expected:
+            quantity = sum(t["quantity"] for t in expected)
+            sign = 1 if side == "buy" else -1
+            live_price = Decimal(row["live_vwap"])
+            delta = live_price - Decimal(row["backtest_vwap"])
+            max_price_diff = max(max_price_diff, abs(delta))
+            row["price_delta"] = format_decimal(delta)
+            row["qty_delta"] = format_decimal(Decimal(row["live_qty"]) - quantity)
+            price_ok = abs(delta) <= fill_price_tol
+            quantity_ok = Decimal(row["live_qty"]) == quantity
+            kind = "matched" if price_ok and quantity_ok else "fill_mismatch"
+            tick = tick_lookup(contract, day) if tick_lookup else None
+            if tick is not None and tick > 0:
+                relative = float(sign * delta / tick)
+                relative_ticks.append(relative)
+                row["relative_ticks"] = round(relative, 4)
+                if all(t.get("reference_open") is not None for t in expected):
+                    reference = sum(t["reference_open"] * t["quantity"] for t in expected) / quantity
+                    row["reference_open"] = format_decimal(reference)
+                    absolute = float(sign * (live_price - reference) / tick)
+                    row["absolute_ticks"] = round(absolute, 4)
+                    if quantity_ok and not receipt_diff:
+                        absolute_ticks.append(absolute)
+                    for fill, detail in zip(actual, row["live_fills"]):
+                        detail["absolute_ticks"] = round(float(sign * (fill["price"] - reference) / tick), 4)
+                        detail["relative_ticks"] = round(float(sign * (fill["price"] - Decimal(row["backtest_vwap"])) / tick), 4)
+        else:
+            kind = "live_only" if actual else "backtest_only" if expected else "unfilled_order"
+        if receipt_diff:
+            kind = "receipt_mismatch"
+        counts["mismatched" if kind in ("fill_mismatch", "receipt_mismatch") else kind] += 1
+        rows.append({**row, "kind": kind})
+
+    absolute_ticks.sort()
+    relative_ticks.sort()
+    summary = {
+        "slippage_buckets": [sum(v <= 0 for v in absolute_ticks), sum(0 < v <= 1 for v in absolute_ticks),
+                             sum(1 < v <= 2 for v in absolute_ticks), sum(v > 2 for v in absolute_ticks)],
+        **counts, "live_fill_count": len(live_fills), "backtest_fill_count": len(bt_fills),
+        "max_price_diff": format_decimal(max_price_diff), "slippage_samples": len(absolute_ticks),
+        "mean_slippage_ticks": round(sum(absolute_ticks) / len(absolute_ticks), 4) if absolute_ticks else None,
+        "median_slippage_ticks": round(_percentile(absolute_ticks, 0.5), 4) if absolute_ticks else None,
+        "p90_slippage_ticks": round(_percentile(absolute_ticks, 0.9), 4) if absolute_ticks else None,
+        "max_slippage_ticks": round(absolute_ticks[-1], 4) if absolute_ticks else None,
+        "p90_relative_ticks": round(_percentile(relative_ticks, 0.9), 4) if relative_ticks else None,
+        "ok": counts["matched"] + counts["unfilled_order"] == len(rows),
+    }
+    return summary, rows
 
 
 def compare_accounts(
@@ -624,6 +620,8 @@ def compare_accounts(
     warmup_only: bool,
     expected_days: set[str],
     account_tol: Decimal = Decimal("0.01"),
+    closing_positions: dict | None = None,
+    opening_account: dict | None = None,
 ) -> tuple[dict, list]:
     """Compare daily live account commission, margin, net PnL, and settled balance vs backtest."""
     bt_by_day = {}
@@ -640,6 +638,9 @@ def compare_accounts(
         margin = Decimal(row["margin"])
         daily_fee = fees - prev_fees
         daily_net_pnl = bal - prev_balance
+        if opening_account and day == execution_day:
+            daily_fee += opening_account["commission"]
+            daily_net_pnl += opening_account["close_profit"] - opening_account["commission"]
         prev_balance = bal
         prev_fees = fees
         if fill_begin_day <= day <= end_day:
@@ -687,9 +688,14 @@ def compare_accounts(
     total_bt_comm = Decimal(0)
     total_live_pnl = Decimal(0)
     total_bt_pnl = Decimal(0)
-    # The initial deposit already includes the first execution day's net cashflow.
-    cum_extra_cashflow = sum((live["deposit"] - live["withdraw"] for day, live in live_days.items()
-                              if execution_day < day < fill_begin_day), Decimal(0))
+    def extra_cashflow(day, live):
+        net = live["deposit"] - live["withdraw"]
+        if day == execution_day:
+            return net - opening_account["deposit"] + opening_account["withdraw"] if opening_account else Decimal(0)
+        return net
+
+    cum_extra_cashflow = sum((extra_cashflow(day, live) for day, live in live_days.items()
+                              if execution_day <= day < fill_begin_day), Decimal(0))
     latest_live_mgn = latest_bt_mgn = Decimal(0)
     latest_live_bal = latest_bt_bal = Decimal(0)
 
@@ -697,8 +703,7 @@ def compare_accounts(
         if day not in live_days:
             continue
         live = live_days[day]
-        if day != execution_day:
-            cum_extra_cashflow += live["deposit"] - live["withdraw"]
+        cum_extra_cashflow += extra_cashflow(day, live)
         if day not in bt_by_day:
             continue
         bt = bt_by_day[day]
@@ -718,10 +723,25 @@ def compare_accounts(
         ok_mgn, mgn_delta = compare_decimal(live["margin"], bt["margin"], account_tol)
         ok_pnl, pnl_delta = compare_decimal(live_net_pnl, bt["net_pnl"], account_tol)
         ok_bal, bal_delta = compare_decimal(live["balance"], expected_bt_bal, account_tol)
-        if not (ok_comm and ok_mgn and ok_pnl and ok_bal):
+        position_diffs = []
+        if closing_positions is not None:
+            actual = {}
+            for pos in live.get("positions", ()):
+                contract = canonical_contract(pos["venue"], pos["symbol"], day)
+                for bucket in ("today", "yesterday"):
+                    key = (contract, pos["side"], bucket)
+                    actual[key] = actual.get(key, 0) + pos[bucket + "_lots"]
+            expected = closing_positions[day]
+            for key in sorted(actual.keys() | expected.keys()):
+                if actual.get(key, 0) != expected.get(key, 0):
+                    position_diffs.append({"contract": key[0], "side": key[1], "bucket": key[2],
+                                           "live": format_decimal(Decimal(actual.get(key, 0))),
+                                           "backtest": format_decimal(Decimal(expected.get(key, 0)))})
+        if position_diffs or not (ok_comm and ok_mgn and ok_pnl and ok_bal):
             mismatched += 1
             diffs.append({
                 "trading_day": day,
+                "positions": position_diffs,
                 "live_commission": format_decimal(live["commission"]),
                 "backtest_commission": format_decimal(bt["commission"]),
                 "commission_delta": format_decimal(comm_delta),

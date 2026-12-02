@@ -264,9 +264,13 @@ export function formatReconcileSummaryMarkdown(report: {
     window_end_day: string;
     period: string;
     dataset_version: string;
+    published_dataset_version: string;
+    run_id: string;
+    opening_source: string;
     warmup_only: boolean;
   };
   summary: {
+    statement: { status: string; sha256?: string };
     bars: { matched: number; missing_in_live: number; extra_in_live: number; mismatched: number };
     recorded_bars: {
       matched: number;
@@ -285,6 +289,7 @@ export function formatReconcileSummaryMarkdown(report: {
       backtest_fill_count: number;
       matched: number;
       slippage_samples: number;
+      p90_relative_ticks: number | null;
       mean_slippage_ticks: number | null;
       median_slippage_ticks: number | null;
       p90_slippage_ticks: number | null;
@@ -292,6 +297,7 @@ export function formatReconcileSummaryMarkdown(report: {
     };
     account?: {
       matched_days?: string[];
+      missing_live_steps?: string[];
       pending_days?: string[];
       missing_in_live?: string[];
       missing_in_backtest?: string[];
@@ -315,14 +321,17 @@ export function formatReconcileSummaryMarkdown(report: {
     return total ? `${((x.matched / total) * 100).toFixed(2)}% (${x.matched}/${total})` : "—";
   };
   const lines = [
-    `## Live Reconciliation: ${m.package} (${report.ok ? (s.account?.pending_days?.length ? "PENDING" : "PASS") : "DIFF"}${m.warmup_only ? ", warmup only" : ""})`,
+    `## Live Reconciliation: ${m.package} (${report.ok ? (s.account?.pending_days?.length ? "PENDING" : s.statement.status === "matched" ? "PASS" : "INTERNALLY MATCHED") : "DIFF"}${m.warmup_only ? ", warmup only" : ""})`,
     `- Instance: ${m.instance_id} · Symbols: ${m.symbols.join(", ")} · ${m.window_begin_day} to ${m.window_end_day} (${m.period})`,
-    `- Dataset: ${m.dataset_version.slice(0, 12)}`,
+    `- Reconciliation dataset: ${m.dataset_version} · Run: ${m.run_id || "—"} · Opening positions: ${m.opening_source}`,
     `- Input Bars Match: ${ratio(s.bars)}`,
     `- Recorded Bars Match: ${ratio(s.recorded_bars)}`,
     `- Decisions Match: ${ratio(s.decisions)}`,
     `- Fills: live ${s.fills.live_fill_count}, backtest ${s.fills.backtest_fill_count}, matched ${s.fills.matched}`,
-    `- Adverse Slippage (ticks, n=${s.fills.slippage_samples}): mean ${fmtNum(s.fills.mean_slippage_ticks, 2)}, median ${fmtNum(s.fills.median_slippage_ticks, 2)}, P90 ${fmtNum(s.fills.p90_slippage_ticks, 2)}, max ${fmtNum(s.fills.max_slippage_ticks, 2)}`,
+    `- Independent statement: ${s.statement.status} ${s.statement.sha256 || ""}`,
+    `- Published dataset: ${m.published_dataset_version || "—"}`,
+    `- Slippage vs replay fill (P90, ticks): ${fmtNum(s.fills.p90_relative_ticks, 2)}`,
+    `- Slippage vs next open (ticks, n=${s.fills.slippage_samples}): mean ${fmtNum(s.fills.mean_slippage_ticks, 2)}, median ${fmtNum(s.fills.median_slippage_ticks, 2)}, P90 ${fmtNum(s.fills.p90_slippage_ticks, 2)}, max ${fmtNum(s.fills.max_slippage_ticks, 2)}`,
   ];
   if (s.account && s.account.days > 0) {
     lines.push(
@@ -330,6 +339,7 @@ export function formatReconcileSummaryMarkdown(report: {
     );
   }
   for (const [label, days] of [
+    ["Missing strategy steps", s.account?.missing_live_steps],
     ["Matched trading days", s.account?.matched_days],
     ["Pending settlement", s.account?.pending_days],
     ["Missing broker settlement", s.account?.missing_in_live],

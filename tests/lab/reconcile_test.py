@@ -20,13 +20,13 @@ sys.path[:0] = [sys.argv.pop(1), sys.argv.pop(1), sys.argv.pop(1), str(Path(__fi
 from asterion.common_pb2 import Decimal as WireDecimal, Instrument, Offset, Period, Side  # noqa: E402
 from asterion.lab_pb2 import (  # noqa: E402
     ReconcileDayAccount,
-    ReconcileFill,
     ReconcileLive,
     ReconcilePosition,
     ReconcileStep,
     Request,
     Response,
 )
+from asterion.trading_pb2 import DayClose, Trade  # noqa: E402
 from asterion.strategy_pb2 import (  # noqa: E402
     Bar as WireBar,
     Bars as WireBars,
@@ -47,7 +47,7 @@ from asterion_lab import (  # noqa: E402
 )
 from asterion_strategy import Strategy  # noqa: E402
 from service_fixture import Service  # noqa: E402
-from reconcile_fixture import closing_funds  # noqa: E402
+from reconcile_fixture import record_flat_opening, closing_funds, closing_positions  # noqa: E402
 from warehouse_fixture import DAYS, warehouse  # noqa: E402
 from warehouse_writer import Warehouse  # noqa: E402
 
@@ -82,6 +82,7 @@ def _write_trading_artifacts(
     (strat_dir / "runs").mkdir(parents=True, exist_ok=True)
     run_db = strat_dir / "runs" / f"{instance.id}.sqlite"
     with sqlite3.connect(run_db) as conn:
+        record_flat_opening(conn, instance, steps, day_closes)
         conn.execute("CREATE TABLE configuration (value BLOB NOT NULL)")
         conn.execute("CREATE TABLE steps (sequence INTEGER PRIMARY KEY, input BLOB NOT NULL, decision BLOB)")
         conn.execute("CREATE TABLE events (time_ms INTEGER NOT NULL, kind INTEGER NOT NULL, event TEXT NOT NULL)")
@@ -218,6 +219,11 @@ class ReconcileTest(unittest.TestCase):
                 )
             ],
         )
+        fixed = "/" in cfg.symbols[0].split("/", 1)[1]
+        if fixed:
+            instance.ClearField("series")
+            instance.instruments.append(_native_symbol(cfg.symbols[0]))
+        instance.period = next(p for p, n in reconcile_live.PERIOD_MINUTES.items() if n == cfg.minutes)
         instance.params["fast"].integer = 3
         instance.params["slow"].integer = 6
         instance.params["lots"].integer = 2
@@ -229,7 +235,7 @@ class ReconcileTest(unittest.TestCase):
         data = replayed["data"]
         stored_rb = data.product("SHFE", "rb")
         for seq, (end_ms, dec) in enumerate(sorted(replayed["decisions"].items()), 1):
-            b = replayed["bars"][(end_ms, "SHFE/rb")]
+            b = replayed["bars"][(end_ms, cfg.symbols[0])]
             wire_bar = WireBar(
                 instrument=_native_symbol(b["contract"]),
                 trading_day=b["trading_day"],
@@ -255,6 +261,9 @@ class ReconcileTest(unittest.TestCase):
             for sym, target in dec["targets"].items():
                 decision.targets.add(instrument=_native_symbol(b["contract"]), lots=int(target["value"]))
             steps.append((seq, WireBars(sequence=seq, bars=[wire_bar]), decision))
+            if fixed:
+                recorded_bars.append((instance.period, end_ms, wire_bar))
+                continue
             # Record both contracts' raw daily bars in bars.sqlite.
             for c_name in ("SHFE/rb/2026-05", "SHFE/rb/2026-10"):
                 row = stored_rb[c_name].days.get(b["trading_day"])
@@ -273,8 +282,11 @@ class ReconcileTest(unittest.TestCase):
                     recorded_bars.append((Period.PERIOD_DAY, end_ms, raw_bar))
 
         orders, fills = [], []
+        sequences = {batch.bars[0].end_ms: seq for seq, batch, _ in steps}
         for idx, row in enumerate(replayed["fills"].iter_rows(named=True), 1):
             inst = _native_symbol(row["contract"])
+            decision_ms, _ = replayed["order_benchmarks"][row["order"]]
+            target = sequences[decision_ms]
             oid = f"ord-{idx}"
             day = row["trading_day"].isoformat()
             orders.append({
@@ -291,7 +303,7 @@ class ReconcileTest(unittest.TestCase):
                 "policy_revision": "p1",
                 "broker_key": f"bk-{idx}",
                 "trading_day": day,
-                "strategy": {"instance": instance_id, "target_sequence": idx, "leg": 0},
+                "strategy": {"instance": instance_id, "target_sequence": target, "leg": 0},
             })
             fills.append({
                 "id": f"trd-{idx}",
@@ -334,7 +346,7 @@ class ReconcileTest(unittest.TestCase):
             self.account_dir, self.lab_dir, instance_id="inst-1",
         )
         self.assertTrue(report_pkg["ok"], report_pkg)
-        self.assertIn("通过", reconcile.format_report(report_pkg))
+        self.assertIn("内部核平", reconcile.format_report(report_pkg))
 
     def test_missing_and_pending_settlement_days_stay_visible_without_a_matching_day(self):
         import polars as pl
@@ -619,10 +631,12 @@ class ReconcileTest(unittest.TestCase):
         # Non-SHFE/INE close_yesterday matches live generic close.
         live_dce = [{
             "trading_day": "2026-09-28", "contract": "DCE/m/2026-09",
+            "target_sequence": 2, "order_id": "o", "trade_id": "t",
             "side": "sell", "offset": "close", "quantity": Decimal("2"), "price": Decimal("3000"),
         }]
         bt_dce = [{
             "trading_day": "2026-09-28", "contract": "DCE/m/2026-09",
+            "target_sequence": 2, "order_id": "o", "trade_id": "t",
             "side": "sell", "offset": "close_yesterday", "quantity": Decimal("2"), "price": Decimal("3000"),
         }]
         fill_sum, fill_diffs = reconcile_diff.compare_fills(live_dce, bt_dce, Decimal(0))
@@ -665,6 +679,156 @@ class ReconcileTest(unittest.TestCase):
         self.assertEqual(report["summary"]["fills"]["backtest_fill_count"], 0)
         self.assertTrue(report["metadata"]["warmup_only"])
 
+    def test_fixed_month_keeps_targets_partial_fills_manual_trades_and_the_published_version(self):
+        contract = "SHFE/rb/2026-05"
+        old_day, day = (d.isoformat() for d in DAYS[1:3])
+        (self.repo / "strategies/twice.py").write_text(
+            "from asterion_strategy import Strategy\nclass Twice(Strategy):\n"
+            "    params = {'fast': 3, 'slow': 6, 'lots': 2}\n"
+            "    def ready(self, ctx): return True\n"
+            "    def on_bar(self, ctx, bar):\n"
+            "        n = len(ctx.history(bar.symbol, 'close', 4))\n"
+            "        ctx.target(bar.symbol, [2, 4, -1, -1][n-1])\n"
+        )
+
+        def publish_minutes(date):
+            start = lab_data.close_ns(date) // 10**6 - 6 * 3600_000
+            writer = Warehouse(self.lab_dir).writer()
+            writer.put_rows(f"minutes/SHFE/{date}/rb/2026-05", "minutes", [
+                dict(exchange="SHFE", product="rb", contract=contract, day=date, start_ms=start + i * 60_000,
+                     partial=False, open=3000, high=3010, low=2990, close=3000, volume=100, average_price=None,
+                     open_interest=1000) for i in range(30)
+            ], days=[date])
+            return writer.commit().identity
+
+        original = publish_minutes(old_day)
+        cfg, _ = self._run_reference_backtest("fixed", strategy="twice.Twice", symbols=(contract,), minutes=5, begin_day=old_day,
+                                               end_day=old_day, dataset_version=original, slippage_ticks=2)
+        version = publish_minutes(day)
+        replay = reconcile_diff.replay_backtest(Warehouse(self.lab_dir), replace(cfg, begin_day=day, end_day=day,
+                                                dataset_version=version), repository.load(self.repo, cfg.strategy, cfg.params))
+        instance, steps, bars, orders, fills = self._build_matching_live(cfg, replay)
+        manifest = self.account_dir / "strategies/packages" / instance.package_name / instance.package_version / "strategy.json"
+        manifest.write_text(json.dumps({**json.loads(manifest.read_text()), "research": {"runId": "fixed", "datasetVersion": original}}))
+        by_target = {o["command"]["order_id"]: o["strategy"]["target_sequence"] for o in orders}
+        buys = [f for f in fills if f["side"] == "buy"]
+        self.assertEqual([by_target[f["order_id"]] for f in buys], [1, 2])
+        first, second = buys
+        first["quantity"] = "1"
+        split = {**first, "id": "SHFE:partial"}
+        manual = {**first, "id": "SHFE:manual", "order_id": "manual"}
+        outside = {**first, "id": "SHFE:external", "order_id": "counter-only"}
+        orders.append({"command": {**orders[0]["command"], "order_id": "manual"}})
+        fills.extend([split, manual, outside])
+        _write_trading_artifacts(self.account_dir, instance, steps, bars, orders, fills,
+                                 day_closes=closing_funds(replay, cfg.deposit))
+
+        def inspect(run_id="fixed", **options):
+            return reconcile.reconcile(self.account_dir, self.lab_dir, instance_id=instance.id, run_id=run_id,
+                                       dataset_version=version, strategy_source=self.repo, **options)
+
+        clean = inspect()
+        self.assertTrue(clean["ok"], clean["fill_diffs"])
+        self.assertEqual((clean["metadata"]["published_dataset_version"], clean["metadata"]["dataset_version"]),
+                         (original, version))
+        backtest.run(self.lab_dir, "alternate", replace(cfg, dataset_version=version))
+        alternate = inspect("alternate")["metadata"]
+        self.assertEqual((alternate["published_run_id"], alternate["published_dataset_version"],
+                          alternate["reference_dataset_version"]), ("fixed", original, version))
+        self.assertEqual([f["source"] for f in clean["other_fills"]], ["external", "manual"])
+        self.assertEqual(clean["summary"]["fills"]["p90_slippage_ticks"], 2)
+        self.assertEqual(clean["summary"]["fills"]["p90_relative_ticks"], 0)
+        matched = next(r for r in clean["matched_fills"] if r["target_sequence"] == 1)
+        self.assertEqual({r["trade_id"] for r in matched["live_fills"]}, {first["id"], split["id"]})
+        self.assertEqual(clean["summary"]["statement"]["status"], "pending")
+
+        missing = next(f for f in fills if f["side"] == "sell" and f["offset"] == "open")
+        shifted = {**split, "order_id": second["order_id"]}
+        with sqlite3.connect(self.account_dir / "journal.sqlite") as conn:
+            conn.execute("UPDATE records SET body=? WHERE body LIKE '%trades_recorded%'",
+                         (json.dumps({"trades_recorded": [f for f in fills if f not in (missing, split)] + [shifted]}),))
+        bad = inspect()
+        self.assertEqual({r["target_sequence"]: r["qty_delta"] for r in bad["fill_diffs"] if r["side"] == "buy"},
+                         {1: "-1", 2: "1"})
+        self.assertEqual([(r["target_sequence"], r["side"], r["offset"]) for r in bad["fill_diffs"]
+                          if r["kind"] == "backtest_only"], [(3, "sell", "open")])
+        missing_leg, = next(r["orders"] for r in bad["fill_diffs"] if r["kind"] == "backtest_only")
+        self.assertEqual((missing_leg["order_id"], missing_leg["filled"]), (missing["order_id"], "0"))
+        self.assertFalse(bad["ok"])
+
+        with sqlite3.connect(self.account_dir / "journal.sqlite") as conn:
+            conn.execute("INSERT INTO records(body) VALUES(?)", (json.dumps({"orders_terminal": [
+                {"order_id": missing["order_id"], "filled": missing["quantity"]}]}),))
+        receipt_diff, = [r for r in inspect()["fill_diffs"] if r["kind"] == "receipt_mismatch"]
+        self.assertEqual(receipt_diff["orders"][0]["reported_filled"], missing["quantity"])
+
+    def test_requested_last_open_day_without_any_strategy_or_account_record_is_reported(self):
+        cfg, replay = self._run_reference_backtest("tail", symbols=("SHFE/rb/2026-05",))
+        instance, steps, bars, orders, fills = self._build_matching_live(cfg, replay)
+        day = steps[-1][1].bars[0].trading_day
+        _write_trading_artifacts(self.account_dir, instance, steps[:-1], bars, orders, fills,
+                                 day_closes=[c for c in closing_funds(replay, cfg.deposit) if c["trading_day"] < day])
+        report = reconcile.reconcile(self.account_dir, self.lab_dir, instance_id=instance.id, run_id="tail",
+                                     begin_day=day, end_day=day)
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["summary"]["account"]["missing_in_live"], [day])
+        self.assertEqual(report["summary"]["account"]["missing_live_steps"], [day])
+        self.assertEqual(report["summary"]["recorded_bars"]["matched"], 1)
+        self.assertEqual(report["bar_diffs"][0]["trading_day"], day)
+
+    def test_opening_cost_and_independent_statement_distinguish_today_from_yesterday(self):
+        day = DAYS[5].isoformat()
+        contract = "SHFE/rb/2026-05"
+        cfg, reference = self._run_reference_backtest("opening", symbols=(contract,), begin_day=day, end_day=day)
+        prices = reference["data"].product("SHFE", "rb")[contract].days
+        prev = prices[max(d for d in prices if d < day)]["settlement"]
+        today_price = prev + 5
+        multiplier = Decimal(reference["contracts"][0]["multiplier"]).scaleb(-8)
+        replay = reconcile_diff.replay_backtest(
+            Warehouse(self.lab_dir), cfg, repository.load(self.repo, cfg.strategy, cfg.params),
+            initial_positions=[dict(contract=contract, side="buy", today=False, lots=Decimal(2), price=prev),
+                               dict(contract=contract, side="buy", today=True, lots=Decimal(1), price=today_price)])
+        instance, steps, bars, orders, fills = self._build_matching_live(cfg, replay)
+        closes = closing_funds(replay, cfg.deposit)
+        _write_trading_artifacts(self.account_dir, instance, steps, bars, orders, fills, day_closes=closes)
+        opening = DayClose(trading_day=day, funds={"pre_balance": _wdec(cfg.deposit)}, positions=[dict(
+            instrument=_native_symbol(contract), side=Side.SIDE_BUY, today_lots=_wdec(1), yesterday_lots=_wdec(2),
+            cost=_wdec((prev * 2 + today_price) * multiplier))])
+        with sqlite3.connect(self.account_dir / "strategies/runs" / f"{instance.id}.sqlite") as conn:
+            conn.execute("UPDATE opening_account SET value=?", (opening.SerializeToString(),))
+        stmt_day = {"trading_day": day, **{k:v["text"] for k,v in closes[0]["funds"].items()},
+                    "positions": [dict(contract=contract, side="buy", today=1, yesterday=2)], "fills": []}
+        statement = {"account_id": self.account_dir.name, "days": [stmt_day]}
+
+        def inspect():
+            return reconcile.reconcile(self.account_dir, self.lab_dir, instance_id=instance.id, run_id="opening",
+                                       settlement_statement=json.dumps(statement).encode())
+
+        clean = inspect()
+        self.assertTrue(clean["ok"], clean["account_diffs"])
+        self.assertEqual(clean["summary"]["statement"]["matched_days"], [day])
+        self.assertEqual([(p["bucket"], Decimal(p["price"])) for p in clean["opening_positions"]],
+                         [("yesterday", prev), ("today", today_price)])
+        pos = closes[0]["positions"][0]
+        pos["today_lots"], pos["yesterday_lots"] = pos["yesterday_lots"], pos["today_lots"]
+        with sqlite3.connect(self.account_dir / "journal.sqlite") as conn:
+            conn.execute("UPDATE records SET body=? WHERE body LIKE '%day_closed%'",
+                         (json.dumps({"day_closed": closes[0]}),))
+        stmt_day["fills"].append(dict(id="SHFE:007", contract=contract, side="buy", offset="open", lots=1, price=str(prev)))
+        result = inspect()
+        self.assertFalse(result["ok"])
+        diff, = result["account_diffs"]
+        self.assertEqual(diff["margin_delta"], "0")
+        self.assertEqual([(d["bucket"], d["live"], d["backtest"]) for d in diff["positions"]],
+                         [("today", "2", "1"), ("yesterday", "1", "2")])
+        self.assertEqual([(d["kind"], d["identity"]) for d in result["statement_diffs"]],
+                         [("position", [contract, "buy"]), ("fill", ["SHFE:007", "buy"])])
+        statement["days"] = []
+        self.assertEqual(inspect()["statement_diffs"], [{"trading_day": day, "kind": "missing_statement"}])
+        statement["account_id"] = "another-account"
+        with self.assertRaisesRegex(ValueError, "statement account differs"):
+            inspect()
+
     def test_realized_slippage_ticks_accounts_for_side_and_percentiles(self):
         # Tick = 2; buy higher (+4 => +2 ticks adverse), sell lower (-2 => +1 tick adverse),
         # buy lower (-2 => -1 tick favorable), sell higher (+0 => 0 ticks).
@@ -688,6 +852,10 @@ class ReconcileTest(unittest.TestCase):
             {"trading_day": "2026-01-08", "contract": "SHFE/rb/2026-05", "side": "sell", "offset": "close",
              "quantity": Decimal("1"), "price": Decimal("3510")},
         ]
+        for idx, (actual, expected) in enumerate(zip(live, bt), 1):
+            for item in (actual, expected):
+                item.update(target_sequence=idx, order_id=str(idx), trade_id=str(idx))
+            expected["reference_open"] = expected["price"]
         summary, diffs = reconcile_diff.compare_fills(live, bt, Decimal(0), tick_lookup=lambda _c, _d: Decimal("2"))
         self.assertFalse(summary["ok"])
         self.assertEqual(summary["slippage_samples"], 4)
@@ -696,13 +864,13 @@ class ReconcileTest(unittest.TestCase):
         self.assertAlmostEqual(summary["p90_slippage_ticks"], 1.7)
         self.assertAlmostEqual(summary["max_slippage_ticks"], 2.0)
         by_day = {item["trading_day"]: item for item in diffs}
-        self.assertEqual(by_day["2026-01-05"]["adverse_ticks"], 2.0)
-        self.assertEqual(by_day["2026-01-06"]["adverse_ticks"], 1.0)
-        self.assertEqual(by_day["2026-01-07"]["adverse_ticks"], -1.0)
+        self.assertEqual(by_day["2026-01-05"]["relative_ticks"], 2.0)
+        self.assertEqual(by_day["2026-01-06"]["relative_ticks"], 1.0)
+        self.assertEqual(by_day["2026-01-07"]["relative_ticks"], -1.0)
 
     def test_reconcile_live_rpc_round_trip_and_slippage_reporting(self):
         cfg, replayed = self._run_reference_backtest("bt-rpc")
-        instance, steps, recorded_bars, _orders, fills = self._build_matching_live(cfg, replayed, "inst-rpc")
+        instance, steps, recorded_bars, orders, fills = self._build_matching_live(cfg, replayed, "inst-rpc")
 
         side_enum = {"buy": Side.SIDE_BUY, "sell": Side.SIDE_SELL}
         offset_enum = {
@@ -712,18 +880,22 @@ class ReconcileTest(unittest.TestCase):
             "close_yesterday": Offset.OFFSET_CLOSE_YESTERDAY,
         }
 
+        origins = {o["command"]["order_id"]: o["strategy"] for o in orders}
+
         def make_request(fill_rows):
             return Request(
                 id=1,
                 reconcile_live=ReconcileLive(
                     instance=instance,
+                    opening_account=DayClose(trading_day=steps[0][1].bars[0].trading_day, funds={"pre_balance": _wdec(cfg.deposit)}),
                     steps=[
                         ReconcileStep(sequence=seq, input=wb, decision=dec)
                         for seq, wb, dec in steps
                     ],
                     recorded_bars=[bar for _, _, bar in recorded_bars],
                     live_fills=[
-                        ReconcileFill(
+                        Trade(id=f["id"], order_id=f["order_id"], strategy_instance=instance.id,
+                            target_sequence=origins[f["order_id"]]["target_sequence"], leg=0,
                             trading_day=f["trading_day"],
                             instrument=Instrument(exchange=f["venue"], symbol=f["symbol"]),
                             side=side_enum[f["side"]],
@@ -733,7 +905,7 @@ class ReconcileTest(unittest.TestCase):
                         )
                         for f in fill_rows
                     ],
-                    day_accounts=[ReconcileDayAccount(trading_day=c["trading_day"], **c["funds"])
+                    day_accounts=[ReconcileDayAccount(trading_day=c["trading_day"], positions=c["positions"], **c["funds"])
                                   for c in closing_funds(replayed, cfg.deposit)],
                     run_id="bt-rpc",
                     repository=str(self.repo),
@@ -758,9 +930,42 @@ class ReconcileTest(unittest.TestCase):
             self.assertFalse(reply_diff.reconcile_live.ok)
             report_diff = json.loads(reply_diff.reconcile_live.report)
             self.assertEqual(report_diff["summary"]["fills"]["max_slippage_ticks"], 2.0)
-            self.assertEqual(report_diff["fill_diffs"][0]["adverse_ticks"], 2.0)
+            self.assertEqual(report_diff["fill_diffs"][0]["relative_ticks"], 2.0)
         finally:
             service.reads.shutdown(wait=True)
+
+    def test_desktop_reads_later_pages_of_the_same_pinned_report(self):
+        from unittest.mock import patch
+        from asterion import lab_pb2
+        from asterion_lab.warehouse_client import Endpoint
+
+        service = Service("lab", self.lab_dir, lab_log.ProcessLog("lab", self.root), Endpoint(self.root))
+        self.addCleanup(service.reads.shutdown)
+        rows = [{"target_sequence": i} for i in range(105)]
+        async def replay(*args, input, timeout):
+            selected = ReconcileLive.FromString(input)
+            self.assertEqual(selected.trading_connection, "sim")
+            self.assertEqual(selected.dataset_version, self.version.identity)
+            self.assertFalse(selected.steps)
+            return lab_pb2.ReconcileResult(ok=True, report=json.dumps({"ok": True, "matched_fills": rows})).SerializeToString()
+
+        async def read():
+            with patch("asterion_lab.service.worker.output", side_effect=replay) as worker:
+                start = await service.reply(Request(id=1, reconcile_live=ReconcileLive(trading_connection="sim")))
+                report_id = start.reconcile_live.report_id
+                self.assertTrue(report_id, start)
+                pages = []
+                for page in range(3):
+                    result = (await service.reply(Request(id=2, get_reconcile_page=lab_pb2.GetReconcilePage(
+                        report_id=report_id, page=page)))).get_reconcile_page
+                    self.assertEqual(result.pages, 3)
+                    content = json.loads(result.report)
+                    self.assertEqual(content["totals"]["matched_fills"], 105)
+                    self.assertLessEqual(len(content["matched_fills"]), 50)
+                    pages.extend(content["matched_fills"])
+                self.assertEqual(pages, rows)
+                worker.assert_awaited_once()
+        asyncio.run(read())
 
     def test_seeded_initial_positions_live_equity_account_checks_and_multi_mib_socket_frame(self):
         import struct
@@ -841,6 +1046,7 @@ class ReconcileTest(unittest.TestCase):
             if d >= live_first_day:
                 day_closes_json.append({
                     "tradingDay": d,
+                    "positions": closing_positions(replayed, d),
                     "funds": {
                         "preBalance": {"text": str(prev_bal)},
                         "balance": {"text": str(bal)},
@@ -852,7 +1058,7 @@ class ReconcileTest(unittest.TestCase):
                 })
                 rpc_day_accounts.append(
                     ReconcileDayAccount(
-                        trading_day=d,
+                        trading_day=d, positions=closing_positions(replayed, d),
                         pre_balance=_wdec(prev_bal),
                         balance=_wdec(bal),
                         commission=_wdec(comm),
@@ -949,6 +1155,7 @@ class ReconcileTest(unittest.TestCase):
             extra.CopyFrom(pad_template)
             extra.end_ms = 1 + len(padded_bars)
             padded_bars.append(extra)
+        origins = {o["command"]["order_id"]: o["strategy"] for o in orders}
         big_req = Request(
             id=7,
             reconcile_live=ReconcileLive(
@@ -956,7 +1163,8 @@ class ReconcileTest(unittest.TestCase):
                 steps=[ReconcileStep(sequence=seq, input=wb, decision=dec) for seq, wb, dec in steps],
                 recorded_bars=padded_bars,
                 live_fills=[
-                    ReconcileFill(
+                    Trade(id=f["id"], order_id=f["order_id"], strategy_instance=instance.id,
+                        target_sequence=origins[f["order_id"]]["target_sequence"], leg=0,
                         trading_day=f["trading_day"],
                         instrument=Instrument(exchange=f["venue"], symbol=f["symbol"]),
                         side=side_enum[f["side"]],

@@ -31,7 +31,7 @@ from asterion.strategy_pb2 import (  # noqa: E402
     SeriesContract,
 )
 from asterion_lab import backtest, package, post_close, reconcile_diff, repository  # noqa: E402
-from reconcile_fixture import closing_funds  # noqa: E402
+from reconcile_fixture import record_flat_opening, closing_funds  # noqa: E402
 from warehouse_fixture import DAYS, warehouse  # noqa: E402
 from warehouse_installation import warehouse_host  # noqa: E402
 import warehouse_tls  # noqa: E402
@@ -59,6 +59,7 @@ def _write_trading_account(account_dir: Path, instance: Instance, steps: list, o
     run_db = strat_dir / "runs" / f"{instance.id}.sqlite"
     run_db.unlink(missing_ok=True)
     with sqlite3.connect(run_db) as conn:
+        record_flat_opening(conn, instance, steps, day_closes)
         conn.execute("CREATE TABLE configuration (value BLOB NOT NULL)")
         conn.execute("CREATE TABLE steps (sequence INTEGER PRIMARY KEY, input BLOB NOT NULL, decision BLOB)")
         conn.execute("CREATE TABLE events (time_ms INTEGER NOT NULL, kind INTEGER NOT NULL, event TEXT NOT NULL)")
@@ -226,8 +227,11 @@ class PostCloseTest(unittest.TestCase):
             steps.append((seq, WireBars(sequence=seq, bars=[wire_bar]), decision))
 
         orders, fills = [], []
+        sequences = {batch.bars[0].end_ms: seq for seq, batch, _ in steps}
         for idx, row in enumerate(replayed["fills"].iter_rows(named=True), 1):
             inst = _native_symbol(row["contract"])
+            decision_ms, _ = replayed["order_benchmarks"][row["order"]]
+            target = sequences[decision_ms]
             oid = f"ord-{idx}"
             day = row["trading_day"].isoformat()
             orders.append({
@@ -244,7 +248,7 @@ class PostCloseTest(unittest.TestCase):
                 "policy_revision": "p1",
                 "broker_key": f"bk-{idx}",
                 "trading_day": day,
-                "strategy": {"instance": "inst-1", "target_sequence": idx, "leg": 0},
+                "strategy": {"instance": "inst-1", "target_sequence": target, "leg": 0},
             })
             fills.append({
                 "id": f"trd-{idx}",
@@ -323,6 +327,46 @@ class PostCloseTest(unittest.TestCase):
                                             skip_audit=True, version_id=self.version.identity)
         self.assertTrue(archive["ok"], archive["accounts"])
 
+    def test_paired_reader_freezes_step_order_and_fill_cursors_across_pages(self):
+        from asterion import lab_pb2
+        instance = self._instance
+        day = self._steps[0][1].bars[0].trading_day
+        inst = instance.series[0].contracts[0].instrument
+        calls = []
+        class Reader:
+            origin = {"instance": "sim"}
+            def read(self, operation, **kw):
+                calls.append((operation, kw))
+                if operation == "get_strategy_run":
+                    start = kw["after_sequence"] + 1
+                    return trading_pb2.StrategyRun(configuration=instance, last_sequence=501 if start == 1 else 502,
+                        steps=[dict(input=dict(sequence=i, bars=[dict(trading_day=day, end_ms=i, instrument=inst)]))
+                               for i in range(start, min(start + kw["limit"], 503))])
+                if operation == "get_recorded_bars":
+                    first = kw["after_end_ms"] + 1
+                    return trading_pb2.RecordedBars(bars=[dict(trading_day=day, end_ms=i, instrument=inst)
+                        for i in range(first, min(first + kw["limit"], 502))] if kw["instrument"] == inst else [])
+                if operation == "get_order_receipts":
+                    start = kw["offset"]
+                    return trading_pb2.OrderReceipts(total=201 if not start else 202,
+                        receipts=[dict(trading_day=day, leg=0, target_sequence=1, reference=dict(order_id=str(i)))
+                                  for i in range(start, min(start + kw["limit"], 202))])
+                if not kw.get("trading_day"):
+                    return trading_pb2.Day(trading_days=[day])
+                start = kw["offset"]
+                return trading_pb2.Day(total=201 if not start else 202,
+                    trades=[dict(trading_day=day, instrument=inst, id=str(i), strategy_instance=instance.id if i else "",
+                                 target_sequence=1 if i else None, leg=0 if i else None)
+                            for i in range(start, min(start + kw["limit"], 202))])
+        request = lab_pb2.ReconcileLive(instance=instance, run_id="bt-1")
+        post_close.post_close_trading.collect_instance(Reader(), request, [])
+        self.assertEqual([s.sequence for s in request.steps], list(range(1, 502)))
+        self.assertEqual([b.end_ms for b in request.recorded_bars], list(range(1, 502)))
+        self.assertEqual([f.id for f in request.live_fills], [str(i) for i in range(201)])
+        self.assertEqual([r.reference.order_id for r in request.strategy_orders], [str(i) for i in range(201)])
+        self.assertEqual(request.live_fills[0].strategy_instance, "")
+        self.assertTrue(all(kw["oldest_first"] for op, kw in calls if op == "get_order_receipts"))
+
     def test_remote_inspection_replays_frozen_source_and_reports_missing_close(self):
         connection = "sim.1"
         host = self.root / "warehouse-host"
@@ -363,16 +407,22 @@ class PostCloseTest(unittest.TestCase):
                 if clear_cache:
                     shutil.rmtree(self.lab_dir / "warehouse-cache")
                     clear_cache = False
-                return trading_pb2.StrategyRun(configuration=self._instance,
+                return trading_pb2.StrategyRun(configuration=self._instance, last_sequence=self._steps[-1][0],
+                    opening_account=trading_pb2.DayClose(trading_day=self._steps[0][1].bars[0].trading_day,
+                                                        funds={"pre_balance": _wdec(self.config.deposit)}),
                     steps=[dict(input=batch, decision=decision) for seq, batch, decision in self._steps
                            if seq > kw["after_sequence"]][:kw["limit"]])
             if operation == "get_recorded_bars":
                 return trading_pb2.RecordedBars(bars=[b for b in bars if b.instrument == kw["instrument"]
                                             and b.end_ms > kw["after_end_ms"]][:kw["limit"]])
+            if operation == "get_order_receipts":
+                return trading_pb2.OrderReceipts()
             self.assertEqual(operation, "get_day")
             self.assertTrue(kw["settled_only"])
             day = kw.get("trading_day", "")
-            fills = [trading_pb2.Trade(id=f["id"], instrument=Instrument(exchange=f["venue"], symbol=f["symbol"]),
+            origins = {o["command"]["order_id"]: o["strategy"] for o in self._orders}
+            fills = [trading_pb2.Trade(id=f["id"], order_id=f["order_id"], leg=0,
+                     target_sequence=origins[f["order_id"]]["target_sequence"], instrument=Instrument(exchange=f["venue"], symbol=f["symbol"]),
                      strategy_instance=self._instance.id, trading_day=day, price=_wdec(f["price"]),
                      lots=_wdec(f["quantity"]), side=Side.Value("SIDE_" + f["side"].upper()),
                      offset=Offset.Value("OFFSET_" + f["offset"].upper())) for f in self._fills if f["trading_day"] == day]

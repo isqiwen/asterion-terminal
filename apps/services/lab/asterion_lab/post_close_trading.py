@@ -24,7 +24,7 @@ class TradingReader:
 
     def read(self, operation, **kwargs):
         if operation not in ("get_health", "get_account", "list_strategy_runs", "get_strategies",
-                             "get_strategy_run", "get_recorded_bars", "get_day"):
+                             "get_strategy_run", "get_recorded_bars", "get_day", "get_order_receipts"):
             raise ValueError("post-close inspection only reads Trading records")
         request = trading_pb2.Request(id=1)
         call = getattr(request, operation)
@@ -59,39 +59,62 @@ def _day_close(page, day):
 
 
 def read_instance(reader, lab_dir, instance_id, packages, *, terminal_data, dataset_version, begin_day, end_day,
-                  deposit=None, **tolerances):
-    steps = []
+                  deposit=None, statement_dir=None, **tolerances):
+    request = lab_pb2.ReconcileLive(dataset_version=dataset_version, begin_day=begin_day, end_day=end_day)
+    request.instance.id = instance_id
+    if statement_dir:
+        request.settlement_statement = (statement_dir / (reader.origin["instance"] + ".json")).read_bytes()
+    if deposit is not None:
+        request.deposit.text = str(deposit)
+    collect_instance(reader, request, packages)
+    return reconcile.isolated(lab_dir, request, terminal_data=terminal_data, **tolerances)
+
+
+def collect_instance(reader, request, packages):
+    request.account_id = reader.origin["instance"]
+    instance_id = request.instance.id
     sequence = 0
     while True:
-        page = reader.read("get_strategy_run", id=instance_id, after_sequence=sequence, limit=500)
-        if not steps:
+        page = reader.read("get_strategy_run", id=instance_id, after_sequence=sequence, limit=500, omit_events=True)
+        if not sequence:
             instance = page.configuration
-            if instance.id != instance_id:
+            if not instance.id or (instance_id and instance.id != instance_id):
                 raise ValueError(f"missing Trading configuration for {instance_id}")
+            instance_id = instance.id
+            request.instance.CopyFrom(instance)
+            if page.HasField("opening_account"):
+                request.opening_account.CopyFrom(page.opening_account)
+            through = page.last_sequence
         for step in page.steps:
             if step.input.sequence <= sequence or not step.input.bars:
                 raise ValueError(f"invalid Trading strategy step after {sequence}")
+            if step.input.sequence > through:
+                break
             sequence = step.input.sequence
-            steps.append((sequence, step.input, step.decision if step.HasField("decision") else None))
-        if len(page.steps) < 500:
+            request.steps.add(sequence=sequence, input=step.input,
+                              decision=step.decision if step.HasField("decision") else None)
+        if sequence >= through:
             break
+        if not page.steps:
+            raise ValueError(f"incomplete Trading strategy run after {sequence}")
+    if not request.steps:
+        raise ValueError(f"strategy instance {instance_id} recorded no steps")
     published = next((p.research for p in packages if p.name == instance.package_name
                       and p.version == instance.package_version), None)
-    if not published or not published.run_id:
+    if published:
+        request.publication.CopyFrom(published)
+    if not request.run_id and published:
+        request.run_id = published.run_id
+    if request.run_id:
+        request.ClearField("repository")
+    if not request.run_id and not request.repository:
         raise ValueError(f"no frozen research run for {instance.package_name}@{instance.package_version}")
 
-    request = lab_pb2.ReconcileLive(instance=instance, run_id=published.run_id, dataset_version=dataset_version,
-                                   begin_day=begin_day, end_day=end_day)
-    if deposit is not None:
-        request.deposit.text = str(deposit)
-    for sequence, batch, decision in steps:
-        request.steps.add(sequence=sequence, input=batch, decision=decision)
-    begin, end = begin_day, end_day
-    bars = [bar for _, batch, _ in steps for bar in batch.bars
+    begin, end = request.begin_day, request.end_day
+    bars = [bar for step in request.steps for bar in step.input.bars
             if (not begin or bar.trading_day >= begin) and (not end or bar.trading_day <= end)]
-    if not bars:
-        raise ValueError(f"strategy instance {instance_id} has no recorded bars in the inspection window")
-    first_ms, last_ms = min(b.end_ms for b in bars), max(b.end_ms for b in bars)
+    steps = [(s.sequence, s.input, s.decision) for s in request.steps]
+    first_ms, last_ms = reconcile.recording_bounds(steps, begin, end)
     instruments = {(i.exchange, i.symbol): i for i in instance.instruments}
     instruments.update(((c.instrument.exchange, c.instrument.symbol), c.instrument)
                        for series in instance.series for c in series.contracts)
@@ -111,7 +134,22 @@ def read_instance(reader, lab_dir, instance_id, packages, *, terminal_data, data
 
     days = {b.trading_day for b in bars}
     journal_days = sorted(reader.read("get_day", limit=1, settled_only=True).trading_days)
-    first_day, last_day = begin or min(days), end or max(days)
+    first_day = begin or request.steps[0].input.bars[0].trading_day
+    last_day = end or request.steps[-1].input.bars[0].trading_day
+    offset = 0
+    while True:
+        page = reader.read("get_order_receipts", account_id=request.account_id, strategy_instance=instance_id,
+                           oldest_first=True, offset=offset, limit=200)
+        if not offset:
+            total = page.total
+        for order in page.receipts[:total - offset]:
+            if first_day <= order.trading_day <= last_day:
+                request.strategy_orders.append(order)
+        offset += len(page.receipts)
+        if offset >= total:
+            break
+        if not page.receipts:
+            raise ValueError(f"incomplete Trading order page for {instance_id} at {offset}")
     days.update(d for d in journal_days if first_day <= d <= last_day)
     warmup = reconcile._warmup_steps(instance, steps)
     first_live = next((batch.bars[0].trading_day for seq, batch, _ in steps if seq > warmup), None)
@@ -128,7 +166,7 @@ def read_instance(reader, lab_dir, instance_id, packages, *, terminal_data, data
                 break
     for day in sorted(days):
         offset = 0
-        read_fills = day >= first_day
+        read_fills = day >= first_day or (day == first_live and not request.HasField("opening_account"))
         while True:
             page = reader.read("get_day", trading_day=day, oldest_first=True, settled_only=True, offset=offset,
                                limit=200 if read_fills else 1)
@@ -136,20 +174,18 @@ def read_instance(reader, lab_dir, instance_id, packages, *, terminal_data, data
                 request.day_accounts.append(close)
             if not read_fills:
                 break
-            for trade in page.trades:
-                if (trade.instrument.exchange, trade.instrument.symbol) not in instruments:
-                    continue
+            if offset == 0:
+                total = page.total
+            for trade in page.trades[:total - offset]:
                 if not trade.HasField("strategy_instance"):
                     raise ValueError(f"Trading has no strategy attribution for fill {trade.id}")
                 key = (trade.trading_day, trade.instrument.exchange, trade.id, trade.side)
-                if trade.strategy_instance != instance_id or key in seen:
+                if key in seen:
                     continue
                 seen.add(key)
-                request.live_fills.add(trading_day=trade.trading_day, instrument=trade.instrument,
-                                       side=trade.side, offset=trade.offset, lots=trade.lots, price=trade.price)
+                request.live_fills.append(trade)
             offset += len(page.trades)
-            if offset >= page.total:
+            if offset >= total:
                 break
             if not page.trades:
                 raise ValueError(f"incomplete Trading fill page for {day} at {offset}")
-    return reconcile.isolated(lab_dir, request, terminal_data=terminal_data, **tolerances)

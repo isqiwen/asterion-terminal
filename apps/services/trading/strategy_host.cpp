@@ -226,6 +226,20 @@ struct StrategyHost::State
         // unknown in the record and is never replayed into a live child.
         if (!warmup_insert) {
             sqlite::Database::Transaction transaction(*records);
+            if (execute && input.sequence() == instance.instance().warmup_steps() + 1) {
+                const auto snap = account->snapshot().get();
+                if (snap.broker_state() == pb::BROKER_STATE_READY && snap.positions_reconciled()
+                    && snap.has_funds() && snap.trading_day() == input.bars(0).trading_day()) {
+                    pb::DayClose opening;
+                    opening.set_trading_day(snap.trading_day());
+                    *opening.mutable_funds() = snap.funds();
+                    *opening.mutable_positions() = snap.positions();
+                    sqlite::Database::Statement save_opening(
+                        *records,
+                        "INSERT INTO opening_account VALUES(?)");
+                    save_opening.bind_blob(1, opening.SerializeAsString()).step();
+                }
+            }
             sqlite::Database::Statement insert(
                 *records,
                 "INSERT INTO steps(sequence,input) VALUES(?,?)");
@@ -560,6 +574,20 @@ struct StrategyHost::State
             db = &*opened;
         }
         pb::StrategyRun out;
+        if (!query.after_sequence()) {
+            sqlite::Database::Statement last(*db, "SELECT COALESCE(MAX(sequence),0) FROM steps");
+            last.step();
+            out.set_last_sequence(last.integer(0));
+            sqlite::Database::Statement table(
+                *db,
+                "SELECT 1 FROM sqlite_master WHERE name='opening_account'");
+            if (table.step()) {
+                sqlite::Database::Statement opening(*db, "SELECT value FROM opening_account");
+                if (opening.step()
+                    && !out.mutable_opening_account()->ParseFromString(opening.blob(0)))
+                    throw std::runtime_error("invalid opening account record: " + id);
+            }
+        }
         {
             sqlite::Database::Statement cfg(*db, "SELECT value FROM configuration");
             if (!cfg.step() || !out.mutable_configuration()->ParseFromString(cfg.blob(0)))
@@ -579,7 +607,7 @@ struct StrategyHost::State
                     throw std::runtime_error("invalid strategy step decision record: " + id);
             }
         }
-        {
+        if (!query.omit_events()) {
             sqlite::Database::Statement events(
                 *db,
                 "SELECT time_ms, kind, event FROM events ORDER BY rowid ASC");
@@ -830,6 +858,7 @@ struct StrategyHost::State
             create_directories_durably(root / "runs");
             records = std::make_unique<sqlite::Database>(run);
             records->execute("CREATE TABLE configuration (value BLOB NOT NULL)");
+            records->execute("CREATE TABLE opening_account (value BLOB NOT NULL)");
             records->execute(
                 "CREATE TABLE steps (sequence INTEGER PRIMARY KEY, input BLOB NOT NULL, decision BLOB)");
             records->execute(

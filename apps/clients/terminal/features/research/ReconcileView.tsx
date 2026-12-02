@@ -1,21 +1,8 @@
-import type { MessageInitShape } from "@bufbuild/protobuf";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { TradingConnection } from "../../src/bridge/client";
 import { lab } from "../../src/bridge/lab";
 import { tradingCall } from "../../src/bridge/trading";
-import type { Instrument } from "../../src/generated/asterion/common_pb";
-import type {
-  ReconcileDayAccountSchema,
-  ReconcileFill,
-  ReconcilePositionSchema,
-  ReconcileStep,
-} from "../../src/generated/asterion/lab_pb";
-import type { Bar } from "../../src/generated/asterion/strategy_pb";
-import type {
-  DayClose,
-  StrategyRunSummary,
-  StrategyStep,
-} from "../../src/generated/asterion/trading_pb";
+import type { StrategyRunSummary } from "../../src/generated/asterion/trading_pb";
 import { ActionError, useActionError } from "../../src/host/action-error";
 import { type MessageValues, listSeparator, translate } from "../../src/i18n";
 import { StatusBadge } from "../../src/ui/StatusBadge";
@@ -26,10 +13,6 @@ import { formatReconcileSummaryMarkdown } from "./research-markdown";
 
 const t = (key: string, values?: MessageValues) =>
   translate("asterion.terminal.research", key, values);
-
-const STEP_PAGE = 500;
-const BAR_PAGE = 500;
-const TRADE_PAGE = 200;
 
 type BarSummary = {
   matched: number;
@@ -57,7 +40,8 @@ type FillSummary = {
   backtest_only: number;
   mismatched: number;
   max_price_diff: string;
-  mean_adverse_price: string | null;
+  p90_relative_ticks: number | null;
+  slippage_buckets: number[];
   slippage_samples: number;
   mean_slippage_ticks: number | null;
   median_slippage_ticks: number | null;
@@ -104,11 +88,32 @@ type FillDiff = {
   live_vwap?: string | null;
   backtest_vwap?: string | null;
   price_delta?: string | null;
-  adverse_price?: string | null;
-  adverse_ticks?: number | null;
+  target_sequence: number | null;
+  orders: {
+    order_id: string;
+    leg: number;
+    quantity: string;
+    filled: string;
+    reported_filled: string | null;
+  }[];
+  backtest_fills: { order_id: string; trade_id: string }[];
+  absolute_ticks?: number;
+  relative_ticks?: number;
+  live_fills: {
+    order_id: string;
+    trade_id: string;
+    absolute_ticks?: number;
+    relative_ticks?: number;
+    leg: number;
+    quantity: string;
+    price: string;
+  }[];
+  decision_ms?: number;
+  reference_open?: string;
 };
 
 type AccountSummary = {
+  missing_live_steps: string[];
   matched_days: string[];
   pending_days: string[];
   missing_in_live: string[];
@@ -132,6 +137,7 @@ type AccountSummary = {
 };
 
 type AccountDiff = {
+  positions: { contract: string; side: string; bucket: string; live: string; backtest: string }[];
   trading_day: string;
   live_commission: string | null;
   backtest_commission: string | null;
@@ -154,6 +160,8 @@ export type ReconcileReport = {
     run_id: string;
     package: string;
     dataset_version: string;
+    published_dataset_version: string;
+    opening_source: string;
     period: string;
     symbols: string[];
     slippage_ticks?: number;
@@ -170,15 +178,47 @@ export type ReconcileReport = {
     decisions: DecisionSummary;
     fills: FillSummary;
     account?: AccountSummary;
+    statement: {
+      status: "pending" | "matched" | "mismatch";
+      matched_days?: string[];
+      sha256?: string;
+    };
   };
+  opening_positions: {
+    contract: string;
+    side: string;
+    bucket: string;
+    lots: string;
+    price: string;
+  }[];
+  statement_diffs: {
+    trading_day: string;
+    kind: string;
+    identity?: string[];
+    trading?: Record<string, string> | string | null;
+    statement?: Record<string, string> | string | null;
+  }[];
   bar_diffs: BarDiff[];
   recorded_bar_diffs: BarDiff[];
   decision_diffs: DecisionDiff[];
+  totals: Record<string, number>;
+  matched_fills: FillDiff[];
+  unfilled_orders: FillDiff[];
+  other_fills: {
+    trading_day: string;
+    contract: string;
+    source: string;
+    strategy_instance: string;
+    trade_id: string;
+    order_id: string;
+    side: string;
+    offset: string;
+    quantity: string;
+    price: string;
+  }[];
   fill_diffs: FillDiff[];
   account_diffs?: AccountDiff[];
 };
-
-const instrumentKey = (inst?: Instrument) => (inst ? `${inst.exchange}/${inst.symbol}` : "");
 
 function matchRate(item: {
   matched: number;
@@ -221,206 +261,18 @@ const diffKindText = (kind: string) =>
       live_only: t("仅实盘成交"),
       backtest_only: t("仅回测成交"),
       fill_mismatch: t("量价不一致"),
+      matched: t("核平"),
+      unfilled_order: t("仅有委托记录"),
+      receipt_mismatch: t("委托回执与逐笔成交不符"),
     }) as Record<string, string>
   )[kind] ?? kind;
 
-function encodeDayAccount(
-  day: string,
-  close: DayClose | undefined,
-  tracked: Map<string, Instrument>,
-): MessageInitShape<typeof ReconcileDayAccountSchema> | null {
-  const funds = close?.funds;
-  if (!funds || (!funds.balance?.text && !funds.preBalance?.text)) return null;
-  const positions: Array<MessageInitShape<typeof ReconcilePositionSchema>> = [];
-  for (const pos of close.positions) {
-    if (tracked.size > 0 && !tracked.has(instrumentKey(pos.instrument))) continue;
-    positions.push({
-      tradingDay: day,
-      instrument: pos.instrument,
-      side: pos.side,
-      todayLots: pos.todayLots,
-      yesterdayLots: pos.yesterdayLots,
-      cost: pos.cost,
-    });
+async function readPage(reportId: string, page: number, mounted: { current: boolean }) {
+  while (mounted.current) {
+    const result = await lab({ case: "getReconcilePage", value: { reportId, page } });
+    if (result.report)
+      return { report: JSON.parse(result.report) as ReconcileReport, pages: result.pages };
   }
-  return {
-    tradingDay: day,
-    preBalance: funds.preBalance,
-    balance: funds.balance,
-    commission: funds.commission,
-    closeProfit: funds.closeProfit,
-    positionProfit: funds.positionProfit,
-    margin: funds.margin,
-    deposit: funds.deposit,
-    withdraw: funds.withdraw,
-    positions,
-  };
-}
-
-async function fetchLiveAndReconcile(
-  accountId: string,
-  instanceId: string,
-  runId: string,
-  repository: string,
-): Promise<ReconcileReport> {
-  const strategies = await tradingCall(accountId, { case: "getStrategies", value: {} });
-  const targetInstance = instanceId.trim() || strategies.instance?.instance?.id || "";
-
-  const allSteps: StrategyStep[] = [];
-  let configuration = strategies.instance?.instance;
-  let afterSequence = 0n;
-  while (true) {
-    const page = await tradingCall(accountId, {
-      case: "getStrategyRun",
-      value: { id: targetInstance, afterSequence, limit: STEP_PAGE },
-    });
-    if (page.configuration) configuration = page.configuration;
-    if (!page.steps.length) break;
-    allSteps.push(...page.steps);
-    const lastSeq = page.steps[page.steps.length - 1]?.input?.sequence ?? 0n;
-    if (page.steps.length < STEP_PAGE || lastSeq <= afterSequence) break;
-    afterSequence = lastSeq;
-  }
-  const firstEndMs = allSteps[0]?.input?.bars[0]?.endMs;
-  const lastEndMs = allSteps.at(-1)?.input?.bars[0]?.endMs;
-  if (!configuration || firstEndMs === undefined || lastEndMs === undefined) {
-    throw new Error(t("该账户没有可对账的策略运行记录"));
-  }
-
-  const matchedPkg = strategies.packages.find(
-    pkg => pkg.name === configuration.packageName && pkg.version === configuration.packageVersion,
-  );
-  const resolvedRunId = runId.trim() || matchedPkg?.research?.runId || "";
-  const resolvedDatasetVersion =
-    configuration.warmup?.datasetVersion || matchedPkg?.research?.datasetVersion || "";
-
-  const tracked = new Map<string, Instrument>();
-  for (const inst of configuration.instruments) tracked.set(instrumentKey(inst), inst);
-  for (const series of configuration.series) {
-    for (const entry of series.contracts) {
-      if (entry.instrument) tracked.set(instrumentKey(entry.instrument), entry.instrument);
-    }
-  }
-
-  const trackedList = Array.from(tracked.values());
-  const perContractBars: Bar[][] = Array.from({ length: trackedList.length }, () => []);
-  const period = configuration.period;
-  let nextIdx = 0;
-  const fetchContractWorker = async () => {
-    while (nextIdx < trackedList.length) {
-      const slot = nextIdx++;
-      const inst = trackedList[slot]!;
-      const bucket = perContractBars[slot]!;
-      let afterEndMs = firstEndMs - 1n;
-      while (afterEndMs < lastEndMs) {
-        const page = await tradingCall(accountId, {
-          case: "getRecordedBars",
-          value: { period, instrument: inst, afterEndMs, limit: BAR_PAGE },
-        });
-        if (!page.bars.length) break;
-        bucket.push(...page.bars.filter(bar => bar.endMs <= lastEndMs));
-        const lastEnd = page.bars[page.bars.length - 1]?.endMs ?? 0n;
-        if (page.bars.length < BAR_PAGE || lastEnd <= afterEndMs) break;
-        afterEndMs = lastEnd;
-      }
-    }
-  };
-  await Promise.all(
-    Array.from({ length: Math.min(6, Math.max(1, trackedList.length)) }, () =>
-      fetchContractWorker(),
-    ),
-  );
-  const recordedBars = perContractBars.flat();
-
-  const stepDays = Array.from(
-    new Set(
-      allSteps.flatMap(step => (step.input?.bars ?? []).map(bar => bar.tradingDay).filter(Boolean)),
-    ),
-  ).sort();
-  const seenFills = new Set<string>();
-  const liveFills: Array<Omit<ReconcileFill, "$typeName" | "$unknown">> = [];
-  const dayAccountsByDay = new Map<string, MessageInitShape<typeof ReconcileDayAccountSchema>>();
-  let accountDays: string[] = [];
-  const queryDays = new Set(stepDays);
-  for (const day of queryDays) {
-    let offset = 0;
-    while (true) {
-      const page = await tradingCall(accountId, {
-        case: "getDay",
-        value: { tradingDay: day, offset, limit: TRADE_PAGE, oldestFirst: true, settledOnly: true },
-      });
-      if (offset === 0) {
-        if (page.tradingDays.length > accountDays.length) {
-          accountDays = page.tradingDays;
-          for (const recorded of accountDays) {
-            if (recorded >= stepDays[0]! && recorded <= stepDays.at(-1)!) queryDays.add(recorded);
-          }
-        }
-        const encoded = encodeDayAccount(day, page.close, tracked);
-        if (encoded) dayAccountsByDay.set(day, encoded);
-      }
-      if (!page.trades.length) break;
-      for (const trade of page.trades) {
-        const instKey = instrumentKey(trade.instrument);
-        if (tracked.size > 0 && !tracked.has(instKey)) continue;
-        if (trade.strategyInstance === undefined)
-          throw new Error(t("Trading 未提供成交的策略实例归属"));
-        if (trade.strategyInstance !== configuration.id) continue;
-        const dedup = `${trade.tradingDay}|${trade.id}|${trade.side}`;
-        if (seenFills.has(dedup)) continue;
-        seenFills.add(dedup);
-        liveFills.push({
-          tradingDay: trade.tradingDay,
-          instrument: trade.instrument,
-          side: trade.side,
-          offset: trade.offset,
-          lots: trade.lots,
-          price: trade.price,
-        });
-      }
-      offset += page.trades.length;
-      if (offset >= page.total || page.trades.length < TRADE_PAGE) break;
-    }
-  }
-  if (stepDays.length > 0 && accountDays.length > 0) {
-    for (const priorDay of accountDays.filter(d => d < stepDays[0]!).reverse()) {
-      const priorPage = await tradingCall(accountId, {
-        case: "getDay",
-        value: { tradingDay: priorDay, offset: 0, limit: 1, oldestFirst: true, settledOnly: true },
-      });
-      const encoded = encodeDayAccount(priorDay, priorPage.close, tracked);
-      if (encoded) {
-        dayAccountsByDay.set(priorDay, encoded);
-        break;
-      }
-    }
-  }
-  const dayAccounts = Array.from(dayAccountsByDay.entries())
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([, item]) => item);
-
-  const stepsPayload: Array<Omit<ReconcileStep, "$typeName" | "$unknown">> = allSteps.map(
-    (step, index) => ({
-      sequence: step.input?.sequence ?? BigInt(index + 1),
-      input: step.input,
-      decision: step.decision,
-    }),
-  );
-
-  const reply = await lab({
-    case: "reconcileLive",
-    value: {
-      instance: configuration,
-      steps: stepsPayload,
-      recordedBars,
-      liveFills,
-      dayAccounts,
-      runId: resolvedRunId,
-      repository,
-      datasetVersion: resolvedDatasetVersion,
-    },
-  });
-  return JSON.parse(reply.report) as ReconcileReport;
 }
 
 export function ReconcileView({
@@ -452,6 +304,18 @@ export function ReconcileView({
   const [instanceId, setInstanceId] = useState(initialInstance ?? "");
   const [runs, setRuns] = useState<StrategyRunSummary[]>([]);
   const [runId, setRunId] = useState(initialRun ?? "");
+  const [statement, setStatement] = useState<File>();
+  const [version, setVersion] = useState("");
+  const [beginDay, setBeginDay] = useState("");
+  const [endDay, setEndDay] = useState("");
+  const [paging, setPaging] = useState({ id: "", page: 0, pages: 0 });
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const [running, setRunning] = useState(false);
   const [report, setReport] = useState<ReconcileReport | null>(null);
   const [appliedTicks, setAppliedTicks] = useState<number | null>(null);
@@ -483,11 +347,29 @@ export function ReconcileView({
       setReport(null);
       setAppliedTicks(null);
       void attempt(async () => {
-        const result = await fetchLiveAndReconcile(acct, inst, run, repository);
-        setReport(result);
+        const { reportId } = await lab({
+          case: "reconcileLive",
+          value: {
+            tradingConnection: acct,
+            instance: { id: inst },
+            runId: run.trim(),
+            repository,
+            datasetVersion: version.trim(),
+            beginDay,
+            endDay,
+            settlementStatement: statement
+              ? new Uint8Array(await statement.arrayBuffer())
+              : undefined,
+          },
+        });
+        const result = await readPage(reportId, 0, mounted);
+        if (result && mounted.current) {
+          setPaging({ id: reportId, page: 0, pages: result.pages });
+          setReport(result.report);
+        }
       }).finally(() => setRunning(false));
     },
-    [attempt, repository],
+    [attempt, repository, version, beginDay, endDay, statement],
   );
 
   useEffect(() => {
@@ -495,6 +377,17 @@ export function ReconcileView({
     autoStarted.current = true;
     execute(accountId, instanceId, runId);
   }, [autoStart, accountId, instanceId, runId, execute]);
+
+  const changePage = (page: number) => {
+    setRunning(true);
+    void attempt(async () => {
+      const result = await readPage(paging.id, page, mounted);
+      if (result && mounted.current) {
+        setPaging({ ...paging, page });
+        setReport(result.report);
+      }
+    }).finally(() => setRunning(false));
+  };
 
   const recommendedTicks = useMemo(() => {
     const fills = report?.summary.fills;
@@ -522,28 +415,14 @@ export function ReconcileView({
   const recordedMetric = report ? matchRate(report.summary.recorded_bars) : null;
   const decisionsMetric = report ? matchRate(report.summary.decisions) : null;
   const slippageBuckets = useMemo(() => {
-    const samples = (report?.fill_diffs ?? [])
-      .map(item => item.adverse_ticks)
-      .filter((val): val is number => val != null && Number.isFinite(val));
-    if (!samples.length) return null;
-    const total = samples.length;
+    const counts = report?.summary.fills.slippage_buckets;
+    if (!counts || !report?.summary.fills.slippage_samples) return null;
+    const total = report.summary.fills.slippage_samples;
     const buckets = [
-      { label: t("≤ 0 跳"), count: samples.filter(v => v <= 0).length, tone: "ok" as const },
-      {
-        label: t("0–1 跳"),
-        count: samples.filter(v => v > 0 && v <= 1).length,
-        tone: "neutral" as const,
-      },
-      {
-        label: t("1–2 跳"),
-        count: samples.filter(v => v > 1 && v <= 2).length,
-        tone: "attention" as const,
-      },
-      {
-        label: t("> 2 跳"),
-        count: samples.filter(v => v > 2).length,
-        tone: "danger" as const,
-      },
+      { label: t("≤ 0 跳"), count: counts[0]!, tone: "ok" as const },
+      { label: t("0–1 跳"), count: counts[1]!, tone: "neutral" as const },
+      { label: t("1–2 跳"), count: counts[2]!, tone: "attention" as const },
+      { label: t("> 2 跳"), count: counts[3]!, tone: "danger" as const },
     ];
     return { total, buckets };
   }, [report]);
@@ -571,7 +450,17 @@ export function ReconcileView({
         <h2>{t("实盘对账")}</h2>
         {report && (
           <StatusBadge tone={!report.ok ? "attention" : pendingSettlement ? "neutral" : "ok"}>
-            {t(!report.ok ? "发现差异" : pendingSettlement ? "待结算" : "对账通过")}
+            {t(
+              !report.ok
+                ? "发现差异"
+                : pendingSettlement
+                  ? "待结算"
+                  : report.metadata.warmup_only
+                    ? "仅预热"
+                    : report.summary.statement.status === "matched"
+                      ? "对账通过"
+                      : "内部核平",
+            )}
           </StatusBadge>
         )}
         {report?.metadata.warmup_only && <StatusBadge tone="neutral">{t("仅预热")}</StatusBadge>}
@@ -647,6 +536,42 @@ export function ReconcileView({
           disabled={running}
           onChange={event => setRunId(event.target.value)}
         />
+        <input
+          aria-label={t("对账数据版本")}
+          placeholder={t("当前 Warehouse 版本")}
+          value={version}
+          disabled={running}
+          onChange={e => setVersion(e.target.value)}
+        />
+        <label>
+          {t("开始交易日")}
+          <input
+            type="date"
+            value={beginDay}
+            max={endDay || undefined}
+            disabled={running}
+            onChange={e => setBeginDay(e.target.value)}
+          />
+        </label>
+        <label>
+          {t("结束交易日")}
+          <input
+            type="date"
+            value={endDay}
+            min={beginDay || undefined}
+            disabled={running}
+            onChange={e => setEndDay(e.target.value)}
+          />
+        </label>
+        <label>
+          {t("独立柜台结算单")}
+          <input
+            type="file"
+            accept=".json"
+            disabled={running}
+            onChange={e => setStatement(e.target.files?.[0])}
+          />
+        </label>
         <button
           type="button"
           className="primary"
@@ -678,7 +603,27 @@ export function ReconcileView({
             {report.metadata.instance_id} · {report.metadata.package} ·{" "}
             {report.metadata.symbols.join(listSeparator())} · {report.metadata.window_begin_day} –{" "}
             {report.metadata.window_end_day} · {report.metadata.period} ·{" "}
-            {report.metadata.dataset_version.slice(0, 12)}
+            <span title={report.metadata.dataset_version}>
+              {t("对账数据版本")} {report.metadata.dataset_version.slice(0, 12)}
+            </span>
+            {report.metadata.published_dataset_version && (
+              <span title={report.metadata.published_dataset_version}>
+                {" "}
+                · {t("发布数据版本")} {report.metadata.published_dataset_version.slice(0, 12)}
+              </span>
+            )}
+            {" · "}
+            {t(
+              (
+                {
+                  unknown: "期初持仓待核实",
+                  snapshot: "期初快照",
+                  prior_close: "前一日结算",
+                  positions: "指定期初持仓",
+                  warmup: "仅预热",
+                } as Record<string, string>
+              )[report.metadata.opening_source] ?? "期初持仓待核实",
+            )}
             {report.metadata.initial_equity
               ? ` · ${t("起始权益 {equity}", { equity: report.metadata.initial_equity })}`
               : ""}
@@ -686,6 +631,17 @@ export function ReconcileView({
               ? ` · ${t("初始持仓 {count} 项", { count: report.metadata.initial_positions })}`
               : ""}
           </p>
+          {report.opening_positions.length > 0 && (
+            <details>
+              <summary>{t("期初持仓明细")}</summary>
+              {report.opening_positions.map(p => (
+                <div key={p.contract + p.side + p.bucket}>
+                  {p.contract} · {sideText(p.side)} · {t(p.bucket === "today" ? "今仓" : "昨仓")}{" "}
+                  {p.lots} @ {p.price}
+                </div>
+              ))}
+            </details>
+          )}
           <dl className="lab-kpis">
             <div>
               <dt>{t("输入 K 线一致率")}</dt>
@@ -703,7 +659,7 @@ export function ReconcileView({
               <dd className="subtle numeric">{decisionsMetric?.detail}</dd>
             </div>
             <div>
-              <dt>{t("实盘滑点（均值 / P90）")}</dt>
+              <dt>{t("次根开盘滑点（均值 / P90）")}</dt>
               <dd className="numeric">
                 {report.summary.fills.slippage_samples > 0
                   ? t("{mean} / {p90} 跳", {
@@ -711,6 +667,9 @@ export function ReconcileView({
                       p90: ticksText(report.summary.fills.p90_slippage_ticks),
                     })
                   : "—"}
+              </dd>
+              <dd className="subtle">
+                {t("相对回测 P90（跳）")} {ticksText(report.summary.fills.p90_relative_ticks)}
               </dd>
               {report.summary.fills.slippage_samples > 0 && (
                 <dd className="subtle numeric">
@@ -748,6 +707,7 @@ export function ReconcileView({
                     [
                       ["pending_days", "待结算"],
                       ["missing_in_live", "缺柜台结算"],
+                      ["missing_live_steps", "策略缺日"],
                       ["missing_in_backtest", "缺回测结算"],
                     ] as const
                   ).map(([key, label]) =>
@@ -855,9 +815,88 @@ export function ReconcileView({
               )}
             </div>
           )}
+          <p>
+            {t("独立柜台结算单")} ·{" "}
+            {t(
+              report.summary.statement.status === "matched"
+                ? "核平"
+                : report.summary.statement.status === "mismatch"
+                  ? "发现差异"
+                  : "待复核",
+            )}
+            {report.summary.statement.sha256 && (
+              <span title={report.summary.statement.sha256}>
+                {" "}
+                · {report.summary.statement.matched_days?.length} {t("已核交易日")} ·{" "}
+                {report.summary.statement.sha256.slice(0, 12)}
+              </span>
+            )}
+          </p>
+          {report.statement_diffs.length > 0 && (
+            <table className="lab-table">
+              <thead>
+                <tr>
+                  {["交易日", "类型", "编号", "Trading 记录", "独立柜台结算单"].map(k => (
+                    <th key={k}>{t(k)}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {report.statement_diffs.map((d, index) => (
+                  <tr key={index}>
+                    <td>{d.trading_day}</td>
+                    <td>
+                      {t(
+                        (
+                          {
+                            missing_statement: "缺独立结算单",
+                            missing_close: "缺柜台结算",
+                            funds: "资金",
+                            position: "持仓",
+                            fill: "成交",
+                          } as Record<string, string>
+                        )[d.kind] ?? d.kind,
+                      )}
+                    </td>
+                    <td>{d.identity?.join(" · ")}</td>
+                    {[d.trading, d.statement].map((v, i) => (
+                      <td key={i}>
+                        {v && typeof v === "object"
+                          ? Object.entries(v).map(([k, x]) => (
+                              <div key={k}>
+                                {k} {x}
+                              </div>
+                            ))
+                          : (v ?? "—")}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          {paging.pages > 1 && (
+            <nav className="lab-toolbar" aria-label={t("对账明细")}>
+              <button
+                disabled={running || paging.page === 0}
+                onClick={() => changePage(paging.page - 1)}
+              >
+                {t("上一页")}
+              </button>
+              <span>
+                {paging.page + 1} / {paging.pages}
+              </span>
+              <button
+                disabled={running || paging.page + 1 === paging.pages}
+                onClick={() => changePage(paging.page + 1)}
+              >
+                {t("下一页")}
+              </button>
+            </nav>
+          )}
           {report.bar_diffs.length > 0 && (
             <section>
-              <h3>{t("策略输入 K 线差异（{count}）", { count: report.bar_diffs.length })}</h3>
+              <h3>{t("策略输入 K 线差异（{count}）", { count: report.totals.bar_diffs ?? 0 })}</h3>
               <table className="lab-table">
                 <thead>
                   <tr>
@@ -869,7 +908,7 @@ export function ReconcileView({
                   </tr>
                 </thead>
                 <tbody>
-                  {report.bar_diffs.slice(0, 50).map((diff, index) => (
+                  {report.bar_diffs.map((diff, index) => (
                     <tr key={`${diff.end_ms}-${diff.symbol}-${index}`}>
                       <td>{diff.trading_day}</td>
                       <td>
@@ -900,7 +939,9 @@ export function ReconcileView({
           )}
           {report.recorded_bar_diffs.length > 0 && (
             <section>
-              <h3>{t("录制 K 线差异（{count}）", { count: report.recorded_bar_diffs.length })}</h3>
+              <h3>
+                {t("录制 K 线差异（{count}）", { count: report.totals.recorded_bar_diffs ?? 0 })}
+              </h3>
               <table className="lab-table">
                 <thead>
                   <tr>
@@ -911,7 +952,7 @@ export function ReconcileView({
                   </tr>
                 </thead>
                 <tbody>
-                  {report.recorded_bar_diffs.slice(0, 50).map((diff, index) => (
+                  {report.recorded_bar_diffs.map((diff, index) => (
                     <tr key={`${diff.end_ms}-${diff.symbol}-${index}`}>
                       <td>{diff.trading_day}</td>
                       <td>{diff.symbol}</td>
@@ -934,7 +975,7 @@ export function ReconcileView({
           )}
           {report.decision_diffs.length > 0 && (
             <section>
-              <h3>{t("目标仓位差异（{count}）", { count: report.decision_diffs.length })}</h3>
+              <h3>{t("目标仓位差异（{count}）", { count: report.totals.decision_diffs ?? 0 })}</h3>
               <table className="lab-table">
                 <thead>
                   <tr>
@@ -945,7 +986,7 @@ export function ReconcileView({
                   </tr>
                 </thead>
                 <tbody>
-                  {report.decision_diffs.slice(0, 50).map((diff, index) => (
+                  {report.decision_diffs.map((diff, index) => (
                     <tr key={`${diff.end_ms}-${index}`}>
                       <td className="numeric">{diff.sequence ?? "—"}</td>
                       <td>{diffKindText(diff.kind)}</td>
@@ -973,46 +1014,130 @@ export function ReconcileView({
               </table>
             </section>
           )}
-          {report.fill_diffs.length > 0 && (
+          {(["fill_diffs", "matched_fills", "unfilled_orders"] as const).map(
+            section =>
+              report[section].length > 0 && (
+                <section key={section}>
+                  <h3>
+                    {t(
+                      section === "fill_diffs"
+                        ? "成交与滑点差异（{count}）"
+                        : section === "unfilled_orders"
+                          ? "仅有委托（{count}）"
+                          : "核平成交（{count}）",
+                      { count: report.totals[section] ?? 0 },
+                    )}
+                  </h3>
+                  <table className="lab-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">{t("交易日")}</th>
+                        <th scope="col">{t("合约")}</th>
+                        <th scope="col">{t("目标序号 / 成交回报")}</th>
+                        <th scope="col">{t("方向")}</th>
+                        <th scope="col">{t("开平")}</th>
+                        <th scope="col">{t("类型")}</th>
+                        <th scope="col" className="numeric">
+                          {t("实盘 / 回测手数")}
+                        </th>
+                        <th scope="col" className="numeric">
+                          {t("实盘 / 回测均价")}
+                        </th>
+                        <th scope="col" className="numeric">
+                          {t("开盘滑点 / 相对回测（跳）")}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {report[section].map((diff, index) => (
+                        <tr
+                          key={`${diff.trading_day}-${diff.contract}-${diff.side}-${diff.offset}-${index}`}
+                        >
+                          <td>{diff.trading_day}</td>
+                          <td>{diff.contract}</td>
+                          <td>
+                            <details>
+                              <summary>
+                                {diff.target_sequence ?? "—"} · {diff.live_fills.length}
+                              </summary>
+                              {diff.orders.map(o => (
+                                <div key={o.order_id}>
+                                  #{o.leg} · {o.order_id} · {t("逐笔 / 回执 / 委托")} {o.filled} /{" "}
+                                  {o.reported_filled ?? "—"} / {o.quantity}
+                                </div>
+                              ))}
+                              {diff.backtest_fills.map(f => (
+                                <div key={f.trade_id}>
+                                  {t("回测")} · {f.order_id} / {f.trade_id}
+                                </div>
+                              ))}
+                              {diff.live_fills.map(f => (
+                                <div key={f.trade_id}>
+                                  #{f.leg} · {f.order_id} / {f.trade_id} · {f.quantity} @ {f.price}{" "}
+                                  · {ticksText(f.absolute_ticks ?? null)} /{" "}
+                                  {ticksText(f.relative_ticks ?? null)}
+                                </div>
+                              ))}
+                              {diff.decision_ms && <div>{shortTime(BigInt(diff.decision_ms))}</div>}
+                              {diff.reference_open && (
+                                <div>
+                                  {t("次根开盘价")} {diff.reference_open}
+                                </div>
+                              )}
+                            </details>
+                          </td>
+                          <td>{sideText(diff.side)}</td>
+                          <td>{offsetText(diff.offset)}</td>
+                          <td>{diffKindText(diff.kind)}</td>
+                          <td className="numeric">
+                            {diff.live_qty ?? "—"} / {diff.backtest_qty ?? "—"}
+                          </td>
+                          <td className="numeric">
+                            {diff.live_vwap ?? "—"} / {diff.backtest_vwap ?? "—"}
+                          </td>
+                          <td className="numeric">
+                            {ticksText(diff.absolute_ticks ?? null)} /{" "}
+                            {ticksText(diff.relative_ticks ?? null)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </section>
+              ),
+          )}
+          {report.other_fills.length > 0 && (
             <section>
-              <h3>{t("成交与滑点差异（{count}）", { count: report.fill_diffs.length })}</h3>
+              <h3>{t("账户其他成交（{count}）", { count: report.totals.other_fills ?? 0 })}</h3>
               <table className="lab-table">
                 <thead>
                   <tr>
-                    <th scope="col">{t("交易日")}</th>
-                    <th scope="col">{t("合约")}</th>
-                    <th scope="col">{t("方向")}</th>
-                    <th scope="col">{t("开平")}</th>
-                    <th scope="col">{t("类型")}</th>
-                    <th scope="col" className="numeric">
-                      {t("实盘 / 回测手数")}
-                    </th>
-                    <th scope="col" className="numeric">
-                      {t("实盘 / 回测均价")}
-                    </th>
-                    <th scope="col" className="numeric">
-                      {t("不利滑点（跳）")}
-                    </th>
+                    {[
+                      "交易日",
+                      "合约",
+                      "来源",
+                      "委托 / 成交编号",
+                      "方向",
+                      "开平",
+                      "手数 / 价格",
+                    ].map(k => (
+                      <th key={k}>{t(k)}</th>
+                    ))}
                   </tr>
                 </thead>
                 <tbody>
-                  {report.fill_diffs.slice(0, 50).map((diff, index) => (
-                    <tr
-                      key={`${diff.trading_day}-${diff.contract}-${diff.side}-${diff.offset}-${index}`}
-                    >
-                      <td>{diff.trading_day}</td>
-                      <td>{diff.contract}</td>
-                      <td>{sideText(diff.side)}</td>
-                      <td>{offsetText(diff.offset)}</td>
-                      <td>{diffKindText(diff.kind)}</td>
-                      <td className="numeric">
-                        {diff.live_qty ?? "—"} / {diff.backtest_qty ?? "—"}
+                  {report.other_fills.map(f => (
+                    <tr key={f.trading_day + f.contract + f.trade_id + f.side}>
+                      <td>{f.trading_day}</td>
+                      <td>{f.contract}</td>
+                      <td>{f.strategy_instance || t(f.source === "manual" ? "手工" : "外部")}</td>
+                      <td>
+                        {f.order_id} / {f.trade_id}
                       </td>
-                      <td className="numeric">
-                        {diff.live_vwap ?? "—"} / {diff.backtest_vwap ?? "—"}
-                      </td>
-                      <td className="numeric">
-                        {diff.adverse_ticks != null ? ticksText(diff.adverse_ticks) : "—"}
+                      <td>{sideText(f.side)}</td>
+                      <td>{offsetText(f.offset)}</td>
+                      <td>
+                        {f.quantity} / {f.price}
                       </td>
                     </tr>
                   ))}
@@ -1022,11 +1147,14 @@ export function ReconcileView({
           )}
           {report.account_diffs && report.account_diffs.length > 0 && (
             <section>
-              <h3>{t("账户结算与费用差异（{count}）", { count: report.account_diffs.length })}</h3>
+              <h3>
+                {t("账户结算与费用差异（{count}）", { count: report.totals.account_diffs ?? 0 })}
+              </h3>
               <table className="lab-table">
                 <thead>
                   <tr>
                     <th scope="col">{t("交易日")}</th>
+                    <th scope="col">{t("今昨仓（实盘 / 回测）")}</th>
                     <th scope="col" className="numeric">
                       {t("实盘 / 回测手续费")}
                     </th>
@@ -1042,9 +1170,17 @@ export function ReconcileView({
                   </tr>
                 </thead>
                 <tbody>
-                  {report.account_diffs.slice(0, 50).map(diff => (
+                  {report.account_diffs.map(diff => (
                     <tr key={diff.trading_day}>
                       <td>{diff.trading_day}</td>
+                      <td>
+                        {diff.positions.map(p => (
+                          <div key={p.contract + p.side + p.bucket}>
+                            {p.contract} · {sideText(p.side)} ·{" "}
+                            {t(p.bucket === "today" ? "今仓" : "昨仓")} {p.live} / {p.backtest}
+                          </div>
+                        ))}
+                      </td>
                       <td className="numeric">
                         {diff.live_commission ?? "—"} / {diff.backtest_commission ?? "—"}
                       </td>

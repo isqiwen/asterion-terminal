@@ -11,6 +11,7 @@ from pathlib import Path
 import shutil
 import tempfile
 import time
+import uuid
 
 from asterion.common_pb2 import ErrorCode, Offset, Period, Side
 from asterion.lab_pb2 import (
@@ -18,6 +19,7 @@ from asterion.lab_pb2 import (
     AdmittedRun,
     FactorResult,
     ReconcileLive,
+    ReconcileResult,
     Request,
     Response,
     RunState,
@@ -88,6 +90,7 @@ class Service:
         # Checks, version selection and child startup form one admission. Reads
         # stay independent while filesystem/process work awaits.
         self.admission = asyncio.Lock()
+        self.reconciliation = None
 
     async def reply(self, request: Request) -> Response:
         """The result of one call, in the field of the call's name."""
@@ -721,35 +724,72 @@ class Service:
         reply.figures.update(result["figures"])
 
     def pin_reconcile(self, request):
-        if not request.HasField("instance") or not request.steps:
+        if request.trading_connection and (request.steps or request.recorded_bars or request.live_fills
+                or request.initial_positions or request.day_accounts or request.strategy_orders
+                or request.HasField("opening_account") or request.HasField("publication") or request.account_id):
+            raise ValueError("paired reconciliation reads its evidence directly from Trading")
+        if not request.trading_connection and (not request.HasField("instance") or not request.steps):
             raise ValueError("reconciliation requires a strategy instance and recorded steps")
         period = PERIODS.get(request.instance.period)
-        if period != "day" and period not in chart.MINUTES:
+        if not request.trading_connection and period != "day" and period not in chart.MINUTES:
             raise ValueError("unsupported strategy period")
-        tables = ("daily",) if period == "day" else ("daily", "minutes")
-        version_id = request.dataset_version
-        if not version_id and request.run_id:
-            version_id = self.runs.record(request.run_id)["data"]["dataset_version"]
-        if not version_id and request.instance.HasField("warmup"):
-            version_id = request.instance.warmup.dataset_version
+        tables = ("daily",) if request.trading_connection or period == "day" else ("daily", "minutes")
         admitted = ReconcileLive()
         admitted.CopyFrom(request)
-        admitted.dataset_version = self.data_version(version_id, tables)
+        admitted.dataset_version = self.data_version(request.dataset_version, tables)
         return admitted
 
     async def on_reconcile_live(self, request, reply):
         admitted = await self.read(self.pin_reconcile, request)
-        try:
+
+        async def run(timeout):
             output = await worker.output(
-                "asterion_lab.reconcile",
-                "--rpc",
-                str(self.directory),
-                input=admitted.SerializeToString(),
-                timeout=REPORT_SECONDS,
+                "asterion_lab.reconcile", "--rpc", str(self.directory),
+                *(("--terminal-data", str(self.warehouse.directory)) if self.warehouse else ()),
+                input=admitted.SerializeToString(), timeout=timeout,
             )
+            return ReconcileResult.FromString(output)
+
+        if admitted.trading_connection:
+            if self.warehouse is None:
+                raise ValueError("a paired Trading connection requires Terminal data")
+
+            async def replay():
+                result = await run(None)
+                return await self.read(json.loads, result.report)
+
+            async with self.admission:
+                if self.reconciliation:
+                    _, previous = self.reconciliation
+                    previous.cancel()
+                    await asyncio.gather(previous, return_exceptions=True)
+                reply.report_id = uuid.uuid4().hex
+                self.reconciliation = (reply.report_id, asyncio.create_task(replay()))
+            return
+        try:
+            reply.CopyFrom(await run(REPORT_SECONDS))
         except TimeoutError:
             raise ValueError(f"reconciliation took longer than {REPORT_SECONDS} s")
-        reply.ParseFromString(output)
+
+    async def on_get_reconcile_page(self, request, reply):
+        if not self.reconciliation or request.report_id != self.reconciliation[0]:
+            raise ValueError("reconciliation report is no longer open")
+        task = self.reconciliation[1]
+        reply.report_id = request.report_id
+        await asyncio.wait([task], timeout=15)
+        if task.cancelled():
+            raise ValueError("reconciliation report was replaced")
+        if not task.done():
+            return
+        report = task.result()
+        totals = {key: len(value) for key, value in report.items() if isinstance(value, list)}
+        reply.pages = max(1, (max(totals.values(), default=0) + 49) // 50)
+        if request.page >= reply.pages:
+            raise ValueError("reconciliation page out of range")
+        start = request.page * 50
+        reply.ok = report["ok"]
+        reply.report = json.dumps({**report, "totals": totals, **{
+            key: report[key][start:start + 50] for key in totals}}, ensure_ascii=False)
 
     def check_run_id(self, identity):
         if (

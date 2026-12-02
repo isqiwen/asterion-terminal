@@ -245,6 +245,9 @@ message Trade {
   int64 received_ms = 10;
   // Set by GetDay from the recorded order. Empty for manual or external fills.
   optional string strategy_instance = 11;
+  optional uint64 target_sequence = 12;
+  optional uint32 leg = 13;
+  bool external = 14;
 }
 
 message GetOrders {
@@ -265,6 +268,7 @@ message GetOrderReceipts {
   }
   uint32 offset = 4;
   uint32 limit = 5;
+  bool oldest_first = 6;
 }
 
 message OrderReference {
@@ -301,6 +305,10 @@ message OrderReceipt {
   int32 dispatch_error = 11;
   // Present for a broker refusal. An order-status report alone supplies no numeric code.
   optional int32 last_broker_cancel_error = 12;
+  common.Side side = 13;
+  common.Offset offset = 14;
+  optional uint64 target_sequence = 15;
+  optional uint32 leg = 16;
 }
 
 message OrderReceipts {
@@ -507,6 +515,7 @@ message GetStrategyRun {
   string id = 1;
   uint64 after_sequence = 2;
   uint32 limit = 3;
+  bool omit_events = 4;
 }
 
 message StrategyStep {
@@ -518,6 +527,8 @@ message StrategyRun {
   strategy.Instance configuration = 1;
   repeated StrategyStep steps = 2;
   repeated InstanceEvent events = 3;
+  DayClose opening_account = 4;
+  uint64 last_sequence = 5;
 }
 
 message StrategyRunSummary {

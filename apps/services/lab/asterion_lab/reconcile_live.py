@@ -154,7 +154,12 @@ def read_live_run(trading_account: Path, instance_id: str) -> dict:
                 "SELECT time_ms, kind, event FROM events ORDER BY rowid ASC"
             )
         ]
-    return {"instance": instance, "steps": steps, "events": events}
+        opening = None
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE name='opening_account'").fetchone():
+            row = conn.execute("SELECT value FROM opening_account").fetchone()
+            if row:
+                opening = decode_day_close(DayClose.FromString(row[0]))
+    return {"instance": instance, "steps": steps, "events": events, "opening_account": opening}
 
 
 def read_recorded_bars(trading_account: Path, period: int, contracts: set[str],
@@ -191,55 +196,38 @@ def _journal_bodies(trading_account: Path):
 
 
 def read_live_fills(trading_account: Path, instance_id: str) -> dict:
-    """Read strategy orders and deduplicated trades attributed to `instance_id` from journal."""
+    """Read the final owner of each broker fill, including later journal corrections."""
     orders = {}
+    strategy_orders = {}
     fills_by_key = {}
     for (body,) in _journal_bodies(trading_account):
         record = json.loads(body)
-        if "command" in record and "strategy" in record:
-            source = record["strategy"]
-            if source.get("instance") != instance_id:
-                continue
-            cmd = record["command"]
-            if cmd.get("action") == "submit":
-                order_id = cmd["order_id"]
-                orders[order_id] = {
-                    "order_id": order_id,
-                    "trading_day": record.get("trading_day", ""),
-                    "venue": cmd["venue"],
-                    "symbol": cmd["symbol"],
-                    "side": cmd["side"],
-                    "offset": cmd["offset"],
-                    "quantity": parse_decimal(cmd["quantity"]),
-                    "price": parse_decimal(cmd["price"]),
-                    "target_sequence": source.get("target_sequence"),
-                    "leg": source.get("leg"),
-                }
-        elif "trades_recorded" in record:
-            for trade in record["trades_recorded"]:
-                order_id = trade["order_id"]
-                dedup_key = (trade["trading_day"], trade["id"], trade["side"])
-                if order_id not in orders:
-                    fills_by_key.pop(dedup_key, None)
-                    continue
-                fills_by_key[dedup_key] = {
-                    "trade_id": trade["id"],
-                    "order_id": order_id,
-                    "trading_day": trade["trading_day"],
-                    "venue": trade["venue"],
-                    "symbol": trade["symbol"],
-                    "side": trade["side"],
-                    "offset": trade["offset"],
-                    "quantity": parse_decimal(trade["quantity"]),
-                    "price": parse_decimal(trade["price"]),
-                    "trade_time": trade.get("trade_time", ""),
-                    "received_ms": trade.get("received_ms", 0),
-                }
-    fills = sorted(
-        fills_by_key.values(),
-        key=lambda f: (f["trading_day"], f["received_ms"], f["trade_id"], f["side"]),
-    )
-    return {"orders": orders, "fills": fills}
+        cmd = record.get("command", {})
+        if cmd.get("action") == "submit":
+            origin = record.get("strategy", {})
+            orders[cmd["order_id"]] = origin
+            if origin.get("instance") == instance_id:
+                strategy_orders[cmd["order_id"]] = {**origin, **cmd, "quantity": parse_decimal(cmd["quantity"]),
+                    "trading_day": datetime.date.fromisoformat(record["trading_day"]).isoformat()}
+        for terminal in record.get("orders_terminal", ()):
+            if (order := strategy_orders.get(terminal["order_id"])) is not None:
+                order["reported_filled"] = parse_decimal(terminal["filled"])
+        for trade in record.get("trades_recorded", ()):
+            key = (trade["trading_day"], trade["id"], trade["side"])
+            fills_by_key[key] = trade
+    fills, other_fills = [], []
+    for trade in sorted(fills_by_key.values(), key=lambda t: (t["trading_day"], t.get("received_ms", 0), t["id"], t["side"])):
+        order_id = trade["order_id"]
+        origin = orders.get(order_id, {})
+        owner = origin.get("instance", "")
+        row = {
+            **trade, "trade_id": trade["id"], "quantity": parse_decimal(trade["quantity"]),
+            "price": parse_decimal(trade["price"]), "strategy_instance": owner,
+            "target_sequence": origin.get("target_sequence"), "leg": origin.get("leg"),
+            "external": order_id not in orders,
+        }
+        (fills if owner == instance_id else other_fills).append(row)
+    return {"fills": fills, "other_fills": other_fills, "orders": strategy_orders.values()}
 
 
 def decode_day_close(close: DayClose) -> dict | None:

@@ -74,8 +74,14 @@ TEST_F(StrategyExecution, SameContractFillsKeepTheirSubmittingInstance)
     }
     const auto day = session.day("");
     std::map<std::string, std::string> owners_by_order;
-    for (const auto& trade : day.trades())
+    for (const auto& trade : day.trades()) {
         owners_by_order.emplace(trade.order_id(), trade.strategy_instance());
+        EXPECT_FALSE(trade.external());
+        EXPECT_EQ(trade.has_target_sequence(), trade.order_id() != "manual");
+        EXPECT_EQ(trade.has_leg(), trade.order_id() != "manual");
+        if (trade.has_target_sequence())
+            EXPECT_EQ(trade.target_sequence(), 1U);
+    }
     EXPECT_EQ(
         owners_by_order,
         (std::map<std::string, std::string>{
@@ -824,6 +830,8 @@ TEST_F(StrategyExecution, ACommittedTradingRecordStillRecovers)
     std::map<std::string, std::string> filled;
     for (const auto& trade : day.trades()) {
         EXPECT_TRUE(trade.has_strategy_instance());
+        EXPECT_EQ(trade.has_target_sequence(), trade.order_id() == "strategy");
+        EXPECT_EQ(trade.has_leg(), trade.order_id() == "strategy");
         filled.emplace(trade.order_id(), trade.strategy_instance());
     }
     EXPECT_EQ(
