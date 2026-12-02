@@ -195,6 +195,7 @@ sequenceDiagram
 | `query_costs` | — | `Account`（柜台回报费率随后写入 `session.costs`） |
 | `send_command` | `Command` | `Account` |
 | `get_orders` | 分页参数 | `Orders`（当日委托，按新到旧排序，附总数） |
+| `get_order_receipts` | 账户及原请求号、委托号，或策略实例与分页参数 | `OrderReceipts`（柜台委托状态、已知成交手数、撤单发送结果与柜台拒撤。实例挂单排在历史委托前，未授权可读） |
 | `get_day` | 交易日（留空为柜台当日）、分页参数；指定日期且 `oldest_first` 按追加顺序读取成交，便于导出锁定首响总数与快照 | `Day`（成交分页与总数、每笔成交所属策略实例、最后同步的资金/持仓/撤单快照、全部有记录交易日） |
 | `get_catalog` | 是否强制刷新 | `ContractCatalog`（Trading 本账户柜台同步的在市合约目录） |
 | `get_strategies` | — | `Strategies`（已发布策略包列表与当前/最近实例状态，含已换算整数手数、冻结权益基数与待开盘权重腿） |
@@ -210,7 +211,7 @@ sequenceDiagram
 
 - `Account` 包含主机配置的账户身份与柜台信息（不含密码与授权码）；开通后的运行态在 `session` 中返回，涵盖风控政策及修订号（含四项可选资金/撤单硬限额）、柜台连接状态、授权时间戳、资金（含 `pre_balance`、`deposit`、`withdraw`、盯市 `dynamic_equity` 与净值高水位 `peak_equity`）、当前触发的硬风控项 `risk_breaches`、当日各合约撤单统计、持仓（今昨手数及柜台持仓成本/盈亏/占用保证金）、在途委托、委托/成交总数、未确认委托、费率与账本用量。账户命令直接返回完整 `Account`，委托与成交明细另行分页读取，避免历史记录增长拖慢状态刷新。
 - 所有改变交易状态的操作统一封装在 `Command` 中：下单、撤单、授权、撤销授权、核实未确认委托、修改风控政策。`Command` 必须携带 `account_id` 与 `policy_revision`，与当前状态不符时返回 `CONFLICT`。理由：确保服务端执行的始终是使用者刚刚核对过的账户与政策版本。
-- `request_id` 随命令持久化到账本，重复请求语义见[交易记录、断线与恢复](trading/README.md#交易记录断线与恢复)。回复丢失时必须先调 `get_account` 确认，严禁直接重发。
+- 已记账命令按 `request_id` 识别重复请求。回复丢失时，手工委托按原编号查回执，其他命令用 `get_account` 核对状态。见[交易记录、断线与恢复](trading/README.md#交易记录断线与恢复)。
 - `authorized_ms` 非空表示账户已授权；撤销授权、修改风控政策、账本进入恢复或 Trading 重启后即失效。
 - 策略实例状态依次流经 `STARTING`、`WARMING`、`READY`，终态为 `STOPPED`、`FAILED` 或 `INTERRUPTED`。
 

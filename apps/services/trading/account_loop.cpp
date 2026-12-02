@@ -700,6 +700,16 @@ std::future<::trading::Orders> LiveSession::orders(std::uint32_t offset, std::ui
         {.allow_when_closing = true});
 }
 
+std::future<::trading::OrderReceipts> LiveSession::order_receipts(
+    ::trading::GetOrderReceipts query) const
+{
+    return loop_->call(
+        [query = std::move(query)](LiveAccountState& account) {
+            return account.order_receipts(query);
+        },
+        {.allow_when_closing = true});
+}
+
 std::future<::trading::Day> LiveSession::day(
     std::string trading_day,
     std::uint32_t offset,

@@ -63,6 +63,7 @@ public:
         std::uint64_t admitted_control);
     ::trading::Session snapshot() const;
     ::trading::Orders orders(std::uint32_t offset, std::uint32_t limit) const;
+    ::trading::OrderReceipts order_receipts(const ::trading::GetOrderReceipts&) const;
     StrategyAuthorityPtr register_strategy(
         std::string instance,
         std::vector<InstrumentId> contracts,
@@ -269,8 +270,13 @@ private:
     {
         std::string day;
         InstrumentId instrument;
-        std::string strategy_instance;
-        bool cancelled = false;
+        std::string strategy_instance, request_id, broker_key;
+        Decimal lots, filled{}, recorded_fills{};
+        ::trading::ReceiptEvidence evidence = ::trading::RECEIPT_EVIDENCE_RECORDED;
+        ::trading::OrderState state = ::trading::ORDER_STATE_UNSPECIFIED;
+        ::trading::CancelDispatch cancel = ::trading::CANCEL_DISPATCH_NONE;
+        int order_error = 0, dispatch_error = 0;
+        std::optional<int> last_broker_cancel_error = std::nullopt;
     };
 
     struct CancelCount
@@ -326,7 +332,16 @@ private:
 
     Decimal projected_margin(const BrokerSnapshot& state, const LimitOrder& order) const;
     AccountCommand query_margin_rates(const InstrumentId& instrument);
-    static void check_terminal(const TerminalOrder& order, const Intent& intent);
+    void record_submission(
+        const AccountRequest&,
+        const SubmitOrder&,
+        const std::string& broker_key,
+        const std::string& trading_day);
+    void record_not_sent(const OrderNotSent&);
+    ::trading::OrderReceipt
+    order_receipt(const std::string& id, const OrderOrigin&, const BrokerSnapshot&) const;
+
+    static void check_terminal(const TerminalOrder& order, const OrderOrigin& origin);
     void retire_terminal(const TerminalOrder& order);
     bool uncounted_cancel(const BrokerOrder& order) const;
     std::uint32_t
@@ -450,6 +465,10 @@ private:
     mutable ::trading::DayClose latest_;
     mutable std::string latest_close_bytes_;
     std::map<std::string, OrderOrigin> order_origins_;
+    ::trading::OrderReceipt last_manual_refusal_;
+    std::map<std::string, std::vector<std::string>> instance_orders_;
+    std::map<std::string, TerminalOrder> terminal_corrections_;
+    std::map<std::string, int> cancel_rejections_;
     std::map<std::string, std::string> cancel_requests_;
     std::set<std::string> cancel_awaited_;
     std::map<std::string, std::map<InstrumentId, CancelCount>> cancels_;

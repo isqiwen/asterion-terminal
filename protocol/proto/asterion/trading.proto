@@ -29,6 +29,7 @@ message Request {
     GetRecordedBars get_recorded_bars = 26;
     GetStrategyRun get_strategy_run = 27;
     common.Empty list_strategy_runs = 28;
+    GetOrderReceipts get_order_receipts = 29;
 
     common.Empty get_emergency = 90;
     emergency.Control emergency_control = 91;
@@ -59,6 +60,7 @@ message Response {
     RecordedBars get_recorded_bars = 26;
     StrategyRun get_strategy_run = 27;
     StrategyRuns list_strategy_runs = 28;
+    OrderReceipts get_order_receipts = 29;
 
     emergency.State get_emergency = 90;
     emergency.State emergency_control = 91;
@@ -253,6 +255,58 @@ message GetOrders {
 message Orders {
   repeated Order orders = 1;
   uint32 total = 2;
+}
+
+message GetOrderReceipts {
+  string account_id = 1;
+  oneof selection {
+    OrderReference leg = 2;
+    string strategy_instance = 3;
+  }
+  uint32 offset = 4;
+  uint32 limit = 5;
+}
+
+message OrderReference {
+  string request_id = 1;
+  string order_id = 2;
+}
+
+enum ReceiptEvidence {
+  RECEIPT_EVIDENCE_NO_RECORD = 0;
+  RECEIPT_EVIDENCE_RECORDED = 1;
+  RECEIPT_EVIDENCE_NOT_SENT = 2;
+  RECEIPT_EVIDENCE_VERIFIED_ABSENT = 3;
+  RECEIPT_EVIDENCE_BROKER = 4;
+}
+
+enum CancelDispatch {
+  CANCEL_DISPATCH_NONE = 0;
+  CANCEL_DISPATCH_RECORDED = 1;
+  CANCEL_DISPATCH_ACKNOWLEDGED = 2;
+  CANCEL_DISPATCH_UNCONFIRMED = 3;
+}
+
+message OrderReceipt {
+  OrderReference reference = 1;
+  string trading_day = 2;
+  string broker_key = 3;
+  common.Instrument instrument = 4;
+  common.Decimal lots = 5;
+  ReceiptEvidence evidence = 6;
+  OrderState state = 7;
+  common.Decimal filled_lots = 8;
+  int32 order_error = 9;
+  CancelDispatch cancel = 10;
+  int32 dispatch_error = 11;
+  // Present for a broker refusal. An order-status report alone supplies no numeric code.
+  optional int32 last_broker_cancel_error = 12;
+}
+
+message OrderReceipts {
+  repeated OrderReceipt receipts = 1;
+  uint32 total = 2;
+  uint32 outstanding = 3;
 }
 
 message GetCatalog {

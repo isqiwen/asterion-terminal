@@ -1,6 +1,7 @@
 #include "account_wire.hpp"
 #include "live_account_state.hpp"
 #include <asterion/base/error.hpp>
+#include <asterion/base/id.hpp>
 #include <asterion/futures/trading_days.hpp>
 #include <asterion/protocol/trading.hpp>
 #include <asterion/system/durable_file.hpp>
@@ -15,12 +16,52 @@ namespace asterion::trading {
 
 using namespace account_wire;
 
+void LiveAccountState::record_submission(
+    const AccountRequest& request,
+    const SubmitOrder& submit,
+    const std::string& broker_key,
+    const std::string& trading_day)
+{
+    const auto& order = submit.order;
+    order_origins_[order.id] = {
+        dashed(trading_day),
+        order.instrument,
+        submit.strategy ? submit.strategy->instance : "",
+        request.id,
+        broker_key,
+        order.quantity
+    };
+    if (submit.strategy)
+        instance_orders_[submit.strategy->instance].push_back(order.id);
+    intents_[order.id] = {
+        broker_key,
+        trading_day,
+        order.instrument,
+        order.side,
+        submit.offset,
+        order.quantity,
+        order.limit_price,
+        std::nullopt,
+        submit.strategy
+    };
+}
+
+void LiveAccountState::record_not_sent(const OrderNotSent& result)
+{
+    if (!intents_.erase(result.order_id))
+        throw std::invalid_argument("invalid unsent live order result");
+    auto& origin = order_origins_.at(result.order_id);
+    origin.evidence = ::trading::RECEIPT_EVIDENCE_NOT_SENT;
+    origin.order_error = result.error_code;
+}
+
 bool LiveAccountState::uncounted_cancel(const BrokerOrder& order) const
 {
     if (order.status != BrokerOrderStatus::cancelled || cancel_awaited_.contains(order.order_id))
         return false;
     const auto origin = order_origins_.find(order.order_id);
-    return origin == order_origins_.end() || !origin->second.cancelled;
+    return origin == order_origins_.end()
+        || origin->second.evidence != ::trading::RECEIPT_EVIDENCE_BROKER;
 }
 
 std::uint32_t LiveAccountState::contract_cancels(
@@ -40,9 +81,15 @@ std::uint32_t LiveAccountState::contract_cancels(
 void LiveAccountState::retire_terminal(const TerminalOrder& order)
 {
     auto& origin = order_origins_.at(order.order_id);
+    const bool first = origin.evidence != ::trading::RECEIPT_EVIDENCE_BROKER;
+    origin.evidence = ::trading::RECEIPT_EVIDENCE_BROKER;
+    origin.state = wire_state(order.status);
+    origin.filled = order.filled;
+    origin.order_error = order.status == BrokerOrderStatus::rejected ? order.error_code : 0;
+    if (!first)
+        return;
     const bool requested = cancel_awaited_.erase(order.order_id) != 0;
     if (order.status == BrokerOrderStatus::cancelled) {
-        origin.cancelled = true;
         if (!requested)
             ++cancels_[origin.day][origin.instrument].cancels;
     } else if (requested) {
@@ -62,7 +109,7 @@ void LiveAccountState::attach_cancels(::trading::DayClose& close, const BrokerSn
             if (uncounted_cancel(order))
                 ++counts[order.instrument].cancels;
             else if (!order.order_id.empty() && cancel_awaited_.contains(order.order_id)
-                && working(order.status) && order.error_code != 0)
+                && working(order.status) && order.cancel_error)
                 ++counts[order.instrument].rejected_cancels;
         }
     }
@@ -467,6 +514,105 @@ std::optional<::trading::DayClose> LiveAccountState::unclosed() const
         const auto end = std::min(state.orders.size(), std::size_t{offset} + limit);
         for (std::size_t index = offset; index < end; ++index)
             *result.add_orders() = wire_order(state.orders[state.orders.size() - index - 1]);
+        return result;
+    });
+}
+
+::trading::OrderReceipt LiveAccountState::order_receipt(
+    const std::string& id,
+    const OrderOrigin& origin,
+    const BrokerSnapshot& state) const
+{
+    ::trading::OrderReceipt row;
+    row.mutable_reference()->set_order_id(id);
+    row.mutable_reference()->set_request_id(origin.request_id);
+    row.set_trading_day(origin.day);
+    row.set_broker_key(origin.broker_key);
+    put(row.mutable_instrument(), origin.instrument);
+    put(row.mutable_lots(), origin.lots);
+    row.set_evidence(origin.evidence);
+    row.set_state(origin.state);
+    row.set_order_error(origin.order_error);
+    row.set_cancel(origin.cancel);
+    row.set_dispatch_error(origin.dispatch_error);
+    if (origin.last_broker_cancel_error)
+        row.set_last_broker_cancel_error(*origin.last_broker_cancel_error);
+    Decimal filled = std::max(origin.filled, origin.recorded_fills);
+    if ((origin.evidence == ::trading::RECEIPT_EVIDENCE_RECORDED
+            || origin.state == ::trading::ORDER_STATE_CANCELLED)
+        && state.phase == BrokerPhase::ready && identities_ready(state)
+        && origin.day == dashed(state.trading_day)) {
+        const auto found = std::ranges::find(state.orders, id, &BrokerOrder::order_id);
+        if (found != state.orders.end() && found->broker_key == origin.broker_key
+            && (origin.state != ::trading::ORDER_STATE_CANCELLED
+                || (!working(found->status) && found->filled >= origin.filled))) {
+            row.set_evidence(::trading::RECEIPT_EVIDENCE_BROKER);
+            row.set_state(wire_state(found->status));
+            filled = std::max(filled, found->filled);
+            if (found->status == BrokerOrderStatus::rejected)
+                row.set_order_error(found->error_code);
+        }
+    }
+    if (row.evidence() == ::trading::RECEIPT_EVIDENCE_BROKER || filled > Decimal{})
+        put(row.mutable_filled_lots(), filled);
+    return row;
+}
+
+::trading::OrderReceipts LiveAccountState::order_receipts(
+    const ::trading::GetOrderReceipts& query) const
+{
+    check_account(query.account_id());
+    const auto limit = query.limit() ? query.limit() : 50;
+    if (limit > 200)
+        throw std::invalid_argument("receipt pages contain 1 to 200 records");
+    if (query.has_leg()) {
+        validate_id(query.leg().order_id());
+        validate_id(query.leg().request_id());
+    } else {
+        validate_id(query.strategy_instance());
+    }
+    return observed([&](const BrokerSnapshot& state) {
+        ::trading::OrderReceipts result;
+        if (query.has_leg()) {
+            const auto& ref = query.leg();
+            const auto origin = order_origins_.find(ref.order_id());
+            auto* row = result.add_receipts();
+            if (origin == order_origins_.end()) {
+                if (last_manual_refusal_.reference().request_id() == ref.request_id()
+                    && last_manual_refusal_.reference().order_id() == ref.order_id())
+                    *row = last_manual_refusal_;
+                else
+                    *row->mutable_reference() = ref;
+            } else {
+                if (origin->second.request_id != ref.request_id())
+                    throw Error(ErrorCode::conflict, "order receipt request identity differs");
+                *row = order_receipt(origin->first, origin->second, state);
+            }
+            result.set_total(row->evidence() != ::trading::RECEIPT_EVIDENCE_NO_RECORD);
+            return result;
+        }
+        const auto instance = instance_orders_.find(query.strategy_instance());
+        if (instance == instance_orders_.end())
+            return result;
+        result.set_total(instance->second.size());
+        std::size_t position = 0;
+        const auto include = [&](const std::string& id) {
+            if (position++ >= query.offset()
+                && static_cast<unsigned>(result.receipts_size()) < limit)
+                *result.add_receipts() = order_receipt(id, order_origins_.at(id), state);
+        };
+        for (const auto& [id, intent] : intents_) {
+            if (intent.strategy && intent.strategy->instance == instance->first) {
+                include(id);
+                result.set_outstanding(result.outstanding() + 1);
+            }
+        }
+        for (auto it = instance->second.rbegin();
+            it != instance->second.rend() && static_cast<unsigned>(result.receipts_size()) < limit;
+            ++it) {
+            if (!intents_.contains(*it))
+                include(*it);
+        }
         return result;
     });
 }

@@ -1413,7 +1413,12 @@ TEST(ReportReconciliation, ALateOrderReportAttributesTheTradeThatPrecededIt)
     working.OrderSubmitStatus = THOST_FTDC_OSS_Accepted;
     working.OrderStatus = THOST_FTDC_OST_NoTradeQueueing;
     reports.apply(working);
+    working.OrderSubmitStatus = THOST_FTDC_OSS_CancelRejected;
+    reports.apply(working);
+    EXPECT_EQ(state.orders.back().status, BrokerOrderStatus::accepted);
+    EXPECT_EQ(state.orders.back().cancel_error, 0);
     reports.action_failed("1:1:3", 26);
+    EXPECT_EQ(state.orders.back().cancel_error, 26);
     working.OrderStatus = THOST_FTDC_OST_Canceled;
     reports.apply(working);
     EXPECT_EQ(state.orders.back().status, BrokerOrderStatus::cancelled);

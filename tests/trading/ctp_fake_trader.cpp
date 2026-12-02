@@ -34,7 +34,7 @@ std::atomic<bool> reject_inserts{false};
 // The front the last trader registered.
 std::mutex front_mutex;
 std::string registered_front;
-std::atomic<int> quote_mode{0}, cancel_return_code{0};
+std::atomic<int> quote_mode{0}, cancel_return_code{0}, cancel_response_error{0};
 std::atomic<int> catalog_side_effects = 0, stale_batches = 0;
 std::atomic<bool> hold_positions = false, hold_trades = false, hold_funds = false,
                   empty_funds = false;
@@ -292,6 +292,20 @@ public:
         order.OrderStatus = THOST_FTDC_OST_NoTradeQueueing;
         emit([order](CThostFtdcTraderSpi* s) mutable {
             s->OnRtnOrder(&order);
+        });
+    }
+
+    void report_cancel_rejection(int index, int code)
+    {
+        auto& x = exchange();
+        std::lock_guard lock(x.mutex);
+        const auto& order = x.orders.at(static_cast<std::size_t>(index));
+        CThostFtdcOrderActionField cancel{};
+        put(cancel.ExchangeID, order.ExchangeID);
+        put(cancel.OrderSysID, order.OrderSysID);
+        emit([cancel, code](CThostFtdcTraderSpi* spi) mutable {
+            auto error = info(code);
+            spi->OnErrRtnOrderAction(&cancel, &error);
         });
     }
 
@@ -918,6 +932,13 @@ public:
         if (order_throttled())
             return -3;
         auto request = *input;
+        if (const int code = cancel_response_error.load()) {
+            emit([request, code, id](CThostFtdcTraderSpi* s) mutable {
+                auto rsp = info(code);
+                s->OnRspOrderAction(&request, &rsp, id, true);
+            });
+            return 0;
+        }
         auto& x = exchange();
         std::lock_guard lock(x.mutex);
         for (auto& order : x.orders) {
@@ -1791,7 +1812,7 @@ FAKE_EXPORT void asterion_fake_trader_reset()
     account_available = 950000.0;
     quote_last_price = 3500.0;
     hedge_position = 0;
-    quote_mode = cancel_return_code = order_gap_ms = 0;
+    quote_mode = cancel_return_code = cancel_response_error = order_gap_ms = 0;
     hold_insert_errors = false;
     auto& x = exchange();
     std::lock_guard lock(x.mutex);
@@ -1984,6 +2005,13 @@ FAKE_EXPORT void asterion_fake_trader_replay_order(int index, int filled)
         live.front()->replay_order(index, filled);
 }
 
+FAKE_EXPORT void asterion_fake_trader_report_cancel_rejection(int index, int code)
+{
+    std::lock_guard lock(live_mutex);
+    if (!live.empty())
+        live.front()->report_cancel_rejection(index, code);
+}
+
 FAKE_EXPORT void asterion_fake_trader_external_cancel(int index)
 {
     std::lock_guard lock(live_mutex);
@@ -2029,6 +2057,11 @@ FAKE_EXPORT void asterion_fake_trader_quote_mode(int mode)
 FAKE_EXPORT void asterion_fake_trader_reject_inserts(int reject)
 {
     reject_inserts = reject != 0;
+}
+
+FAKE_EXPORT void asterion_fake_trader_cancel_response_error(int code)
+{
+    cancel_response_error = code;
 }
 
 FAKE_EXPORT void asterion_fake_trader_cancel_code(int code)

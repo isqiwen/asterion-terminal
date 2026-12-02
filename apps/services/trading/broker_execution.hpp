@@ -65,6 +65,7 @@ struct BrokerOrder
     Decimal quantity, filled, limit_price;
     BrokerOrderStatus status = BrokerOrderStatus::submitted;
     int error_code = 0;
+    std::optional<int> cancel_error = std::nullopt;
 };
 
 // What a login needs besides the account's identity. The front and AppID may

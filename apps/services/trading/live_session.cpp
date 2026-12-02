@@ -157,18 +157,18 @@ LiveAccountState::LiveAccountState(
             }
             if (const auto* terminal = std::get_if<OrdersTerminal>(&record)) {
                 for (const auto& order : terminal->orders) {
-                    const auto found = intents_.find(order.order_id);
-                    if (found == intents_.end())
-                        throw std::invalid_argument("invalid persisted terminal order evidence");
-                    check_terminal(order, found->second);
+                    check_terminal(order, order_origins_.at(order.order_id));
                     retire_terminal(order);
                 }
                 return;
             }
             if (const auto* unsent = std::get_if<OrderNotSent>(&record)) {
-                if (!intents_.erase(unsent->order_id))
-                    throw std::invalid_argument("invalid unsent live order result");
-                order_origins_.erase(unsent->order_id);
+                record_not_sent(*unsent);
+                return;
+            }
+            if (const auto* rejection = std::get_if<CancelRejected>(&record)) {
+                order_origins_.at(rejection->order_id).last_broker_cancel_error =
+                    rejection->error_code;
                 return;
             }
             if (const auto* cancel = std::get_if<CancelResult>(&record)) {
@@ -176,11 +176,12 @@ LiveAccountState::LiveAccountState(
                     throw std::invalid_argument("invalid live cancellation result");
                 if (const auto req = cancel_requests_.find(cancel->request_id);
                     req != cancel_requests_.end()) {
+                    auto& origin = order_origins_.at(req->second);
+                    origin.cancel = cancel->acknowledged ? ::trading::CANCEL_DISPATCH_ACKNOWLEDGED
+                                                         : ::trading::CANCEL_DISPATCH_UNCONFIRMED;
+                    origin.dispatch_error = cancel->error_code;
                     if (!cancel->acknowledged && cancel_awaited_.erase(req->second))
-                        if (const auto origin = order_origins_.find(req->second);
-                            origin != order_origins_.end())
-                            ++cancels_[origin->second.day][origin->second.instrument]
-                                  .rejected_cancels;
+                        ++cancels_[origin.day][origin.instrument].rejected_cancels;
                     cancel_requests_.erase(req);
                 }
                 return;
@@ -194,9 +195,10 @@ LiveAccountState::LiveAccountState(
                 pending_cancels.insert(request.id);
                 cancel_requests_[request.id] = cancel->order_id;
                 cancel_awaited_.insert(cancel->order_id);
-                if (const auto origin = order_origins_.find(cancel->order_id);
-                    origin != order_origins_.end())
-                    ++cancels_[origin->second.day][origin->second.instrument].cancels;
+                auto& origin = order_origins_.at(cancel->order_id);
+                origin.cancel = ::trading::CANCEL_DISPATCH_RECORDED;
+                origin.dispatch_error = 0;
+                ++cancels_[origin.day][origin.instrument].cancels;
                 if (const auto found = intents_.find(cancel->order_id); found != intents_.end())
                     found->second.cancel_requested = true;
             } else if (const auto* change = request.as<ChangePolicy>()) {
@@ -207,23 +209,10 @@ LiveAccountState::LiveAccountState(
             } else if (const auto* resolve = request.as<ResolveOrder>()) {
                 if (!intents_.erase(resolve->order_id))
                     throw std::invalid_argument("live trading record resolves an unknown order");
+                order_origins_.at(resolve->order_id).evidence =
+                    ::trading::RECEIPT_EVIDENCE_VERIFIED_ABSENT;
             } else if (const auto* submit = request.as<SubmitOrder>()) {
-                order_origins_[submit->order.id] = {
-                    dashed(command.trading_day),
-                    submit->order.instrument,
-                    submit->strategy ? submit->strategy->instance : ""
-                };
-                intents_[submit->order.id] = {
-                    command.broker_key,
-                    command.trading_day,
-                    submit->order.instrument,
-                    submit->order.side,
-                    submit->offset,
-                    submit->order.quantity,
-                    submit->order.limit_price,
-                    std::nullopt,
-                    submit->strategy
-                };
+                record_submission(request, *submit, command.broker_key, command.trading_day);
             }
         });
     policy_ = std::make_unique<AccountPolicy>(std::move(definition), revision);
@@ -542,6 +531,10 @@ AccountCommand LiveAccountState::execute(
     check_account(account_id);
     if (failed_)
         throw std::invalid_argument("live trading record needs recovery; reopen the session");
+    if (const auto* submit = request.as<SubmitOrder>(); submit
+        && (last_manual_refusal_.reference().request_id() == request.id
+            || last_manual_refusal_.reference().order_id() == submit->order.id))
+        last_manual_refusal_.Clear();
     std::optional<CommandRecord> recorded;
     try {
         recorded = std::move((co_await journal_->find_command(request.id)).command);
@@ -599,9 +592,23 @@ AccountCommand LiveAccountState::execute(
                 "only an unconfirmed order of a synchronized account can be " "resolved");
         co_await append(command_entry(request, policy_->revision));
         intents_.erase(resolve->order_id);
+        order_origins_.at(resolve->order_id).evidence = ::trading::RECEIPT_EVIDENCE_VERIFIED_ABSENT;
     } else if (const auto* order = request.as<SubmitOrder>()) {
-        require_manual_order();
-        co_await submit(request, *order, admitted_control);
+        try {
+            require_manual_order();
+            co_await submit(request, *order, admitted_control);
+        } catch (...) {
+            // A completed pre-trade refusal can release the ticket even when its response is lost.
+            if (!failed_ && !order_origins_.contains(order->order.id)) {
+                auto* ref = last_manual_refusal_.mutable_reference();
+                ref->set_request_id(request.id);
+                ref->set_order_id(order->order.id);
+                last_manual_refusal_.set_evidence(::trading::RECEIPT_EVIDENCE_NOT_SENT);
+                put(last_manual_refusal_.mutable_instrument(), order->order.instrument);
+                put(last_manual_refusal_.mutable_lots(), order->order.quantity);
+            }
+            throw;
+        }
     } else {
         co_await cancel(request, std::get<CancelOrder>(request.operation).order_id);
     }
@@ -616,9 +623,10 @@ AccountCommand LiveAccountState::cancel(const AccountRequest& request, const std
     if (!intents_.contains(order_id))
         throw Error(ErrorCode::conflict, "order is not active in this account");
     co_await append(command_entry(request, policy_->revision));
-    const auto origin = order_origins_.find(order_id);
-    if (origin != order_origins_.end())
-        ++cancels_[origin->second.day][origin->second.instrument].cancels;
+    auto& origin = order_origins_.at(order_id);
+    origin.cancel = ::trading::CANCEL_DISPATCH_RECORDED;
+    origin.dispatch_error = 0;
+    ++cancels_[origin.day][origin.instrument].cancels;
     cancel_awaited_.insert(order_id);
     ++close_state_revision_;
     trader_->observe([&](const BrokerSnapshot& state) {
@@ -628,8 +636,10 @@ AccountCommand LiveAccountState::cancel(const AccountRequest& request, const std
     intent.cancel_requested = true;
     intent.stop_cancel_pending = false;
     std::exception_ptr failure;
+    int dispatch_error = 0;
     try {
         const auto result = co_await wait_sdk(trader_->cancel(order_id));
+        dispatch_error = result.code;
         if (!result.invoked || result.code)
             throw Error(
                 ErrorCode::operation_failed,
@@ -638,11 +648,13 @@ AccountCommand LiveAccountState::cancel(const AccountRequest& request, const std
         failure = std::current_exception();
     }
     // SDK acceptance is not exchange cancellation. Broker reports own status.
-    co_await append(entry(CancelResult{request.id, !failure}));
+    co_await append(entry(CancelResult{request.id, !failure, dispatch_error}));
+    origin.cancel =
+        failure ? ::trading::CANCEL_DISPATCH_UNCONFIRMED : ::trading::CANCEL_DISPATCH_ACKNOWLEDGED;
+    origin.dispatch_error = dispatch_error;
     if (failure) {
         if (cancel_awaited_.erase(order_id)) {
-            if (origin != order_origins_.end())
-                ++cancels_[origin->second.day][origin->second.instrument].rejected_cancels;
+            ++cancels_[origin.day][origin.instrument].rejected_cancels;
             ++close_state_revision_;
         }
         std::rethrow_exception(failure);
@@ -1084,25 +1096,12 @@ AccountCommand LiveAccountState::finish_submit(
     co_await append(
         submission_entry(request, policy_->revision, prepared_order.broker_key, state.trading_day));
     const auto sequence = capacity_.total_records - 1;
-    order_origins_[order_id] =
-        {dashed(state.trading_day), id, submission.strategy ? submission.strategy->instance : ""};
-    intents_[order_id] = {
-        prepared_order.broker_key,
-        state.trading_day,
-        id,
-        order.side,
-        offset,
-        order.quantity,
-        order.limit_price,
-        std::nullopt,
-        submission.strategy
-    };
+    record_submission(request, submission, prepared_order.broker_key, state.trading_day);
     // Only positive local evidence can release the recorded intent. If recording
     // it fails, recovery retains the intent as an unknown order.
     const auto not_sent = [&](int code) -> AccountCommand {
         co_await append(entry(OrderNotSent{order_id, code}));
-        intents_.erase(order_id);
-        order_origins_.erase(order_id);
+        record_not_sent({order_id, code});
     };
     std::exception_ptr invalid_source;
     try {
@@ -1302,6 +1301,7 @@ void LiveAccountState::poll_broker()
                         {"symbol", intent->instrument.symbol}});
             }
         }
+        const auto receipt_day = dashed(state.trading_day);
         for (const auto& order : state.orders) {
             if (alerts_ && order.status == BrokerOrderStatus::rejected) {
                 const auto& id = order.order_id.empty() ? order.broker_key : order.order_id;
@@ -1314,12 +1314,36 @@ void LiveAccountState::poll_broker()
                         {"symbol", order.instrument.symbol},
                         {"error_code", order.error_code}});
             }
+            if (working(order.status) && !order.cancel_error)
+                continue;
+            const auto origin = order_origins_.find(order.order_id);
+            if (origin == order_origins_.end() || origin->second.broker_key != order.broker_key
+                || origin->second.day != receipt_day)
+                continue;
+            const auto prior = origin->second.last_broker_cancel_error;
+            if (order.cancel_error
+                && (!prior || (*order.cancel_error && order.cancel_error != prior)))
+                cancel_rejections_[order.order_id] = *order.cancel_error;
             if (working(order.status))
                 continue;
             const auto intent = intents_.find(order.order_id);
-            if (intent != intents_.end() && !intent->second.terminal
-                && intent->second.trading_day == state.trading_day
-                && intent->second.broker_key == order.broker_key) {
+            if (intent == intents_.end()) {
+                if (origin->second.state == ::trading::ORDER_STATE_CANCELLED
+                    && (order.status != BrokerOrderStatus::cancelled
+                        || order.filled > origin->second.filled)) {
+                    terminal_corrections_[order.order_id] = {
+                        order.order_id,
+                        order.broker_key,
+                        state.trading_day,
+                        order.status,
+                        order.filled,
+                        order.exchange_order_id,
+                        order.error_code
+                    };
+                }
+                continue;
+            }
+            if (!intent->second.terminal) {
                 intent->second.terminal = order;
                 if (strategy_ && intent->second.strategy
                     && intent->second.strategy->instance == strategy_->authority->instance()
@@ -1381,14 +1405,18 @@ void LiveAccountState::poll_broker()
         prepare_strategy_costs();
 }
 
-void LiveAccountState::check_terminal(const TerminalOrder& order, const Intent& intent)
+void LiveAccountState::check_terminal(const TerminalOrder& order, const OrderOrigin& origin)
 {
     const bool final = order.status == BrokerOrderStatus::filled
         || order.status == BrokerOrderStatus::cancelled
         || order.status == BrokerOrderStatus::rejected;
-    if (order.broker_key != intent.broker_key || order.trading_day != intent.trading_day || !final
-        || order.filled < Decimal{} || order.filled > intent.quantity
-        || (order.status == BrokerOrderStatus::filled && order.filled != intent.quantity)
+    const bool new_terminal = origin.evidence == ::trading::RECEIPT_EVIDENCE_RECORDED;
+    const bool correction = origin.state == ::trading::ORDER_STATE_CANCELLED
+        && (order.status != BrokerOrderStatus::cancelled || order.filled > origin.filled);
+    if ((!new_terminal && !correction) || order.broker_key != origin.broker_key
+        || dashed(order.trading_day) != origin.day || !final || order.filled < origin.filled
+        || order.filled > origin.lots
+        || (order.status == BrokerOrderStatus::filled && order.filled != origin.lots)
         || (order.status == BrokerOrderStatus::rejected && order.filled != Decimal{}))
         throw std::invalid_argument("invalid persisted terminal order evidence");
 }
@@ -1402,6 +1430,18 @@ void LiveAccountState::record_trade(::trading::Trade trade)
     auto [it, inserted] = recorded_ids_[day].try_emplace(
         std::pair{id, side},
         RecordedTrade{trade.order_id(), list.size()});
+    if (!inserted) {
+        const auto& previous = list[it->second.index];
+        if (auto origin = order_origins_.find(previous.order_id());
+            origin != order_origins_.end()) {
+            auto& lots = origin->second.recorded_fills;
+            lots = lots - Decimal::parse(previous.lots().text());
+        }
+    }
+    if (auto origin = order_origins_.find(trade.order_id()); origin != order_origins_.end()) {
+        auto& lots = origin->second.recorded_fills;
+        lots = lots + Decimal::parse(trade.lots().text());
+    }
     if (inserted) {
         list.push_back(std::move(trade));
     } else {
@@ -1457,7 +1497,8 @@ std::vector<::trading::Trade> LiveAccountState::unrecorded() const
 bool LiveAccountState::storage_work_pending() const
 {
     return !failed_
-        && (strategy_cancellation_pending() || !unrecorded().empty() || unclosed()
+        && (strategy_cancellation_pending() || !cancel_rejections_.empty()
+            || !terminal_corrections_.empty() || !unrecorded().empty() || unclosed()
             || (!attribution_.day.empty() && !attribution_.complete)
             || std::ranges::any_of(intents_, [](const auto& entry) {
                    return bool(entry.second.terminal);
@@ -1469,6 +1510,14 @@ AccountCommand LiveAccountState::advance_storage()
     try {
         if (strategy_cancellation_pending()) {
             co_await cancel_strategy_order();
+            co_return;
+        }
+        if (!cancel_rejections_.empty()) {
+            const auto [id, code] = *cancel_rejections_.begin();
+            co_await append(entry(CancelRejected{id, code}));
+            order_origins_.at(id).last_broker_cancel_error = code;
+            if (cancel_rejections_.at(id) == code)
+                cancel_rejections_.erase(id);
             co_return;
         }
         OrdersTerminal terminal;
@@ -1485,15 +1534,27 @@ AccountCommand LiveAccountState::advance_storage()
                 order.exchange_order_id,
                 order.error_code
             };
-            check_terminal(evidence, intent);
             terminal.orders.push_back(std::move(evidence));
             if (terminal.orders.size() == OrdersTerminal::batch)
                 break;
         }
+        for (const auto& [_, correction] : terminal_corrections_) {
+            if (terminal.orders.size() == OrdersTerminal::batch)
+                break;
+            terminal.orders.push_back(correction);
+        }
         if (!terminal.orders.empty()) {
-            co_await append(entry(terminal));
             for (const auto& order : terminal.orders)
+                check_terminal(order, order_origins_.at(order.order_id));
+            co_await append(entry(terminal));
+            for (const auto& order : terminal.orders) {
                 retire_terminal(order);
+                const auto correction = terminal_corrections_.find(order.order_id);
+                if (correction != terminal_corrections_.end()
+                    && correction->second.status == order.status
+                    && correction->second.filled == order.filled)
+                    terminal_corrections_.erase(correction);
+            }
             co_return;
         }
         if (TradesRecorded recorded{unrecorded()}; !recorded.trades.empty()) {

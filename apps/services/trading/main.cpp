@@ -372,6 +372,14 @@ int main(int argc, char** argv)
                             copy_when_ready(call_case, session->orders(page.offset(), limit));
                         break;
                     }
+                    case wire::Request::kGetOrderReceipts: {
+                        if (!session)
+                            throw std::invalid_argument("the account is not open");
+                        work->step = copy_when_ready(
+                            call_case,
+                            session->order_receipts(request.get_order_receipts()));
+                        break;
+                    }
                     case wire::Request::kGetEmergency: {
                         wire::Request query;
                         query.mutable_get_strategies();
@@ -500,9 +508,10 @@ int main(int argc, char** argv)
                     response,
                     request.has_get_account() || request.has_get_health()
                         || request.has_get_strategies() || request.has_get_day()
-                        || request.has_get_orders() || request.has_get_catalog()
-                        || request.has_get_recorded_bars() || request.has_get_strategy_run()
-                        || request.has_list_strategy_runs() || request.has_get_emergency(),
+                        || request.has_get_orders() || request.has_get_order_receipts()
+                        || request.has_get_catalog() || request.has_get_recorded_bars()
+                        || request.has_get_strategy_run() || request.has_list_strategy_runs()
+                        || request.has_get_emergency(),
                     {{"account_id", account_id_meta},
                         {"request_id", request_id_meta},
                         {"order_id", order}});

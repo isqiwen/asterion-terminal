@@ -90,6 +90,7 @@ public:
     // Detached transport value constructed on the account owner; JSON belongs to Terminal.
     std::future<::trading::Session> snapshot() const;
     std::future<::trading::Orders> orders(std::uint32_t offset, std::uint32_t limit) const;
+    std::future<::trading::OrderReceipts> order_receipts(::trading::GetOrderReceipts) const;
     std::future<::trading::Day> day(
         std::string trading_day,
         std::uint32_t offset,

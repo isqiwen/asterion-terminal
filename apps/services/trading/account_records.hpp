@@ -140,6 +140,13 @@ struct CancelResult
 {
     std::string request_id;
     bool acknowledged = false;
+    int error_code = 0;
+};
+
+struct CancelRejected
+{
+    std::string order_id;
+    int error_code;
 };
 
 // Broker fills, each recorded once by its trading day and identity.
@@ -155,8 +162,14 @@ struct DayClosed
     ::trading::DayClose close;
 };
 
-using JournalRecord = std::
-    variant<CommandRecord, OrdersTerminal, OrderNotSent, CancelResult, TradesRecorded, DayClosed>;
+using JournalRecord = std::variant<
+    CommandRecord,
+    OrdersTerminal,
+    OrderNotSent,
+    CancelResult,
+    CancelRejected,
+    TradesRecorded,
+    DayClosed>;
 // Any record after the journal header. Throws for content this engine never writes.
 JournalRecord parse_record(const Json& record);
 
@@ -190,6 +203,7 @@ JournalEntry authorization_entry(
 JournalEntry entry(const OrdersTerminal& record);
 JournalEntry entry(const OrderNotSent& record);
 JournalEntry entry(const CancelResult& record);
+JournalEntry entry(const CancelRejected& record);
 JournalEntry entry(const TradesRecorded& record);
 JournalEntry entry(const DayClosed& record);
 

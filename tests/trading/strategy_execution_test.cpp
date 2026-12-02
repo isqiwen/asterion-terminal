@@ -493,6 +493,15 @@ TEST_F(StrategyExecution, FailedCancellationIsNotRetriedByStopReconnectOrRecover
         EXPECT_TRUE(order_has_status(session.snapshot(), "resting", "accepted"));
     }
     LiveSession recovered(directory.path, ASTERION_TEST_CTP_TRADER, owners.path);
+    ::trading::GetOrderReceipts query;
+    query.set_strategy_instance("strategy-run");
+    const auto offline = recovered.order_receipts(query);
+    ASSERT_EQ(offline.outstanding(), 1U);
+    ASSERT_EQ(offline.receipts_size(), 1);
+    EXPECT_EQ(offline.receipts(0).reference().order_id(), "resting");
+    EXPECT_EQ(offline.receipts(0).evidence(), ::trading::RECEIPT_EVIDENCE_RECORDED);
+    EXPECT_EQ(offline.receipts(0).cancel(), ::trading::CANCEL_DISPATCH_UNCONFIRMED);
+    EXPECT_EQ(offline.receipts(0).dispatch_error(), -2);
     ASSERT_EQ(ready(recovered).at("phase"), "ready");
     const auto effects = exchange.call<int (*)()>("asterion_fake_catalog_side_effects");
     const auto after = recovered.snapshot();
@@ -503,6 +512,54 @@ TEST_F(StrategyExecution, FailedCancellationIsNotRetriedByStopReconnectOrRecover
     recovered.release_strategy(next).get();
     EXPECT_EQ(exchange.call<int (*)()>("asterion_fake_catalog_side_effects"), effects);
     EXPECT_TRUE(order_has_status(recovered.snapshot(), "resting", "accepted"));
+}
+
+TEST_F(StrategyExecution, BrokerRefusesStopCancellationOfPartiallyFilledOrderAcrossRestart)
+{
+    ::trading::GetOrderReceipts query;
+    query.set_strategy_instance("strategy-run");
+    {
+        LiveSession session(directory.path, ASTERION_TEST_CTP_TRADER, owners.path, manifest());
+        ASSERT_EQ(ready(session).at("phase"), "ready");
+        act(session, authorize());
+        const auto owner = session.register_strategy().get();
+        session.execute_strategy(basis(owner), submit("partial", "3")).get();
+        exchange.call<void (*)(int, int)>("asterion_fake_trader_fill", 0, 1);
+        wait_for(session, [](const Json& state) {
+            return order_has_status(state, "partial", "partially_filled");
+        });
+        exchange.call<void (*)(int)>("asterion_fake_trader_cancel_response_error", 26);
+        session.release_strategy(owner).get();
+        wait_for(session, [&](const Json&) {
+            const auto rows = session.order_receipts(query);
+            return rows.receipts_size() == 1 && rows.receipts(0).last_broker_cancel_error() == 26;
+        });
+        const auto working = session.order_receipts(query);
+        ASSERT_EQ(working.outstanding(), 1U);
+        ASSERT_EQ(working.receipts_size(), 1);
+        EXPECT_EQ(working.receipts(0).state(), ::trading::ORDER_STATE_PARTIALLY_FILLED);
+        EXPECT_EQ(working.receipts(0).filled_lots().text(), "1");
+        EXPECT_EQ(working.receipts(0).cancel(), ::trading::CANCEL_DISPATCH_ACKNOWLEDGED);
+        EXPECT_EQ(working.receipts(0).last_broker_cancel_error(), 26);
+    }
+    LiveSession recovered(directory.path, ASTERION_TEST_CTP_TRADER, owners.path);
+    const auto offline = recovered.order_receipts(query);
+    ASSERT_EQ(offline.outstanding(), 1U);
+    EXPECT_EQ(offline.receipts(0).evidence(), ::trading::RECEIPT_EVIDENCE_RECORDED);
+    EXPECT_EQ(offline.receipts(0).filled_lots().text(), "1");
+    EXPECT_EQ(offline.receipts(0).last_broker_cancel_error(), 26);
+    ASSERT_EQ(ready(recovered).at("phase"), "ready");
+    exchange.call<void (*)(int)>("asterion_fake_trader_cancel_response_error", 0);
+    act(recovered,
+        {{"request_id", "operator.cancel"}, {"action", "cancel"}, {"order_id", "partial"}});
+    wait_for(recovered, [&](const Json&) {
+        return recovered.order_receipts(query).outstanding() == 0;
+    });
+    const auto settled = recovered.order_receipts(query);
+    ASSERT_EQ(settled.receipts_size(), 1);
+    EXPECT_EQ(settled.outstanding(), 0U);
+    EXPECT_EQ(settled.receipts(0).state(), ::trading::ORDER_STATE_CANCELLED);
+    EXPECT_EQ(settled.receipts(0).filled_lots().text(), "1");
 }
 
 TEST_F(StrategyExecution, SdkRefusalLeavesNothingToCancelOrResolveAcrossRestart)
@@ -692,6 +749,18 @@ TEST_F(StrategyExecution, DISABLED_WriteRecordFormatFixture)
         wait_for(session, [](const Json& state) {
             return order_has_status(state, "resting", "accepted");
         });
+        exchange.call<void (*)(int)>("asterion_fake_trader_cancel_response_error", 26);
+        auto refused_cancel = cancel("resting");
+        refused_cancel["request_id"] = "cancel.first";
+        act(session, refused_cancel);
+        ::trading::GetOrderReceipts receipt;
+        receipt.mutable_leg()->set_order_id("resting");
+        receipt.mutable_leg()->set_request_id("submit.resting");
+        wait_for(session, [&](const Json&) {
+            return session.order_receipts(receipt).receipts(0).last_broker_cancel_error() == 26;
+        });
+        ASSERT_EQ(session.order_receipts(receipt).receipts(0).last_broker_cancel_error(), 26);
+        exchange.call<void (*)(int)>("asterion_fake_trader_cancel_response_error", 0);
         act(session, cancel("resting"));
         wait_for(session, [](const Json& state) {
             return order_has_status(state, "resting", "cancelled");
@@ -766,5 +835,35 @@ TEST_F(StrategyExecution, ACommittedTradingRecordStillRecovers)
     auto reused = submit("filled", "1");
     reused["request_id"] = "submit.again";
     EXPECT_THROW(act(restored, reused), Error) << "a recorded order ID stays used";
+    EXPECT_EQ(exchange.call<int (*)()>("asterion_fake_catalog_side_effects"), effects);
+}
+
+TEST_F(StrategyExecution, ReadOnlyManualReceiptsRecoverIndividualLegsWithoutBrokerLogin)
+{
+    fs::copy_file(
+        fs::path(ASTERION_TRADING_FIXTURES) / "record-format/journal.sqlite",
+        directory.path / "journal.sqlite");
+    LiveSession recovered(directory.path, ASTERION_TEST_CTP_TRADER, owners.path);
+    const auto effects = exchange.call<int (*)()>("asterion_fake_catalog_side_effects");
+    const auto receipt = [&](const std::string& id) {
+        ::trading::GetOrderReceipts query;
+        query.mutable_leg()->set_order_id(id);
+        query.mutable_leg()->set_request_id("submit." + id);
+        return ::trading::OrderReceipt(recovered.order_receipts(query).receipts(0));
+    };
+    const auto filled = receipt("filled");
+    EXPECT_EQ(filled.evidence(), ::trading::RECEIPT_EVIDENCE_BROKER);
+    EXPECT_EQ(filled.state(), ::trading::ORDER_STATE_FILLED);
+    EXPECT_EQ(filled.filled_lots().text(), "1");
+    EXPECT_FALSE(filled.broker_key().empty());
+    EXPECT_EQ(receipt("refused").evidence(), ::trading::RECEIPT_EVIDENCE_NOT_SENT);
+    EXPECT_EQ(receipt("refused").order_error(), -3);
+    EXPECT_EQ(receipt("lost").evidence(), ::trading::RECEIPT_EVIDENCE_VERIFIED_ABSENT);
+    EXPECT_EQ(receipt("missing").evidence(), ::trading::RECEIPT_EVIDENCE_NO_RECORD);
+    EXPECT_EQ(receipt("resting").last_broker_cancel_error(), 26);
+    ::trading::GetOrderReceipts wrong;
+    wrong.mutable_leg()->set_order_id("filled");
+    wrong.mutable_leg()->set_request_id("another.request");
+    EXPECT_THROW(recovered.order_receipts(wrong), Error);
     EXPECT_EQ(exchange.call<int (*)()>("asterion_fake_catalog_side_effects"), effects);
 }

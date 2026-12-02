@@ -92,6 +92,12 @@ public:
         return session_.orders(offset, limit).get();
     }
 
+    ::trading::OrderReceipts order_receipts(::trading::GetOrderReceipts query) const
+    {
+        query.set_account_id(account_);
+        return session_.order_receipts(std::move(query)).get();
+    }
+
     void query_costs()
     {
         session_.query_costs().get();

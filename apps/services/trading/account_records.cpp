@@ -298,11 +298,25 @@ JournalRecord parse_record(const Json& record)
         return OrderNotSent{text(record, "order_not_sent"), record.at("error_code").get<int>()};
     }
     if (record.is_object() && record.contains("cancel_result")) {
-        require_fields(record, {"cancel_result", "outcome"});
+        require_fields(record, {"cancel_result", "outcome", "error_code"});
         const auto outcome = text(record, "outcome");
         if (outcome != "dispatch_acknowledged" && outcome != "unknown")
             throw std::invalid_argument("invalid live cancellation result");
-        return CancelResult{text(record, "cancel_result"), outcome == "dispatch_acknowledged"};
+        const auto code = record.at("error_code").get<int>();
+        if (!record.at("error_code").is_number_integer()
+            || (outcome == "dispatch_acknowledged" && code))
+            throw std::invalid_argument("invalid live cancellation dispatch code");
+        return CancelResult{
+            text(record, "cancel_result"),
+            outcome == "dispatch_acknowledged",
+            code
+        };
+    }
+    if (record.is_object() && record.contains("cancel_rejected")) {
+        require_fields(record, {"cancel_rejected", "error_code"});
+        if (!record.at("error_code").is_number_integer())
+            throw std::invalid_argument("invalid broker cancellation rejection");
+        return CancelRejected{text(record, "cancel_rejected"), record.at("error_code").get<int>()};
     }
     if (!record.is_object() || !record.contains("command"))
         throw std::invalid_argument("invalid live trading record");
@@ -449,7 +463,20 @@ JournalEntry entry(const CancelResult& record)
     JournalEntry result;
     result.trace.request_id = record.request_id;
     result.trace.outcome = record.acknowledged ? "dispatch_acknowledged" : "unknown";
-    result.body = {{"cancel_result", record.request_id}, {"outcome", result.trace.outcome}};
+    result.body = {
+        {"cancel_result", record.request_id},
+        {"outcome", result.trace.outcome},
+        {"error_code", record.error_code}
+    };
+    return result;
+}
+
+JournalEntry entry(const CancelRejected& record)
+{
+    JournalEntry result;
+    result.body = {{"cancel_rejected", record.order_id}, {"error_code", record.error_code}};
+    result.trace.order_id = record.order_id;
+    result.trace.outcome = "cancel_rejected";
     return result;
 }
 

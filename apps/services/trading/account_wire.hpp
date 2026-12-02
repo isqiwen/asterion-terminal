@@ -54,6 +54,11 @@ inline ::trading::Trade wire_trade(const BrokerTrade& trade)
     return result;
 }
 
+inline ::trading::OrderState wire_state(BrokerOrderStatus status)
+{
+    return static_cast<::trading::OrderState>(static_cast<int>(status) + 1);
+}
+
 inline ::trading::Order wire_order(const BrokerOrder& order)
 {
     ::trading::Order result;
@@ -65,7 +70,7 @@ inline ::trading::Order wire_order(const BrokerOrder& order)
     put(result.mutable_lots(), order.quantity);
     put(result.mutable_filled_lots(), order.filled);
     put(result.mutable_price(), order.limit_price);
-    result.set_state(static_cast<::trading::OrderState>(static_cast<int>(order.status) + 1));
+    result.set_state(wire_state(order.status));
     result.set_ctp_error(order.error_code);
     return result;
 }

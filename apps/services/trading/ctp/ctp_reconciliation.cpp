@@ -190,6 +190,8 @@ bool ReportReconciler::apply(const CThostFtdcOrderField& report)
     }
     // A late report never moves a terminal order back to working; filled and
     // rejected are final, a cancellation may still be reported as either.
+    if (report.OrderSubmitStatus == THOST_FTDC_OSS_CancelRejected && !order.cancel_error)
+        order.cancel_error = 0;
     const auto status = status_of(report);
     if (!terminal(order.status)
         || (terminal(status) && order.status == BrokerOrderStatus::cancelled))
@@ -457,7 +459,10 @@ void ReportReconciler::action_failed(
             by_exchange != exchange_.end())
             found = order_at_.find(by_exchange->second);
     if (found != order_at_.end()) {
-        state_.orders[found->second].error_code = code;
+        auto& order = state_.orders[found->second];
+        if (order.status != BrokerOrderStatus::rejected)
+            order.error_code = code;
+        order.cancel_error = code;
         ++state_.sequence;
     }
 }

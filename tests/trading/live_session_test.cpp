@@ -225,7 +225,7 @@ TEST_F(Live, FailedCancellationRecordsUnknownOutcomeAndNeverReplaysTheRequest)
                         .at("policy_revision")}}));
     EXPECT_EQ(
         test::read_record(test::journal_record(directory.path, 4)),
-        Json({{"cancel_result", "cancel"}, {"outcome", "unknown"}}));
+        Json({{"cancel_result", "cancel"}, {"outcome", "unknown"}, {"error_code", -2}}));
     {
         LiveSession recovered(directory.path, ASTERION_TEST_CTP_TRADER, owners.path);
         ASSERT_EQ(ready(recovered).at("phase"), "ready");
@@ -234,6 +234,40 @@ TEST_F(Live, FailedCancellationRecordsUnknownOutcomeAndNeverReplaysTheRequest)
         EXPECT_EQ(exchange.call<int (*)()>("asterion_fake_catalog_side_effects"), effects);
         EXPECT_EQ(find_order(recovered.snapshot(), "resting").at("status"), "accepted");
     }
+}
+
+TEST_F(Live, AFillReportedAfterCancellationIsStillFilledInOfflineReceipts)
+{
+    ::trading::GetOrderReceipts query;
+    query.mutable_leg()->set_order_id("resting");
+    query.mutable_leg()->set_request_id("submit.resting");
+    {
+        LiveSession session(directory.path, ASTERION_TEST_CTP_TRADER, owners.path, manifest());
+        ASSERT_EQ(ready(session).at("phase"), "ready");
+        act(session, authorize());
+        act(session, submit("resting", "3"));
+        act(session, {{"request_id", "cancel"}, {"action", "cancel"}, {"order_id", "resting"}});
+        wait_for(session, [&](const Json& state) {
+            return number(state.at("capacity").at("records_used")) >= 6
+                && order_has_status(state, "resting", "cancelled");
+        });
+        exchange.call<void (*)(int, int)>("asterion_fake_trader_fill", 0, 3);
+        const auto filled = wait_for(session, [&](const Json& state) {
+            return order_has_status(state, "resting", "filled")
+                && number(state.at("capacity").at("records_used")) >= 8;
+        });
+        ASSERT_TRUE(order_has_status(filled, "resting", "filled"));
+        exchange.call<void (*)(int, int)>("asterion_fake_trader_report_cancel_rejection", 0, 26);
+        wait_for(session, [&](const Json&) {
+            return session.order_receipts(query).receipts(0).last_broker_cancel_error() == 26;
+        });
+    }
+    LiveSession recovered(directory.path, ASTERION_TEST_CTP_TRADER, owners.path);
+    const auto receipts = recovered.order_receipts(query);
+    ASSERT_EQ(receipts.receipts_size(), 1);
+    EXPECT_EQ(receipts.receipts(0).state(), ::trading::ORDER_STATE_FILLED);
+    EXPECT_EQ(receipts.receipts(0).filled_lots().text(), "3");
+    EXPECT_EQ(receipts.receipts(0).last_broker_cancel_error(), 26);
 }
 
 TEST_F(Live, IncompleteFailedOrForeignDayQuotesNeverJournalAnOrder)

@@ -99,6 +99,7 @@ bool routine_command(std::string_view method, const json& params)
                 "getStrategies",
                 "getDay",
                 "getOrders",
+                "getOrderReceipts",
                 "getCatalog",
                 "getRecordedBars",
                 "getStrategyRun",
