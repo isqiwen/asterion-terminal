@@ -17,7 +17,8 @@ async function main() {
     env: { ...process.env, ASTERION_TEST_BRIDGE_INIT_FAILURE: "1" },
     encoding: "utf8",
   });
-  assert.equal(failed.status, 0, failed.stderr);
+  if (failed.error) throw failed.error;
+  assert.equal(failed.status, 0, failed.stderr || failed.signal);
 
   // This Worker is the only owner. Its native requests finish only when the runtime stops.
   await terminateWithPending("fixture.untilStop");
