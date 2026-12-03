@@ -333,7 +333,11 @@ async def _development_evidence(client, trials, candidate, session):
             if item.summary.state != RunState.RUN_STATE_SUCCEEDED:
                 missing += 1
                 continue
-            _, curve = _daily_record(item)
+            try:
+                _, curve = _daily_record(item)
+            except ValueError:
+                missing += 1
+                continue
             if item.summary.pinned.dataset_version != session["dataset_version"] or (
                 session["holdout_begin"] and any(d >= session["holdout_begin"] for d in curve)
             ):
@@ -382,7 +386,7 @@ async def red_team_audit(
     hypothesis_id: str,
     run_id: str,
     sweep_id: str = "",
-    seat: str = "red-team",
+    seat: str = "redteam",
 ) -> dict:
     """Adversarial anti-overfitting audit required before marking a hypothesis `candidate`."""
     session = ledger.get_session_summary(session_id)
@@ -610,13 +614,17 @@ async def red_team_audit(
         covers_end = False
         replay_error = replay.summary.error
         if replay.summary.state == RunState.RUN_STATE_SUCCEEDED:
-            _, replay_curve = _daily_record(replay)
-            if any(replay_curve.get(d) != r for d, r in curve.items()):
-                replay_error = "frozen replay differs from the development returns"
-                add_tag("implementation_bug")
+            try:
+                _, replay_curve = _daily_record(replay)
+            except ValueError as err:
+                replay_error = str(err)
             else:
-                covers_end = used["last_day"] in replay_curve
-                oos = [r for d, r in replay_curve.items() if begin <= d <= used["last_day"]]
+                if any(replay_curve.get(d) != r for d, r in curve.items()):
+                    replay_error = "frozen replay differs from the development returns"
+                    add_tag("implementation_bug")
+                else:
+                    covers_end = used["last_day"] in replay_curve
+                    oos = [r for d, r in replay_curve.items() if begin <= d <= used["last_day"]]
         oos_ret = None
         if len(oos) >= 4 and np.isfinite(oos).all() and np.std(oos, ddof=1) > 0:
             oos_ret = float(np.prod(1.0 + np.asarray(oos)) - 1.0)

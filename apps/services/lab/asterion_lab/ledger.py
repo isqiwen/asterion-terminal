@@ -11,10 +11,12 @@ Enforces three anti-overfitting guardrails in code:
    to `candidate` requires a recorded passing Red-Team audit verdict).
 """
 from datetime import date
+import functools
 import json
 from pathlib import Path
 import re
 import sqlite3
+import threading
 import time
 import uuid
 
@@ -68,6 +70,41 @@ class OutdatedResearchLedger(RuntimeError):
     pass
 
 
+_REQUIRED_SCHEMA = {
+    "sessions": {
+        "id", "title", "goal", "dataset_version", "holdout_begin", "trial_budget",
+        "trials_used", "status", "created_ms", "updated_ms",
+    },
+    "hypotheses": {
+        "id", "session_id", "parent_id", "title", "thesis", "family", "stage",
+        "verdict_reason", "failure_tags", "module_ref", "factor_id", "run_id",
+        "sweep_id", "metrics", "created_ms", "updated_ms",
+    },
+    "research_plans": {
+        "hypothesis_id", "first_day", "development_end", "final_day", "period", "primary_horizon",
+    },
+    "research_crowding": {"hypothesis_id", "multiple"},
+    "research_trials": {"id", "hypothesis_id", "kind", "cost", "state"},
+    "holdout_uses": {
+        "session_id", "dataset_version", "first_day", "last_day", "hypothesis_id",
+        "run_id", "started_ns", "sweep_id", "replay_id", "result",
+    },
+    "events": {
+        "id", "session_id", "hypothesis_id", "seat", "kind", "summary", "detail",
+        "run_id", "factor_id", "sweep_id", "accepted", "time_ms",
+    },
+    "seats": {"session_id", "seat", "role", "state", "hypothesis_id", "task", "updated_ms"},
+}
+
+
+def _locked(fn):
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return fn(self, *args, **kwargs)
+    return wrapper
+
+
 class ResearchLedger:
     """SQLite WAL ledger shared between Lab's read RPCs and external MCP clients."""
 
@@ -75,6 +112,7 @@ class ResearchLedger:
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
         self.path = self.directory / "research_ledger.sqlite"
+        self._lock = threading.RLock()
         # Shared cached statements can lose rows during concurrent reads (CPython #118172).
         self.db = sqlite3.connect(
             self.path,
@@ -83,113 +121,119 @@ class ResearchLedger:
             cached_statements=0,
         )
         self.db.row_factory = sqlite3.Row
-        columns = {r["name"] for r in self.db.execute("pragma table_info(research_trials)")}
-        if columns and not {"id", "hypothesis_id", "kind", "cost", "state"} <= columns:
+        try:
+            for table, required in _REQUIRED_SCHEMA.items():
+                columns = {r["name"] for r in self.db.execute(f"pragma table_info({table})")}
+                if columns and not required <= columns:
+                    raise OutdatedResearchLedger(f"research ledger schema is outdated: {self.path}")
+            self.db.executescript(
+                """
+                pragma journal_mode = wal;
+                pragma synchronous = full;
+                pragma foreign_keys = on;
+                pragma busy_timeout = 5000;
+
+                create table if not exists sessions (
+                    id text primary key,
+                    title text not null,
+                    goal text not null default '',
+                    dataset_version text not null,
+                    holdout_begin text not null default '',
+                    trial_budget integer not null default 50,
+                    trials_used integer not null default 0,
+                    status text not null default 'active',
+                    created_ms integer not null,
+                    updated_ms integer not null
+                );
+
+                create table if not exists hypotheses (
+                    id text primary key,
+                    session_id text not null references sessions(id) on delete cascade,
+                    parent_id text not null default '',
+                    title text not null,
+                    thesis text not null default '',
+                    family text not null default '',
+                    stage text not null default 'proposed',
+                    verdict_reason text not null default '',
+                    failure_tags text not null default '[]',
+                    module_ref text not null default '',
+                    factor_id text not null default '',
+                    run_id text not null default '',
+                    sweep_id text not null default '',
+                    metrics text not null default '{}',
+                    created_ms integer not null,
+                    updated_ms integer not null
+                );
+
+                create table if not exists research_plans (
+                    hypothesis_id text primary key references hypotheses(id) on delete cascade,
+                    first_day text not null, development_end text not null, final_day text not null,
+                    period text not null, primary_horizon integer not null
+                );
+                create table if not exists research_crowding (
+                    hypothesis_id text primary key references research_plans(hypothesis_id) on delete cascade,
+                    multiple integer not null
+                );
+                create table if not exists research_trials (
+                    id text primary key, hypothesis_id text not null references hypotheses(id) on delete cascade,
+                    kind text not null, cost integer not null, state text not null default 'pending'
+                );
+                create table if not exists holdout_uses (
+                    session_id text primary key, dataset_version text not null, first_day text not null,
+                    last_day text not null, hypothesis_id text not null, run_id text not null,
+                    started_ns integer not null, sweep_id text not null, replay_id text not null unique,
+                    result text
+                );
+
+                create view if not exists research_stages as
+                    select h.id, h.session_id,
+                           case when h.stage = 'candidate' and a.session_id is null then 'red_team' else h.stage end as stage
+                    from hypotheses h left join holdout_uses a on h.session_id = a.session_id and h.id = a.hypothesis_id
+                        and h.run_id = a.run_id and h.sweep_id = a.sweep_id and json_extract(a.result, '$.passed') = 1;
+
+                create table if not exists events (
+                    id integer primary key autoincrement,
+                    session_id text not null references sessions(id) on delete cascade,
+                    hypothesis_id text not null default '',
+                    seat text not null,
+                    kind text not null,
+                    summary text not null,
+                    detail text not null default '{}',
+                    run_id text not null default '',
+                    factor_id text not null default '',
+                    sweep_id text not null default '',
+                    accepted integer,
+                    time_ms integer not null
+                );
+
+                create table if not exists seats (
+                    session_id text not null references sessions(id) on delete cascade,
+                    seat text not null,
+                    role text not null,
+                    state text not null,
+                    hypothesis_id text not null default '',
+                    task text not null default '',
+                    updated_ms integer not null,
+                    primary key (session_id, seat)
+                );
+
+                create index if not exists hypotheses_session_stage
+                    on hypotheses(session_id, stage, updated_ms desc);
+                create index if not exists events_session_time
+                    on events(session_id, id desc);
+                """
+            )
+        except BaseException:
             self.db.close()
-            raise OutdatedResearchLedger(f"research ledger schema is outdated: {self.path}")
-        self.db.executescript(
-            """
-            pragma journal_mode = wal;
-            pragma synchronous = full;
-            pragma foreign_keys = on;
-            pragma busy_timeout = 5000;
+            raise
 
-            create table if not exists sessions (
-                id text primary key,
-                title text not null,
-                goal text not null default '',
-                dataset_version text not null,
-                holdout_begin text not null default '',
-                trial_budget integer not null default 50,
-                trials_used integer not null default 0,
-                status text not null default 'active',
-                created_ms integer not null,
-                updated_ms integer not null
-            );
-
-            create table if not exists hypotheses (
-                id text primary key,
-                session_id text not null references sessions(id) on delete cascade,
-                parent_id text not null default '',
-                title text not null,
-                thesis text not null default '',
-                family text not null default '',
-                stage text not null default 'proposed',
-                verdict_reason text not null default '',
-                failure_tags text not null default '[]',
-                module_ref text not null default '',
-                factor_id text not null default '',
-                run_id text not null default '',
-                sweep_id text not null default '',
-                metrics text not null default '{}',
-                created_ms integer not null,
-                updated_ms integer not null
-            );
-
-            create table if not exists research_plans (
-                hypothesis_id text primary key references hypotheses(id) on delete cascade,
-                first_day text not null, development_end text not null, final_day text not null,
-                period text not null, primary_horizon integer not null
-            );
-            create table if not exists research_crowding (
-                hypothesis_id text primary key references research_plans(hypothesis_id) on delete cascade,
-                multiple integer not null
-            );
-            create table if not exists research_trials (
-                id text primary key, hypothesis_id text not null references hypotheses(id) on delete cascade,
-                kind text not null, cost integer not null, state text not null default 'pending'
-            );
-            create table if not exists holdout_uses (
-                session_id text primary key, dataset_version text not null, first_day text not null,
-                last_day text not null, hypothesis_id text not null, run_id text not null,
-                started_ns integer not null, sweep_id text not null, replay_id text not null unique,
-                result text
-            );
-
-            create view if not exists research_stages as
-                select h.id, h.session_id,
-                       case when h.stage = 'candidate' and a.session_id is null then 'red_team' else h.stage end as stage
-                from hypotheses h left join holdout_uses a on h.session_id = a.session_id and h.id = a.hypothesis_id
-                    and h.run_id = a.run_id and h.sweep_id = a.sweep_id and json_extract(a.result, '$.passed') = 1;
-
-            create table if not exists events (
-                id integer primary key autoincrement,
-                session_id text not null references sessions(id) on delete cascade,
-                hypothesis_id text not null default '',
-                seat text not null,
-                kind text not null,
-                summary text not null,
-                detail text not null default '{}',
-                run_id text not null default '',
-                factor_id text not null default '',
-                sweep_id text not null default '',
-                accepted integer,
-                time_ms integer not null
-            );
-
-            create table if not exists seats (
-                session_id text not null references sessions(id) on delete cascade,
-                seat text not null,
-                role text not null,
-                state text not null,
-                hypothesis_id text not null default '',
-                task text not null default '',
-                updated_ms integer not null,
-                primary key (session_id, seat)
-            );
-
-            create index if not exists hypotheses_session_stage
-                on hypotheses(session_id, stage, updated_ms desc);
-            create index if not exists events_session_time
-                on events(session_id, id desc);
-            """
-        )
-
+    @_locked
     def close(self):
         self.db.close()
 
     # ── Sessions ─────────────────────────────────────────────────────────────
 
+    @_locked
     def create_session(
         self,
         *,
@@ -214,6 +258,8 @@ class ResearchLedger:
         now = _now_ms()
         with self.db:
             self.db.execute("begin immediate")
+            if self.holdout_use(sid):
+                raise ValueError(f"session id {sid} already has an opened holdout record")
             self.db.execute(
                 """
                 insert into sessions
@@ -225,6 +271,7 @@ class ResearchLedger:
             )
         return self.get_session_summary(sid)
 
+    @_locked
     def update_session_status(self, session_id: str, status: str) -> dict:
         if status not in SESSION_STATUSES:
             raise ValueError(f"invalid status: {status!r}; expected one of {SESSION_STATUSES}")
@@ -245,6 +292,7 @@ class ResearchLedger:
                 )
         return self.get_session_summary(session_id)
 
+    @_locked
     def interrupt_seats(
         self,
         session_id: str | None = None,
@@ -314,6 +362,7 @@ class ResearchLedger:
                     )
         return self.get_session_summary(session_id)
 
+    @_locked
     def delete_session(self, session_id: str) -> None:
         """Delete a session and its hypotheses, events, and seats from the ledger."""
         with self.db:
@@ -322,12 +371,14 @@ class ResearchLedger:
             if cur.rowcount == 0:
                 raise KeyError(f"session not found: {session_id}")
 
+    @_locked
     def get_session_summary(self, session_id: str) -> dict:
         row = self.db.execute("select * from sessions where id = ?", (session_id,)).fetchone()
         if row is None:
             raise KeyError(f"session not found: {session_id}")
         return self._format_session_summary(row)
 
+    @_locked
     def list_sessions(self, *, limit: int = 50) -> list[dict]:
         rows = self.db.execute(
             "select * from sessions order by updated_ms desc, created_ms desc limit ?",
@@ -335,6 +386,7 @@ class ResearchLedger:
         ).fetchall()
         return [self._format_session_summary(row) for row in rows]
 
+    @_locked
     def get_session(self, session_id: str, *, event_limit: int = 100) -> dict:
         summary = self.get_session_summary(session_id)
         hyp_rows = self.db.execute(
@@ -360,6 +412,7 @@ class ResearchLedger:
 
     # ── Guardrails ───────────────────────────────────────────────────────────
 
+    @_locked
     def study_plan(self, hypothesis_id):
         row = self.db.execute(
             "select p.*, coalesce(c.multiple, 1) as competing_flow_multiple from research_plans p "
@@ -367,6 +420,7 @@ class ResearchLedger:
         ).fetchone()
         return dict(row) if row else None
 
+    @_locked
     def trials(self, session_id):
         rows = self.db.execute(
             "select t.* from research_trials t join hypotheses h on h.id = t.hypothesis_id "
@@ -375,12 +429,14 @@ class ResearchLedger:
         )
         return [dict(row) for row in rows]
 
+    @_locked
     def pending_submissions(self):
         return self.db.execute(
             "select t.*, h.session_id from research_trials t join hypotheses h "
             "on h.id = t.hypothesis_id where t.state = 'pending'"
         ).fetchall()
 
+    @_locked
     def reserve_trial(
         self, session_id, hypothesis_id, identity, kind, cost, first, last, period, horizons=()
     ):
@@ -430,6 +486,7 @@ class ResearchLedger:
             )
         return session["dataset_version"]
 
+    @_locked
     def resolve_submission(self, session_id, hypothesis_id, identity, kind, cost, accepted):
         with self.db:
             self.db.execute("begin immediate")
@@ -448,6 +505,7 @@ class ResearchLedger:
                     "update sessions set trials_used = trials_used - ? where id = ?", (cost, session_id)
                 )
 
+    @_locked
     def discard_evidence(self, identities, kind):
         with self.db:
             self.db.execute("begin immediate")
@@ -470,21 +528,25 @@ class ResearchLedger:
                     (targets,),
                 )
 
+    @_locked
     def holdout_use(self, session_id):
         row = self.db.execute("select * from holdout_uses where session_id = ?", (session_id,)).fetchone()
         return dict(row) if row else None
 
+    @_locked
     def check_unused_holdout(self, version, first, last):
         if self.db.execute("select 1 from holdout_uses where dataset_version = ? and first_day <= ? and last_day >= ?",
                            (version, last, first)).fetchone():
             raise ValueError("this dataset interval overlaps a previously opened holdout")
 
+    @_locked
     def authorized_replay(self, identity):
         row = self.db.execute("select * from holdout_uses where replay_id = ?", (identity,)).fetchone()
         if not row:
             raise ValueError("no holdout admission for this replay")
         return dict(row)
 
+    @_locked
     def open_holdout(self, session, hyp, run_id, started_ns, sweep_id, trials):
         with self.db:
             self.db.execute("begin immediate")
@@ -526,6 +588,7 @@ class ResearchLedger:
             )
         return self.holdout_use(sid)
 
+    @_locked
     def finish_holdout(self, used, verdict, seat):
         with self.db:
             self.db.execute("begin immediate")
@@ -554,11 +617,16 @@ class ResearchLedger:
                         now,
                     ),
                 )
+                self.db.execute(
+                    "update seats set updated_ms = ? where session_id = ? and seat = ? and state != 'idle'",
+                    (now, used["session_id"], seat),
+                )
                 self.db.execute("update sessions set updated_ms = ? where id = ?", (now, used["session_id"]))
         return json.loads(self.holdout_use(used["session_id"])["result"])
 
     # ── Hypotheses & Graveyard ───────────────────────────────────────────────
 
+    @_locked
     def upsert_hypothesis(
         self,
         *,
@@ -603,6 +671,10 @@ class ResearchLedger:
                     "insert into events (session_id, hypothesis_id, seat, kind, summary, detail, time_ms) "
                     "values (?, ?, 'thinker', 'hub', ?, ?, ?)",
                     (session_id, hid, f"{hid} → proposed: {clean_title}", '{"stage": "proposed"}', now),
+                )
+                self.db.execute(
+                    "update seats set updated_ms = ? where session_id = ? and seat = 'thinker' and state != 'idle'",
+                    (now, session_id),
                 )
             else:
                 if existing["session_id"] != session_id:
@@ -671,6 +743,7 @@ class ResearchLedger:
             self.db.execute("update sessions set updated_ms = ? where id = ?", (now, session_id))
         return self.get_hypothesis(hid)
 
+    @_locked
     def record_metrics(self, hypothesis_id, column, identity, metrics):
         with self.db:
             self.db.execute("begin immediate")
@@ -681,6 +754,7 @@ class ResearchLedger:
                     (json.dumps(hyp["metrics"] | metrics), hypothesis_id),
                 )
 
+    @_locked
     def transition_hypothesis(
         self,
         *,
@@ -763,6 +837,7 @@ class ResearchLedger:
             )
         return self.get_hypothesis(hypothesis_id)
 
+    @_locked
     def get_hypothesis(self, hypothesis_id: str) -> dict:
         row = self.db.execute(
             "select * from hypotheses where id = ?", (hypothesis_id,)
@@ -771,6 +846,7 @@ class ResearchLedger:
             raise KeyError(f"hypothesis not found: {hypothesis_id}")
         return self._format_hypothesis(row)
 
+    @_locked
     def search_graveyard(
         self,
         *,
@@ -826,6 +902,7 @@ class ResearchLedger:
 
     # ── Events & Seats ───────────────────────────────────────────────────────
 
+    @_locked
     def post_event(
         self,
         *,
@@ -882,6 +959,7 @@ class ResearchLedger:
         row = self.db.execute("select * from events where id = ?", (event_id,)).fetchone()
         return self._format_event(row)
 
+    @_locked
     def update_seat(
         self,
         *,

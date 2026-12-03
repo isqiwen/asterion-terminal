@@ -765,6 +765,7 @@ def run(directory: Path, identity: str, config: Config, started=lambda: None, *,
             series=series,
             trials=runs.strategy_trials(config.strategy, identity, config.holdout_day),
             uses_pit_fundamentals=has_pit,
+            unfilled_closes=engine.unfilled_closes(),
         )
         runs.succeed(
             identity,

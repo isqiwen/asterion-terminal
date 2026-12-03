@@ -271,6 +271,18 @@ struct Record final : Replay::Observer
                     execution.event(index).contract,
                     intent->quantity.raw(),
                     risk_reason_name(decision.reason)});
+        if (intent) {
+            const auto& id =
+                execution.contract(execution.event(index).contract).terms.instrument.id;
+            Decimal remaining;
+            for (const auto& lot : execution.account().positions())
+                if (lot.instrument == id)
+                    remaining = remaining
+                        + (lot.side == Side::buy ? lot.quantity : Decimal{} - lot.quantity);
+            if ((remaining > Decimal{} && intent->quantity < remaining)
+                || (remaining < Decimal{} && intent->quantity > remaining))
+                ++unfilled_closes;
+        }
     }
 
     void marked(std::size_t index) override
@@ -337,6 +349,7 @@ struct Record final : Replay::Observer
     // When each order was placed and each fill made, and on which trading day.
     std::vector<std::int64_t> order_times, fill_times;
     std::vector<std::string> order_days, fill_days;
+    std::uint64_t unfilled_closes = 0;
 };
 
 class Engine
@@ -1108,6 +1121,11 @@ PYBIND11_MODULE(asterion_engine, module)
                 return e.replay().day().trading_day;
             })
         .def_property_readonly("next_time_ns", &Engine::next_time_ns)
+        .def(
+            "unfilled_closes",
+            [](const Engine& e) {
+                return e.record().unfilled_closes;
+            })
         .def(
             "seed_position",
             &Engine::seed_position,

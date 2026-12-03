@@ -18,8 +18,15 @@ def _amount(value):
 
 
 def _rows(entries, keys, fields, numeric):
+    if not isinstance(entries, list):
+        raise ValueError("statement entries must be a list")
     result = {}
     for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError("statement entry must be an object")
+        missing = [k for k in (*keys, *fields) if k not in entry]
+        if missing:
+            raise ValueError(f"statement entry missing required fields: {', '.join(missing)}")
         key = tuple(entry[k] for k in keys)
         if not all(key) or key in result:
             raise ValueError(f"missing or duplicate statement identity: {key}")
@@ -32,10 +39,14 @@ def compare(statement, account_id: str, days: set, accounts: dict, trades: list,
     if statement is None:
         return {"status": "pending"}, []
     source = json.loads(statement, parse_float=Decimal)
-    if not account_id or source["account_id"] != account_id:
+    if not isinstance(source, dict) or not isinstance(source.get("days"), list):
+        raise ValueError("statement must be a JSON object with a days list")
+    if not account_id or source.get("account_id") != account_id:
         raise ValueError(f"statement account differs from Trading account {account_id}")
     by_day = {}
     for item in source["days"]:
+        if not isinstance(item, dict) or not isinstance(item.get("trading_day"), str) or not item["trading_day"]:
+            raise ValueError("each statement day requires a non-empty trading_day")
         day = item["trading_day"]
         if day in by_day:
             raise ValueError(f"duplicate statement day: {day}")
@@ -69,17 +80,19 @@ def compare(statement, account_id: str, days: set, accounts: dict, trades: list,
             diffs.append({"trading_day": day, "kind": "missing_close"})
         else:
             for name in (*fields, *(name for name in optional_fields if name in report)):
+                if name not in report:
+                    raise ValueError(f"statement day {day} missing required field {name}")
                 value = _amount(report[name])
                 if abs(actual[name] - Decimal(value)) > money_tolerance:
                     check("funds", (name,), _amount(actual[name]), value)
             positions = [{"contract": canonical_contract(p["venue"], p["symbol"], day), "side": p["side"],
                           "today": p["today_lots"], "yesterday": p["yesterday_lots"]} for p in actual["positions"]]
             live = _rows(positions, ("contract", "side"), pos_fields, pos_fields)
-            supplied = _rows(report["positions"], ("contract", "side"), pos_fields, pos_fields)
+            supplied = _rows(report.get("positions"), ("contract", "side"), pos_fields, pos_fields)
             for key in sorted(live.keys() | supplied.keys()):
                 check("position", key, live.get(key), supplied.get(key))
         live = _rows(fills_by_day.get(day, []), ("id", "side"), fill_fields, ("lots", "price"))
-        supplied = _rows(report["fills"], ("id", "side"), fill_fields, ("lots", "price"))
+        supplied = _rows(report.get("fills"), ("id", "side"), fill_fields, ("lots", "price"))
         for key in sorted(live.keys() | supplied.keys()):
             check("fill", key, live.get(key), supplied.get(key))
         if before == len(diffs):

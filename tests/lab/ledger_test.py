@@ -409,18 +409,16 @@ class LedgerAndRedTeamTest(unittest.TestCase):
         )
         self.assertEqual(bt["state"], "succeeded")
 
-        stress = dict(strategy="ma_cross.MaCross", params={"fast": 2, "slow": 4, "lots": 1},
-                      symbols=["SHFE/rb"], first_day=DAYS[0].isoformat(), last_day=DAYS[21].isoformat(),
-                      stress_slippage_ticks=[0, 2], processes=1, session_id="rs-full",
-                      hypothesis_id="H-ma-1", seat="redteam-1")
+        stress = dict(run_id="bt-rt-1", slippage_ticks=[0, 2], processes=1,
+                      session_id="rs-full", hypothesis_id="H-ma-1", seat="redteam-1")
         audit_args = {"session_id": "rs-full", "hypothesis_id": "H-ma-1", "run_id": "bt-rt-1",
                       "sweep_id": "sw-rt-slip"}
-        self._call("lab_run_sweep", stress | {"id": "solo-stress"})
+        self._call("lab_capacity_curve", stress | {"id": "solo-stress", "competing_flow_multiples": [0]})
         solo = self._call("lab_red_team_audit", audit_args | {"sweep_id": "solo-stress"})
         self.assertEqual(solo["failure_tags"], ["crowding_stress"])
         for other in (1, 3):
             sweep = f"other-{other}"
-            self._call("lab_run_sweep", stress | {"id": sweep, "competing_flow_multiple": other})
+            self._call("lab_capacity_curve", stress | {"id": sweep, "competing_flow_multiples": [other]})
             wrong = self._call("lab_red_team_audit", audit_args | {"sweep_id": sweep})
             self.assertEqual(wrong["failure_tags"], ["crowding_stress"])
             self.assertEqual(next(c for c in wrong["checks"] if c["name"] == "competing_flow_stress")["threshold"], 2)
@@ -619,7 +617,7 @@ class LedgerAndRedTeamTest(unittest.TestCase):
         sid, hid = "rs-short", "H-short"
         start, dev, split, end = [DAYS[i].isoformat() for i in (0, 26, 27, -1)]
         session = dict(
-            title="Short holdout", dataset_version=self.dataset_version, holdout_begin=split, trial_budget=3
+            title="Short holdout", dataset_version=self.dataset_version, holdout_begin=split, trial_budget=6
         )
         plan = dict(first_day=start, development_end=dev, final_day=end, period="day", primary_horizon=1)
         self._call("ledger_create_session", session | {"session_id": sid})
@@ -639,16 +637,18 @@ class LedgerAndRedTeamTest(unittest.TestCase):
         module = self.repo / "strategies/ma_cross.py"
         original = module.read_bytes()
         module.write_bytes(original + b"\n# Alternative research revision\n")
-        stress = base | {"stress_slippage_ticks": [1, 2], "competing_flow_multiple": 1}
-        self._call("lab_run_sweep", stress | {"id": "wrong-source"})
-        mismatch = self._call(
+        # Non-capacity slippage sweeps count as development sweeps and cannot satisfy stress evidence.
+        self._call("lab_run_sweep", base | {"id": "wrong-source", "stress_slippage_ticks": [1, 2],
+                                            "competing_flow_multiple": 1, "processes": 1})
+        self.assertIn("stress sweep", self._call_error(
             "lab_red_team_audit",
             dict(session_id=sid, hypothesis_id=hid, run_id="short-dev", sweep_id="wrong-source"),
-        )
-        self.assertFalse(mismatch["passed"])
+        ))
         self.assertIsNone(self.server.ledger.holdout_use(sid))
         module.write_bytes(original)
-        self._call("lab_run_sweep", stress | {"id": "short-stress"})
+        self._call("lab_capacity_curve", dict(id="short-stress", run_id="short-dev", session_id=sid,
+                                              hypothesis_id=hid, competing_flow_multiples=[1],
+                                              slippage_ticks=[1, 2], processes=1))
         result = self._call(
             "lab_red_team_audit",
             dict(session_id=sid, hypothesis_id=hid, run_id="short-dev", sweep_id="short-stress"),
@@ -658,10 +658,12 @@ class LedgerAndRedTeamTest(unittest.TestCase):
         self.assertEqual(result["checks"][-1]["oos_days"], 3)
         self._call_error("ledger_transition_hypothesis", dict(hypothesis_id=hid, stage="candidate"))
         self.server.ledger.delete_session(sid)
+        self.assertIn("holdout", self._call_error("ledger_create_session", session | {"session_id": sid}))
         self._call("ledger_create_session", session | {"session_id": "rs-clone"})
         self.assertIn("previously opened", self._call_error("ledger_upsert_hypothesis",
                       dict(session_id="rs-clone", hypothesis_id="H-clone", title="clone", plan=plan)))
         self.server.session_id = "rs-clone"
+        self.assertEqual(len(self._call("ledger_search_graveyard", {"session_id": ""})["matches"]), 0)
         self.assertIn("outside", self._call_error("lab_get_run", {"kind": "run", "id": "short-dev"}))
         self.assertIn("bound", self._call_error("lab_run_backtest", base))
 
@@ -824,6 +826,182 @@ class LedgerAndRedTeamTest(unittest.TestCase):
             if restarted._ledger is not None:
                 restarted._ledger.close()
             restarted.reads.shutdown(wait=True)
+
+    def test_hardening_guards_dsr_concurrency_capacity_cancel_blowup_and_outdated_ledger(self):
+        import concurrent.futures
+        import sqlite3
+        from unittest.mock import AsyncMock, patch
+        from asterion.lab_pb2 import Request
+        from asterion_lab.ledger import OutdatedResearchLedger, ResearchLedger
+        from asterion_lab.service import Service
+        from asterion_lab.log import ProcessLog
+
+        # 1. MCP annotations mark destructive tools and null/numeric capacity inputs are normalized.
+        tools = {t["name"]: t["annotations"] for t in self.server.all_tools()}
+        self.assertTrue(tools["lab_save_source"]["destructiveHint"])
+        self.assertTrue(tools["lab_red_team_audit"]["destructiveHint"])
+
+        sid, hid = "rs-hard", "H-hard"
+        plan = {
+            "first_day": DAYS[0].isoformat(),
+            "development_end": DAYS[21].isoformat(),
+            "final_day": DAYS[29].isoformat(),
+            "period": "day",
+            "primary_horizon": 5,
+            "competing_flow_multiple": 1,
+        }
+        self._call("ledger_create_session", {
+            "session_id": sid, "title": "hardening", "dataset_version": self.dataset_version,
+            "holdout_begin": DAYS[22].isoformat(), "trial_budget": 30,
+        })
+        self._call("ledger_upsert_hypothesis", {"session_id": sid, "hypothesis_id": hid, "title": "h", "plan": plan})
+
+        # 2. Unfrozen lab_run_sweep(stress_slippage_ticks=...) charges full cost and counts in DSR/PBO.
+        bt_args = {
+            "id": "bt-hard", "strategy": "ma_cross.MaCross", "params": {"fast": 2, "slow": 4, "lots": 1},
+            "symbols": ["SHFE/rb"], "first_day": DAYS[0].isoformat(), "last_day": DAYS[21].isoformat(),
+            "slippage_ticks": 1, "competing_flow_multiple": None, "session_id": sid, "hypothesis_id": hid,
+        }
+        self.assertEqual(self._call("lab_run_backtest", bt_args)["state"], "succeeded")
+        self._call("lab_run_sweep", {
+            "id": "sw-unfrozen", "strategy": "ma_cross.MaCross", "params": {"fast": 2, "slow": 4, "lots": 1},
+            "symbols": ["SHFE/rb"], "first_day": DAYS[0].isoformat(), "last_day": DAYS[21].isoformat(),
+            "stress_slippage_ticks": [0, 1], "processes": 1, "session_id": sid, "hypothesis_id": hid,
+        })
+        trials = {t["id"]: t for t in self.server.ledger.trials(sid)}
+        self.assertEqual((trials["sw-unfrozen"]["kind"], trials["sw-unfrozen"]["cost"]), ("sweep", 2))
+        self.assertEqual(self.server.ledger.get_session_summary(sid)["trials_used"], 3)
+
+        # Capacity curve accepts explicit null optional fields and numeric deposits.
+        cap = self._call("lab_capacity_curve", {
+            "id": "cap-hard", "run_id": "bt-hard", "deposits": [50000],
+            "competing_flow_multiples": [1], "slippage_ticks": [0, 2],
+            "processes": None, "session_id": sid, "hypothesis_id": hid,
+        })
+        self.assertEqual(len(cap["runs"]), 6)
+        audit = self._call("lab_red_team_audit", {
+            "session_id": sid, "hypothesis_id": hid, "run_id": "bt-hard", "sweep_id": "cap-hard",
+        })
+        # attempts must include both bt-hard (1) and sw-unfrozen (2).
+        dsr_check = next(c for c in audit["checks"] if c["name"] == "deflated_sharpe_ratio")
+        self.assertEqual(dsr_check["attempts"], 3)
+        self.assertTrue(any(ev["seat"] == "redteam" for ev in self.server.ledger.get_session(sid)["events"]))
+
+        # 3. Concurrent ResearchLedger transactions across threads do not collide.
+        self._call("ledger_create_session", {
+            "session_id": "rs-conc", "title": "conc", "dataset_version": self.dataset_version,
+        })
+        def worker(i):
+            self.server.ledger.update_seat(
+                session_id="rs-conc", seat=f"s-{i % 2}", role="thinker", state="working", task=f"t-{i}"
+            )
+            self.server.ledger.interrupt_seats("rs-conc", seat="lab-checker", reason="")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(worker, range(24)))
+
+        # 4. reset_research_seats(cancel_trials=True) cancels active 'capacity' sweeps.
+        sid_cap = "rs-cap-cancel"
+        self._call("ledger_create_session", {
+            "session_id": sid_cap, "title": "cap-cancel", "dataset_version": self.dataset_version,
+        })
+        self._call("ledger_upsert_hypothesis", {
+            "session_id": sid_cap, "hypothesis_id": "H-cap-c", "title": "h",
+            "plan": {"first_day": DAYS[0].isoformat(), "development_end": DAYS[21].isoformat(),
+                     "final_day": "", "period": "day", "primary_horizon": 5},
+        })
+        self._call("lab_run_backtest", {
+            "id": "bt-cap-c", "strategy": "ma_cross.MaCross", "params": {"fast": 2, "slow": 4, "lots": 1},
+            "symbols": ["SHFE/rb"], "first_day": DAYS[0].isoformat(), "last_day": DAYS[21].isoformat(),
+            "session_id": sid_cap, "hypothesis_id": "H-cap-c",
+        })
+        async def cancel_capacity():
+            with patch.object(self.service, "start_waiting", new_callable=AsyncMock):
+                start = await self.service.reply(Request(id=1, start_sweep={
+                    "id": "cap-queued", "slippage_ticks": [1],
+                    "capacity_curve": {
+                        "run_id": "bt-cap-c",
+                        "research": {"session_id": sid_cap, "hypothesis_id": "H-cap-c"},
+                    },
+                }))
+                self.assertFalse(start.HasField("error"), start.error.message)
+                self.assertEqual(self.service.activity["cap-queued"]["kind"], "capacity")
+            reset = await self.service.reply(Request(id=2, reset_research_seats={
+                "session_id": sid_cap, "cancel_trials": True,
+            }))
+            self.assertFalse(reset.HasField("error"), reset.error.message)
+            self.assertNotIn("cap-queued", self.service.activity)
+            self.assertFalse(any(item[0] == "cap-queued" for item in self.service.waiting))
+        self.runner.run(cancel_capacity())
+
+        # 5. Blown-up development run (non-positive equity) does not crash red_team_audit.
+        (self.repo / "strategies/blowup.py").write_text(
+            "from asterion_strategy import Strategy\n"
+            "class Blowup(Strategy):\n"
+            "    def ready(self, ctx): return True\n"
+            "    def on_bar(self, ctx, bar): ctx.target(bar.symbol, -200)\n"
+        )
+        sid_bu = "rs-blowup"
+        self._call("ledger_create_session", {
+            "session_id": sid_bu, "title": "bu", "dataset_version": self.dataset_version,
+            "holdout_begin": DAYS[22].isoformat(),
+        })
+        self._call("ledger_upsert_hypothesis", {
+            "session_id": sid_bu, "hypothesis_id": "H-bu", "title": "bu", "plan": plan,
+        })
+        self._call("lab_run_backtest", {
+            "id": "bt-bu-bad", "strategy": "blowup.Blowup", "symbols": ["SHFE/rb"],
+            "deposit": "5000", "max_order_lots": "500", "max_contract_lots": "500", "max_gross_lots": "500",
+            "first_day": DAYS[0].isoformat(), "last_day": DAYS[21].isoformat(),
+            "session_id": sid_bu, "hypothesis_id": "H-bu",
+        })
+        self._call("lab_run_backtest", {
+            "id": "bt-bu-ok", "strategy": "ma_cross.MaCross", "params": {"fast": 2, "slow": 4, "lots": 1},
+            "symbols": ["SHFE/rb"], "first_day": DAYS[0].isoformat(), "last_day": DAYS[21].isoformat(),
+            "session_id": sid_bu, "hypothesis_id": "H-bu",
+        })
+        self._call("lab_capacity_curve", {
+            "id": "cap-bu", "run_id": "bt-bu-ok", "competing_flow_multiples": [1],
+            "slippage_ticks": [0, 2], "processes": 1, "session_id": sid_bu, "hypothesis_id": "H-bu",
+        })
+        bu_audit = self._call("lab_red_team_audit", {
+            "session_id": sid_bu, "hypothesis_id": "H-bu", "run_id": "bt-bu-ok", "sweep_id": "cap-bu",
+        })
+        self.assertIn("checks", bu_audit)
+
+        # 6. Outdated schema in non-trials tables raises OutdatedResearchLedger and standalone delete still works.
+        outdated_dir = self.root / "outdated-lab"
+        outdated_dir.mkdir()
+        conn = sqlite3.connect(outdated_dir / "research_ledger.sqlite")
+        conn.execute("create table holdout_uses (session_id text primary key)")
+        conn.commit()
+        conn.close()
+        with self.assertRaises(OutdatedResearchLedger):
+            ResearchLedger(outdated_dir)
+
+        from asterion_lab.repository import Revision
+        from asterion_lab.runs import Plan
+
+        svc = Service("lab", outdated_dir, ProcessLog("outdated_del", self.lab_home))
+        try:
+            svc.initialized = True
+            svc.runs.start("solo-del", Plan(
+                repository=str(self.repo), strategy="ma_cross.MaCross",
+                revision=Revision("", False), params={}, dataset_version=self.dataset_version,
+                symbols=("SHFE/rb",), begin_day=DAYS[0].isoformat(), end_day=DAYS[5].isoformat(),
+                costs={}, risk={}, statistics={},
+            ))
+            svc.runs.end("solo-del", "failed", "stop")
+            reply = self.runner.run(svc.reply(Request(id=3, delete_run={"id": "solo-del"})))
+            self.assertFalse(reply.HasField("error"), reply.error.message)
+            self.assertIsNone(svc.runs.get("solo-del"))
+            fac_path = outdated_dir / "factors" / "fac-outdated.binpb"
+            fac_path.parent.mkdir(parents=True, exist_ok=True)
+            fac_path.write_bytes(b"")
+            fac_reply = self.runner.run(svc.reply(Request(id=4, delete_factor_result={"id": "fac-outdated"})))
+            self.assertFalse(fac_reply.HasField("error"), fac_reply.error.message)
+            self.assertFalse(fac_path.exists())
+        finally:
+            svc.reads.shutdown(wait=True)
 
 
 if __name__ == "__main__":

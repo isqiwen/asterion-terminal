@@ -429,6 +429,32 @@ class Backtests(BacktestCase):
                 self.assertIsNone(diag["first_clipped_window"])
                 self.assertIsNone(diag["breakeven_extra_ticks"])
 
+        # Splitting a close across max_order_lots when bar liquidity exhausts on the leg boundary
+        # leaves remaining lots unclosed and must still count in unfilled_close_orders.
+        (self.repository / "strategies/split_exit.py").write_text(
+            "from asterion_strategy import Strategy\n"
+            "class SplitExit(Strategy):\n"
+            "    def ready(self, ctx): return True\n"
+            "    def on_bar(self, ctx, bar):\n"
+            "        ctx.target(bar.symbol, 10 if len(ctx.history(bar.symbol, 'close', 2)) == 1 else 0)\n"
+        )
+        split_rows = []
+        for day, price, volume in zip(days, [100, 100, 110, 120], [100, 200, 50, 200]):
+            row = daily(symbol, day, price, 500)
+            row.update(volume=Decimal(volume), amount=Decimal(volume * price * 10))
+            split_rows.append(row)
+        w2 = Warehouse(self.directory).writer()
+        w2.put_rows("daily/SHFE/2026-01", "daily", split_rows, days=[d.isoformat() for d in days])
+        v2 = w2.commit().identity
+        split_cfg = replace(
+            self.config((symbol,), strategy="split_exit.SplitExit", params={}, end_day=days[-1].isoformat(),
+                        dataset_version=v2, slippage_ticks=1),
+            max_order_lots=Decimal("5"),
+        )
+        backtest.run(self.directory, "split-exit-boundary", split_cfg)
+        split_diag = Runs(self.directory).record("split-exit-boundary")["data"]["diagnostics"]["capacity"]
+        self.assertEqual(split_diag["unfilled_close_orders"], 1)
+
 
     def test_warmup_reads_recent_bars_of_explicit_contracts(self):
         writer = Warehouse(self.directory).writer()
@@ -2786,6 +2812,18 @@ class BacktestSweeps(BacktestCase):
                     self.assertLess(r.last_day, DAYS[20].isoformat())
                     self.assertLess(service.runs.table(r.id, "settlements")["trading_day"][-1], DAYS[20])
                     self.assertFalse(r.settings.holdout_day)
+                # Cancelling a queued capacity curve before any scenario starts leaves no orphan link or source copy.
+                with patch.object(service, "start_waiting", new_callable=AsyncMock):
+                    queued = await service.reply(Request(start_sweep={
+                        "id": "aborted-cap", "processes": 1, "slippage_ticks": [1],
+                        "capacity_curve": {"run_id": "split"},
+                    }))
+                    self.assertFalse(queued.HasField("error"), queued.error.message)
+                cancelled = await service.reply(Request(cancel_sweep={"id": "aborted-cap"}))
+                self.assertFalse(cancelled.HasField("error"), cancelled.error.message)
+                self.assertNotIn("aborted-cap",
+                                 list((await service.reply(Request(get_run={"id": "split"}))).get_run.capacity_sweep_ids))
+                self.assertFalse(list((self.directory / "sources").glob("sweep-aborted-cap-*")))
         asyncio.run(exercise())
 
     def test_get_activity_tracks_active_sweeps_and_session_recent_tasks(self):

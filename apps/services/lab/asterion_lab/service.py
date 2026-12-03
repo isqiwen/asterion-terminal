@@ -160,11 +160,14 @@ class Service:
             kind = "stress"
         elif call == "start_sweep":
             parsed = sweeps.validate_sweep(job, self.waiting)
-            kind = "stress" if job.slippage_ticks else "sweep"
+            kind = "sweep"
             cost = (
                 parsed["max_trials"]
                 or len(job.strategies)
-                or len(parsed["symbol_items"]) * math.prod(parsed["axis_lengths"])
+                or len(parsed["symbol_items"])
+                * len(parsed["slippage_items"])
+                * len(parsed["flow_items"])
+                * math.prod(parsed["axis_lengths"])
             )
         if not IDENTITY.fullmatch(job.id) or self.task_id_active(job.id) or self.has_research_artifact(kind, job.id):
             raise ValueError("research artifact id is invalid or already used")
@@ -1368,7 +1371,8 @@ class Service:
         await self.start_waiting()
 
     async def on_cancel_sweep(self, request, _):
-        members = {row["id"] for row in await self.read(self.runs.sweep, request.id)}
+        rows = await self.read(self.runs.sweep, request.id)
+        members = {row["id"] for row in rows}
         members.add(f"{request.id}-rolling")
         self.waiting = collections.deque(item for item in self.waiting if item[0] != request.id)
         self.bayes.pop(request.id, None)
@@ -1387,6 +1391,9 @@ class Service:
                     info["state"] = "interrupted"
                 info["finished_ms"] = int(time.time() * 1000)
                 self._record_recent(info)
+            if not any(row["state"] for row in rows) and not (meta and meta.get("session_id")):
+                await asyncio.to_thread(self.runs.delete, list(members))
+                await asyncio.to_thread(self.remove_sources, f"sweep-{request.id}")
 
     async def on_get_sweep(self, request, reply):
         was_active = request.id in self.activity
@@ -1693,12 +1700,17 @@ class Service:
         async with self.admission:
             row = await self.read(self.runs.get, request.id)
             if row is None:
-                raise ValueError(f"no run {request.id}")
-            sweep = row["sweep"]
-            members = [request.id]
-            if sweep:
+                if request.id not in await self.read(self.runs.sweep_ids):
+                    raise ValueError(f"no run {request.id}")
+                sweep = request.id
                 members = [item["id"] for item in await self.read(self.runs.sweep, sweep)]
                 members.append(f"{sweep}-rolling")
+            else:
+                sweep = row["sweep"]
+                members = [request.id]
+                if sweep:
+                    members = [item["id"] for item in await self.read(self.runs.sweep, sweep)]
+                    members.append(f"{sweep}-rolling")
             if set(members) & set(self.backtests) or (
                 sweep
                 and (
@@ -1708,10 +1720,15 @@ class Service:
                 )
             ):
                 raise ValueError("a running or waiting run cannot be deleted")
-            if ledger := self._open_ledger():
-                ledger.discard_evidence(members, "run")
+            try:
+                ledger = self._open_ledger()
+            except OutdatedResearchLedger as error:
+                self.log.write("warning", MODULE, "ledger.unavailable", message=str(error))
+                ledger = None
+            if ledger:
+                await self.read(ledger.discard_evidence, members, "run")
                 if sweep:
-                    ledger.discard_evidence([sweep], "sweep")
+                    await self.read(ledger.discard_evidence, [sweep], "sweep")
             await asyncio.to_thread(self.runs.delete, members)
             await asyncio.to_thread(
                 self.remove_sources,
@@ -1731,8 +1748,13 @@ class Service:
             path = self.factor_path(request.id)
             if not IDENTITY.fullmatch(request.id) or not path.exists():
                 raise ValueError(f"no factor result {request.id}")
-            if ledger := self._open_ledger():
-                ledger.discard_evidence([request.id], "factor")
+            try:
+                ledger = self._open_ledger()
+            except OutdatedResearchLedger as error:
+                self.log.write("warning", MODULE, "ledger.unavailable", message=str(error))
+                ledger = None
+            if ledger:
+                await self.read(ledger.discard_evidence, [request.id], "factor")
             path.unlink()
             await asyncio.to_thread(self.remove_sources, f"factor-{request.id}")
             self.recent_tasks = collections.deque(
@@ -1961,7 +1983,7 @@ class Service:
         if request.cancel_trials:
             async with self.admission:
                 owned = {key for key, task in self.activity.items() if task.get("session_id") == request.session_id}
-                sweeps = {key for key in owned if self.activity[key]["kind"] in ("sweep", "slippage", "batch")}
+                sweeps = {key for key in owned if self.activity[key]["kind"] in ("sweep", "slippage", "batch", "capacity")}
                 members = owned | {key for key, owner in self.run_task.items() if owner in sweeps}
                 recording = [self.recording[key] for key in members if key in self.recording]
                 workers = [

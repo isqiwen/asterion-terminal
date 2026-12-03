@@ -582,8 +582,13 @@ def reconcile_records(
     now = datetime.datetime.now(BEIJING)
     # An account snapshot during an open session is not its closing balance.
     close_minute = max(
-        end for symbol in symbols
-        for start, end in asterion_engine.trading_sessions(*symbol.split("/")[:2]) if start < 18 * 60
+        (
+            end
+            for symbol in symbols
+            for start, end in asterion_engine.trading_sessions(*symbol.split("/")[:2])
+            if start < 18 * 60
+        ),
+        default=15 * 60,
     )
     closed_through = now.date()
     if now.hour * 60 + now.minute < close_minute:
@@ -842,6 +847,26 @@ def reconcile_rpc(lab_directory: Path, request, *, dataset=None, **tolerances) -
             ],
         })
     deposit = reconcile_live.wire_decimal(request.deposit) if request.HasField("deposit") else None
+    strategy_orders_raw = []
+    for o in request.strategy_orders:
+        side = reconcile_live.SIDE_NAMES.get(o.side)
+        offset = reconcile_live.OFFSET_NAMES.get(o.offset)
+        qty = reconcile_live.wire_decimal(o.lots)
+        filled = reconcile_live.wire_decimal(o.filled_lots) if o.HasField("filled_lots") else None
+        if not side or not offset or qty is None or qty <= 0:
+            raise ValueError(f"incomplete Trading order {o.reference.order_id} on {o.trading_day}")
+        strategy_orders_raw.append({
+            "order_id": o.reference.order_id,
+            "trading_day": o.trading_day,
+            "venue": o.instrument.exchange,
+            "symbol": o.instrument.symbol,
+            "side": side,
+            "offset": offset,
+            "target_sequence": o.target_sequence if o.HasField("target_sequence") else None,
+            "leg": o.leg if o.HasField("leg") else None,
+            "quantity": qty,
+            "reported_filled": filled,
+        })
     return reconcile_records(
         lab_directory,
         instance=request.instance,
@@ -849,12 +874,7 @@ def reconcile_rpc(lab_directory: Path, request, *, dataset=None, **tolerances) -
         recorded_raw=recorded_raw,
         live_fills_raw=live_fills_raw,
         publication=request.publication,
-        strategy_orders=[{"order_id": o.reference.order_id, "trading_day": o.trading_day,
-                          "venue": o.instrument.exchange, "symbol": o.instrument.symbol,
-                          "side": reconcile_live.SIDE_NAMES[o.side], "offset": reconcile_live.OFFSET_NAMES[o.offset],
-                          "target_sequence": o.target_sequence, "leg": o.leg,
-                          "quantity": reconcile_live.wire_decimal(o.lots),
-                          "reported_filled": reconcile_live.wire_decimal(o.filled_lots)} for o in request.strategy_orders],
+        strategy_orders=strategy_orders_raw,
         initial_positions_raw=initial_positions_raw,
         opening_account=reconcile_live.decode_day_close(request.opening_account),
         account_id=request.account_id,

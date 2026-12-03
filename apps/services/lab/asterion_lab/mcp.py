@@ -261,13 +261,13 @@ def _build_backtest(args: dict, repository: Path, run_id: str) -> Backtest:
         symbols=symbols,
         first_day=str(args["first_day"]),
         last_day=str(args["last_day"]),
-        period=_parse_period(args.get("period", "day")),
-        slippage_ticks=int(args.get("slippage_ticks", 1)),
-        competing_flow_multiple=args.get("competing_flow_multiple", 0),
-        periods_per_year=float(args.get("periods_per_year", 252)),
-        zero_risk_free_rate=bool(args.get("zero_risk_free_rate", True)),
+        period=_parse_period(args.get("period") or "day"),
+        slippage_ticks=int(args["slippage_ticks"]) if args.get("slippage_ticks") is not None else 1,
+        competing_flow_multiple=int(args.get("competing_flow_multiple") or 0),
+        periods_per_year=float(args["periods_per_year"]) if args.get("periods_per_year") is not None else 252.0,
+        zero_risk_free_rate=True if args.get("zero_risk_free_rate") is None else bool(args["zero_risk_free_rate"]),
         holdout_day=str(args.get("holdout_day") or ""),
-        max_daily_cancels_per_contract=int(args.get("max_daily_cancels_per_contract", 0)),
+        max_daily_cancels_per_contract=int(args.get("max_daily_cancels_per_contract") or 0),
     )
     write_parameters(bt.params, dict(args.get("params") or {}))
     _set_decimal(bt.deposit, args.get("deposit", "1000000"))
@@ -729,6 +729,9 @@ _READ_ONLY_TOOLS = frozenset(
 )
 
 
+_DESTRUCTIVE_TOOLS = frozenset({"lab_save_source", "lab_red_team_audit"})
+
+
 def _with_annotations(tool: dict) -> dict:
     if "annotations" in tool:
         return tool
@@ -736,7 +739,7 @@ def _with_annotations(tool: dict) -> dict:
         **tool,
         "annotations": {
             "readOnlyHint": tool.get("name") in _READ_ONLY_TOOLS,
-            "destructiveHint": False,
+            "destructiveHint": tool.get("name") in _DESTRUCTIVE_TOOLS,
             "openWorldHint": False,
         },
     }
@@ -935,6 +938,10 @@ class LabMCPServer:
 
     async def scoped_args(self, name, args):
         sid = self.session_id
+        if name == "ledger_search_graveyard":
+            if args.get("session_id") not in (None, "", sid):
+                raise ValueError("this runner is bound to its research session")
+            return args
         if args.get("session_id", sid) != sid or name == "ledger_create_session":
             raise ValueError("this runner is bound to its research session")
         if (
@@ -951,8 +958,6 @@ class LabMCPServer:
                 summary = (await self.client.call(Request(get_run_summary={"id": identity}))).get_run_summary
                 if not any((k, summary.sweep_id) in ids for k in ("sweep", "stress")):
                     raise ValueError("run is outside this research session")
-        if name == "ledger_search_graveyard":
-            return args
         if name == "lab_dataset_info":
             args = {**args, "dataset_version": self.ledger.get_session_summary(sid)["dataset_version"]}
         return {**args, "session_id": sid}
@@ -1192,11 +1197,17 @@ class LabMCPServer:
             session_id = str(args.get("session_id") or "").strip()
             hypothesis_id = str(args.get("hypothesis_id") or "").strip()
             if name == "lab_capacity_curve":
-                sweep = Sweep(id=sweep_id, processes=args.get("processes", 0), slippage_ticks=args.get("slippage_ticks", []))
-                sweep.capacity_curve.run_id = args["run_id"]
-                sweep.capacity_curve.competing_flow_multiples.extend(args.get("competing_flow_multiples", []))
-                for deposit in args.get("deposits", []):
-                    sweep.capacity_curve.deposits.add(text=deposit)
+                sweep = Sweep(
+                    id=sweep_id,
+                    processes=int(args.get("processes") or 0),
+                    slippage_ticks=[int(t) for t in (args.get("slippage_ticks") or [])],
+                )
+                sweep.capacity_curve.run_id = str(args["run_id"])
+                sweep.capacity_curve.competing_flow_multiples.extend(
+                    int(m) for m in (args.get("competing_flow_multiples") or [])
+                )
+                for deposit in args.get("deposits") or []:
+                    sweep.capacity_curve.deposits.add(text=str(deposit))
             else:
                 sweep = self.build_sweep(args, sweep_id)
             await self.submit_trial(args, Request(start_sweep=sweep))
@@ -1409,7 +1420,7 @@ class LabMCPServer:
                 hypothesis_id=str(args["hypothesis_id"]),
                 run_id=str(args["run_id"]),
                 sweep_id=str(args.get("sweep_id") or ""),
-                seat=str(args.get("seat") or "red-team"),
+                seat=str(args.get("seat") or "redteam"),
             )
 
         raise ValueError(f"unknown tool: {name}")

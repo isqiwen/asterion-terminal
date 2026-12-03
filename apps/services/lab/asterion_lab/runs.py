@@ -287,6 +287,7 @@ class Runs:
     def capacity_sweeps(self, source: str, started_ns: int) -> list:
         return [row[0] for row in self.index.execute(
             "select distinct s.sweep from capacity_scenarios c join sweeps s on s.run = c.run "
+            "join runs r on r.id = s.run "
             "where c.source_run = ? and c.source_started_ns = ? order by s.sweep", (source, started_ns))]
 
     def append_sweep(self, sweep: str, offset: int, runs: list):

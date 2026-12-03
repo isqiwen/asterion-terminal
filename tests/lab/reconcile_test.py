@@ -1405,6 +1405,28 @@ class ReconcileTest(unittest.TestCase):
         self.assertFalse(report_bad["ok"])
         self.assertIn("member_long", report_bad["bar_diffs"][0]["fields"])
 
+    def test_reconcile_rpc_validates_orders_and_statement_json(self):
+        from asterion.common_pb2 import Offset, Side
+        from asterion.lab_pb2 import ReconcileLive
+        from asterion.trading_pb2 import OrderReceipt
+        from asterion_lab import reconcile_statement
+
+        # Unspecified side/offset/lots on strategy_orders raises ValueError rather than KeyError.
+        bad_req = ReconcileLive(
+            strategy_orders=[OrderReceipt(trading_day="2026-01-05", side=Side.SIDE_UNSPECIFIED,
+                                          offset=Offset.OFFSET_OPEN, lots=_wdec("1"))]
+        )
+        with self.assertRaises(ValueError):
+            reconcile.reconcile_rpc(self.lab_dir, bad_req)
+
+        # Malformed external settlement statement JSON raises ValueError instead of TypeError/KeyError.
+        for payload in (b"[]", b'{"account_id": "a"}', b'{"account_id": "a", "days": [{}]}',
+                        b'{"account_id": "a", "days": [{"trading_day": "2026-01-05", "fills": "bad"}]}'):
+            with self.assertRaises(ValueError):
+                reconcile_statement.compare(
+                    payload, "a", {"2026-01-05"}, {}, [], Decimal("0.01"), "2026-01-05", "2026-01-05"
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

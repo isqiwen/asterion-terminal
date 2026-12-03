@@ -281,6 +281,7 @@ def compute(
     series: list[list[tuple[str, int]]] | None = None,
     trials: dict | None = None,
     uses_pit_fundamentals: bool = False,
+    unfilled_closes: int | None = None,
 ) -> dict:
     """Compute symbol/sector/direction attribution, trade quality, cost and exposure diagnostics."""
     from asterion_engine import paper_bar_capacity
@@ -652,14 +653,15 @@ def compute(
 
     exec_bars = dict(filled_by_bar)
     orders_df = run_tables.get("orders")
-    unfilled_exits = 0
+    unfilled_exits = int(unfilled_closes) if unfilled_closes is not None else 0
     if orders_df is not None and "state" in orders_df.columns and "time_ns" in orders_df.columns:
         for row in orders_df.iter_rows(named=True):
             if row["state"] != "cancelled" or row.get("time_ns") is None:
                 continue
             # Orders and fills carry the matching bar's timestamp, including a cancelled remainder.
             exec_bars.setdefault((row["contract"], int(row["time_ns"])), 0)
-            unfilled_exits += row["offset"] != "open"
+            if unfilled_closes is None:
+                unfilled_exits += row["offset"] != "open"
     cap_hits = n_exec = 0
     first_clipped = None
     participations: list[float] = []
