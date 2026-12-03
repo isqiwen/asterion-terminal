@@ -51,18 +51,25 @@ class MCPTest(unittest.TestCase):
         _git(self.repo, "commit", "-m", "initial")
 
         warehouse(self.lab_dir)
+        self.runner = asyncio.Runner()
+        self.addCleanup(self.runner.close)
         self.service = Service("lab", self.lab_dir, ProcessLog("mcp_test", self.lab_home))
         self.service.initialized = True
         self.client = LabClient(self.root, repository=self.repo, service=self.service)
         self.server = LabMCPServer(self.client)
 
     def tearDown(self):
+        async def finish_workers():
+            self.service.stop_workers()
+            await asyncio.gather(*self.service.recording.values())
+
+        self.runner.run(finish_workers())
         self.server.close()
         self.service.reads.shutdown(wait=True)
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _call(self, name: str, arguments: dict | None = None) -> dict:
-        reply = asyncio.run(
+        reply = self.runner.run(
             self.server.handle_message(
                 {
                     "jsonrpc": "2.0",
@@ -78,18 +85,18 @@ class MCPTest(unittest.TestCase):
         return json.loads(result["content"][0]["text"])
 
     def test_mcp_protocol_handshake_and_error_reporting(self):
-        init = asyncio.run(
+        init = self.runner.run(
             self.server.handle_message({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
         )
         self.assertEqual(init["result"]["protocolVersion"], PROTOCOL_VERSION)
         self.assertIn("tools", init["result"]["capabilities"])
 
-        notif = asyncio.run(
+        notif = self.runner.run(
             self.server.handle_message({"jsonrpc": "2.0", "method": "notifications/initialized"})
         )
         self.assertIsNone(notif)
 
-        tools = asyncio.run(
+        tools = self.runner.run(
             self.server.handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         )
         names = {t["name"] for t in tools["result"]["tools"]}
@@ -97,7 +104,7 @@ class MCPTest(unittest.TestCase):
         self.assertIn("lab_evaluate_factor", names)
         self.assertIn("lab_run_sweep", names)
 
-        bad = asyncio.run(
+        bad = self.runner.run(
             self.server.handle_message(
                 {
                     "jsonrpc": "2.0",
@@ -226,7 +233,7 @@ class MCPTest(unittest.TestCase):
                 await server.wait_closed()
             self.assertFalse(pointer.exists())
 
-        asyncio.run(exercise())
+        self.runner.run(exercise())
 
 
 if __name__ == "__main__":
