@@ -65,6 +65,12 @@ export type DiagnosticsData = {
     avg_participation?: number | null;
     p95_participation?: number | null;
     max_participation?: number | null;
+    competing_flow_multiple?: number;
+    first_clipped_window?: { multiple: number; contract: string; time_ms: number } | null;
+    unfilled_close_orders?: number;
+    breakeven_extra_ticks?: number | null;
+    breakeven_exit_ticks?: number | null;
+    breakeven_alpha_decay?: number | null;
   };
   exposure?: {
     avg_margin_ratio?: number | null;
@@ -549,6 +555,48 @@ export function RunDiagnostics({
           </div>
         )}
       </dl>
+
+      {capacity.competing_flow_multiple != null && (
+        <>
+          <h3>{t("同信号交易拥挤")}</h3>
+          <dl className="lab-kv-strip" aria-label={t("同信号交易拥挤")}>
+            <div>
+              <dt>{t("同信号外部委托倍数")}</dt>
+              <dd>{capacity.competing_flow_multiple}×</dd>
+            </div>
+            <div
+              title={
+                capacity.first_clipped_window
+                  ? `${capacity.first_clipped_window.contract} · ${new Date(capacity.first_clipped_window.time_ms).toLocaleString(getLocale(), { timeZone: "Asia/Shanghai" })}`
+                  : undefined
+              }
+            >
+              <dt>{t("首个已成交窗口受挤的倍数")}</dt>
+              <dd>
+                {capacity.first_clipped_window ? `${capacity.first_clipped_window.multiple}×` : "—"}
+              </dd>
+            </div>
+            <div>
+              <dt>{t("全部成交保本余量（跳）")}</dt>
+              <dd>{metric(capacity.breakeven_extra_ticks ?? undefined, false)}</dd>
+            </div>
+            <div
+              title={t("以实际成交量和月份合约开盘价重算毛利，固定手续费与相对开盘的成交成本。")}
+            >
+              <dt>{t("可承受的开盘毛利衰减")}</dt>
+              <dd>{metric(capacity.breakeven_alpha_decay ?? undefined, true)}</dd>
+            </div>
+            <div>
+              <dt>{t("仅平仓保本余量（跳）")}</dt>
+              <dd>{metric(capacity.breakeven_exit_ticks ?? undefined, false)}</dd>
+            </div>
+            <div>
+              <dt>{t("未完全成交的平仓单")}</dt>
+              <dd>{capacity.unfilled_close_orders}</dd>
+            </div>
+          </dl>
+        </>
+      )}
 
       {significance && (
         <>

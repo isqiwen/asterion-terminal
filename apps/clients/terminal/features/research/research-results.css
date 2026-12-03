@@ -314,6 +314,15 @@ button.lab-heatmap-cell:enabled:not([aria-disabled="true"]):is(:hover, :focus-vi
 .lab-rename input {
   width: 260px;
 }
+.lab-stress-action,
+.lab-stress-action label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.lab-stress-action input {
+  width: 7ch;
+}
 .lab-report-tabs {
   margin-top: var(--space-2);
 }

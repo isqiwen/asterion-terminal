@@ -248,7 +248,7 @@ base = {
     "seat": "builder-1",
 }
 bt = call("lab_run_backtest", base | {"id": "bt-e2e-auto-1"})
-call("lab_run_sweep", base | {"id": "cost-e2e-auto", "stress_slippage_ticks": [1, 2]})
+call("lab_run_sweep", base | {"id": "cost-e2e-auto", "stress_slippage_ticks": [1, 2], "competing_flow_multiple": 1})
 assert bt["state"] == "succeeded", bt
 audit = call("lab_red_team_audit", {
     "session_id": "rs-e2e-1", "hypothesis_id": "H-e2e-1", "run_id": "bt-e2e-auto-1",

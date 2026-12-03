@@ -12,7 +12,6 @@ import { notify } from "../../src/host/notifications";
 import { useLabActiveReport } from "../../src/host/lab";
 import { type MessageValues, translate, listSeparator } from "../../src/i18n";
 import { dataGapParams, parseDataGap } from "./data-gap";
-import { SLIPPAGE_STRESS_TICKS } from "./research-analytics";
 import {
   defaultProcesses,
   defaultText,
@@ -26,7 +25,7 @@ import {
   savedForm,
   scopeOf,
   slippageKey,
-  slippageStressBase,
+  stressFromRun,
   type RunForm,
 } from "./research-lab";
 import { symbolsOf } from "./research-storage";
@@ -45,7 +44,7 @@ import {
 } from "./LabParts";
 import { metric, runTones, signed, states } from "./result-parts";
 import { RunResult } from "./RunResult";
-import { RunScope, useRunConditions } from "./RunScope";
+import { RunScope, StressAction, useRunConditions } from "./RunScope";
 import { strategyResult, StrategyLibrary, useStrategyBatch } from "./StrategyLibrary";
 import { SweepResult } from "./SweepResult";
 import { datePlaceholders, useStoredCatalog } from "./SymbolPicker";
@@ -398,17 +397,15 @@ export function StrategyLab(context: TerminalContext) {
     });
     setBusy(false);
   };
-  const startSlippageStress = (runId: string) =>
+  const startSlippageStress = (runId: string, multiple: number) =>
     void reportActed.attempt(async () => {
       const detail = await lab({ case: "getRun", value: { id: runId } });
       const sweepId = identity(detail.summary?.strategy || "stress", "slip");
-      const base = slippageStressBase(detail, repository);
       await lab({
         case: "startSweep",
         value: {
           id: sweepId,
-          base,
-          slippageTicks: [...SLIPPAGE_STRESS_TICKS],
+          ...stressFromRun(detail, multiple),
           processes: Number(form.processes) || readPreferences().labProcesses,
         },
       });
@@ -676,13 +673,11 @@ export function StrategyLab(context: TerminalContext) {
                 >
                   {t(pinnedId === shownReport.id ? "取消基准" : "设为基准")}
                 </button>
-                <button
-                  type="button"
-                  className="lab-link"
-                  onClick={() => startSlippageStress(shownReport.id)}
-                >
-                  {t("滑点压力测试")}
-                </button>
+                <StressAction
+                  key={shownReport.id}
+                  initial={activeRun?.settings?.competingFlowMultiple}
+                  run={multiple => startSlippageStress(shownReport.id, multiple)}
+                />
                 <button
                   type="button"
                   onClick={() =>

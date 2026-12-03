@@ -420,6 +420,8 @@ message Backtest {
   uint32 max_daily_cancels_per_contract = 23;
   string dataset_version = 24;
   ResearchTrial research = 25;
+  // External same-signal order quantity relative to ours in the same execution bar.
+  uint32 competing_flow_multiple = 26;
 }
 
 message ResearchTrial {
@@ -489,6 +491,7 @@ message RunSettings {
   common.Decimal margin_multiplier = 12;
   common.Decimal max_price_deviation = 13;
   uint32 max_daily_cancels_per_contract = 14;
+  uint32 competing_flow_multiple = 15;
 }
 
 message RunSummary {
@@ -575,7 +578,7 @@ message Sweep {
   repeated string symbols = 6;
   // A batch: these strategies on the base's settings, one data version and source.
   repeated SweepStrategy strategies = 7;
-  // A slippage stress test: one base run across distinct tick levels.
+  // At positive competing flow, pair each tick level with a zero-flow control.
   repeated uint32 slippage_ticks = 8;
   // Parameter search mode: "" or "grid", "lhs" (Latin Hypercube), or "bayes" (GP Expected Improvement).
   string search_mode = 9;
@@ -583,6 +586,13 @@ message Sweep {
   uint32 max_trials = 10;
   // Deterministic RNG seed for "lhs" / "bayes" search (0 uses default).
   uint32 seed = 11;
+  // Reuse a completed run's frozen data, source and settings instead of supplying base.
+  FrozenStress frozen_stress = 12;
+}
+
+message FrozenStress {
+  string run_id = 1;
+  uint32 competing_flow_multiple = 2;
 }
 
 message SweepStrategy {
@@ -853,6 +863,7 @@ message ResearchPlan {
   string final_day = 3;
   string period = 4;
   uint32 primary_horizon = 5;
+  uint32 competing_flow_multiple = 6;
 }
 
 message ResearchEvent {

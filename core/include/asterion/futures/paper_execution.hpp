@@ -32,6 +32,8 @@ private:
 
 // Fraction of each bar's volume available to all simulated orders together.
 inline const Decimal paper_bar_participation = Decimal::parse("0.1");
+Decimal
+paper_bar_capacity(Decimal volume, Decimal increment, std::uint32_t competing_flow_multiple);
 
 // One contract of a replayed portfolio: its terms and its ascending bars.
 struct ContractBars
@@ -50,6 +52,7 @@ struct ContractBars
     unsigned slippage_ticks = 0;
     // Optional daily price limits, strictly ascending by trading_day.
     std::vector<DayPriceLimits> price_limits;
+    std::uint32_t competing_flow_multiple = 0;
 };
 
 // Historical bar replay of a futures portfolio. The contracts' bars form one

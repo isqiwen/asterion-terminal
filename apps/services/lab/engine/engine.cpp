@@ -109,6 +109,8 @@ ContractBars contract_of(const py::dict& item, std::vector<DaySettlement>& days)
         contract.price_increment_changes.push_back(
             {change[py::int_(0)].cast<std::string>(), raw(change[py::int_(1)])});
     contract.slippage_ticks = item["slippage_ticks"].cast<unsigned>();
+    if (item.contains("competing_flow_multiple"))
+        contract.competing_flow_multiple = item["competing_flow_multiple"].cast<std::uint32_t>();
     if (item.contains("price_limits")) {
         for (const auto& entry : item["price_limits"].cast<py::list>()) {
             const auto row = entry.cast<py::tuple>();
@@ -1047,6 +1049,15 @@ PYBIND11_MODULE(asterion_engine, module)
 {
     using asterion::Engine;
     module.doc() = "core's backtest Replay; amounts are raw eight-place decimals";
+    module.def(
+        "paper_bar_capacity",
+        [](std::int64_t volume, std::int64_t increment, std::uint32_t competing) {
+            return asterion::paper_bar_capacity(
+                asterion::Decimal::from_raw(volume),
+                asterion::Decimal::from_raw(increment),
+                competing)
+                .raw();
+        });
     module.def("trading_sessions", [](const std::string& venue, const std::string& product) {
         return asterion::trading_sessions({venue, product});
     });

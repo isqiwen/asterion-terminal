@@ -39,7 +39,7 @@ import {
   saveConditions,
   savedForm,
   scopeOf,
-  slippageStressBase,
+  stressFromRun,
 } from "./research-lab";
 import { formatRunSummaryMarkdown } from "./research-markdown";
 import { readAnnotations, saveAnnotation } from "./research-storage";
@@ -238,7 +238,7 @@ test("formFromRun restores strategy, parameters, period, limits and validation f
         end_day: "2026-02-13",
         bars: { period: "15m" },
       },
-      costs: { deposit: "500000", slippage_ticks: 2 },
+      costs: { deposit: "500000", slippage_ticks: 2, competing_flow_multiple: 10 },
       risk: {
         max_order_lots: "4",
         max_contract_lots: "0",
@@ -262,6 +262,7 @@ test("formFromRun restores strategy, parameters, period, limits and validation f
       params: { fast: "5", slow: "20" },
       deposit: "500000",
       slippage: "2",
+      competingFlow: "10",
       maxOrderLots: "4",
       maxContractLots: "",
       maxGrossLots: "12",
@@ -308,6 +309,9 @@ test("a run is on the settings when every measured value agrees", () => {
   expect(onScope(form, measured(), "YYYY-MM-DD", "YYYY-MM-DD")).toBe(true);
   expect(onScope(form, measured(), "2024-01-03", "2026-02-13")).toBe(false);
   expect(onScope(form, measured({ slippageTicks: 2 }), "2024-01-02", "2026-02-13")).toBe(false);
+  expect(onScope(form, measured({ competingFlowMultiple: 1 }), "2024-01-02", "2026-02-13")).toBe(
+    false,
+  );
   expect(onScope(form, measured({ holdoutDay: "2025-01-02" }), "2024-01-02", "2026-02-13")).toBe(
     false,
   );
@@ -437,7 +441,7 @@ test("slippage stress cannot discard a rolling account's candidate schedule", ()
       statistics: { rolling: { training_days: 30, validation_days: 10 } },
     }),
   });
-  expect(() => slippageStressBase(detail, "/research")).toThrow("滑点压力测试需要选择单次候选回测");
+  expect(() => stressFromRun(detail, 1)).toThrow("滑点压力测试需要选择单次候选回测");
 });
 
 test("portfolio comparisons include the first day's return from the opening capital", () => {

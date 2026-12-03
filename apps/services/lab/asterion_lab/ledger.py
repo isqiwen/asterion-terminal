@@ -131,6 +131,10 @@ class ResearchLedger:
                 first_day text not null, development_end text not null, final_day text not null,
                 period text not null, primary_horizon integer not null
             );
+            create table if not exists research_crowding (
+                hypothesis_id text primary key references research_plans(hypothesis_id) on delete cascade,
+                multiple integer not null
+            );
             create table if not exists research_trials (
                 id text primary key, hypothesis_id text not null references hypotheses(id) on delete cascade,
                 kind text not null, cost integer not null, state text not null default 'pending'
@@ -358,7 +362,8 @@ class ResearchLedger:
 
     def study_plan(self, hypothesis_id):
         row = self.db.execute(
-            "select * from research_plans where hypothesis_id = ?", (hypothesis_id,)
+            "select p.*, coalesce(c.multiple, 1) as competing_flow_multiple from research_plans p "
+            "left join research_crowding c using(hypothesis_id) where p.hypothesis_id = ?", (hypothesis_id,)
         ).fetchone()
         return dict(row) if row else None
 
@@ -640,6 +645,9 @@ class ResearchLedger:
                 ):
                     raise ValueError("invalid registered bar period or primary horizon")
                 values = (hid, first, dev, end, period, horizon)
+                flow = plan.get("competing_flow_multiple", 1)
+                if type(flow) is not int or not 1 <= flow <= 0xFFFFFFFF:
+                    raise ValueError("registered competing_flow_multiple must be a positive uint32")
                 current = self.study_plan(hid)
                 if (
                     current
@@ -649,14 +657,17 @@ class ResearchLedger:
                         current["final_day"],
                         current["period"],
                         current["primary_horizon"],
+                        current["competing_flow_multiple"],
                     )
-                    != values[1:]
+                    != (*values[1:], flow)
                 ):
                     raise ValueError("a registered plan is immutable; register a new hypothesis")
                 if not current:
                     if begin:
                         self.check_unused_holdout(self.get_session_summary(session_id)["dataset_version"], begin, end)
                     self.db.execute("insert into research_plans values (?, ?, ?, ?, ?, ?)", values)
+                    if flow > 1:
+                        self.db.execute("insert into research_crowding values (?, ?)", (hid, flow))
             self.db.execute("update sessions set updated_ms = ? where id = ?", (now, session_id))
         return self.get_hypothesis(hid)
 

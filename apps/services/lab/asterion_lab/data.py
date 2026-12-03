@@ -994,6 +994,7 @@ def contract_input(
         costs=costs,
         increments=changes,
         slippage_ticks=config.slippage_ticks,
+        competing_flow_multiple=config.competing_flow_multiple,
         price_limits=price_limits,
         bars_columns=bars_columns,
         settlements=settlements,

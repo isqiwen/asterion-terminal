@@ -16,7 +16,7 @@ from asterion.lab_pb2 import Request, RunState
 from asterion_lab import statistics as lab_stats
 from asterion_lab.client import LabClient
 from asterion_lab.ledger import ResearchLedger
-from asterion_lab.runs import SLIPPAGE_STRESS
+from asterion_lab.runs import COMPETING_FLOW, SLIPPAGE_STRESS
 
 _FORBIDDEN_IMPORTS = frozenset(
     {
@@ -358,7 +358,8 @@ async def _frozen_files(client, run_id):
 
 async def _stress_matches(client, run, base, candidate_files):
     def settings(s):
-        return {f.name: v for f, v in s.settings.ListFields() if f.name != "slippage_ticks"}
+        return {f.name: v for f, v in s.settings.ListFields()
+                if f.name not in ("slippage_ticks", "competing_flow_multiple")}
 
     same = (
         run.strategy == base.strategy
@@ -470,12 +471,12 @@ async def red_team_audit(
                        "detail": "CSCV on common development days" if pbo else "insufficient comparable samples"})
 
     # 3. Net profitability & slippage survival
-    costs = diagnostics.get("costs") if isinstance(diagnostics.get("costs"), dict) else {}
-    gross_pnl = float(costs.get("gross_pnl") or 0.0)
-    net_pnl = float(costs.get("net_pnl") or 0.0)
-    total_cost = float(costs.get("fees") or 0.0) + float(costs.get("estimated_slippage") or 0.0)
-    cost_drag = (total_cost / gross_pnl) if gross_pnl > 0.0 else None
-    ok_net = net_pnl > 0.0 and (cost_drag is None or cost_drag < 0.70)
+    costs = diagnostics.get("costs", {})
+    base_capacity = diagnostics.get("capacity", {})
+    gross_pnl = base_capacity.get("gross_pnl_at_open", (costs.get("gross_pnl") or 0) + (costs.get("estimated_slippage") or 0))
+    net_pnl = float(Decimal(detail.days[-1].equity.text) - Decimal(record["costs"]["deposit"])) if detail.days else 0.0
+    cost_drag = 1 - net_pnl / gross_pnl if gross_pnl and gross_pnl > 0 else None
+    ok_net = net_pnl > 0 and cost_drag is not None and cost_drag < 0.70
     if not ok_net:
         add_tag("cost_killed")
     checks.append(
@@ -483,32 +484,58 @@ async def red_team_audit(
             "name": "net_cost_survival",
             "passed": ok_net,
             "value": cost_drag,
+            "benchmark": "contract_bar_open" if "gross_pnl_at_open" in base_capacity else "estimated_slippage",
             "detail": (
                 f"net_pnl={net_pnl:.2f}, cost_drag={cost_drag:.1%}"
                 if cost_drag is not None
-                else f"net_pnl={net_pnl:.2f}, gross_pnl={gross_pnl:.2f}"
+                else f"net_pnl={net_pnl:.2f}, gross_pnl_at_open={gross_pnl}"
             ),
         }
     )
 
-    eligible = []
+    controls = {}
+    crowded_runs = []
+    required_flow = hyp["plan"]["competing_flow_multiple"]
+    required_ticks = max(2, base.settings.slippage_ticks)
     if sweep_id:
         stress = (await client.call(Request(get_sweep={"id": sweep_id}))).get_sweep
         if stress.active:
             raise ValueError("slippage stress is still running")
         for member in stress.runs:
-            if member.params[SLIPPAGE_STRESS].integer >= 2:
-                if member.state != RunState.RUN_STATE_SUCCEEDED:
-                    eligible.append(False)
-                    continue
-                run = (await client.call(Request(get_run_summary={"id": member.id}))).get_run_summary
-                eligible.append(await _stress_matches(client, run, base, candidate_files) and run.metrics.get("total_return", 0) > 0
-                                and run.metrics.get("sharpe", 0) > 0)
-    ok_slip = bool(eligible) and all(eligible)
+            ticks = member.params[SLIPPAGE_STRESS].integer
+            if ticks < required_ticks:
+                continue
+            flow = member.params[COMPETING_FLOW].integer if COMPETING_FLOW in member.params else 0
+            survives = False
+            capacity = {}
+            if member.state == RunState.RUN_STATE_SUCCEEDED:
+                run_detail = await _run_record(client, member.id)
+                run = run_detail.summary
+                matched = (run.settings.slippage_ticks == ticks and run.settings.competing_flow_multiple == flow
+                           and await _stress_matches(client, run, base, candidate_files))
+                survives = matched and run.metrics.get("total_return", 0) > 0 and run.metrics.get("sharpe", 0) > 0
+                capacity = json.loads(run_detail.record)["data"].get("diagnostics", {}).get("capacity", {})
+            if flow == 0:
+                controls[ticks] = survives
+            else:
+                rate = capacity.get("cap_hit_rate")
+                crowded_runs.append({
+                    "run_id": member.id, "multiple": flow, "slippage_ticks": ticks, "cap_hit_rate": rate,
+                    "unfilled_close_orders": capacity.get("unfilled_close_orders"),
+                    "passed": survives and flow == required_flow and rate is not None and rate <= 0.25,
+                })
+    ok_slip = bool(controls) and all(controls.values())
     if not ok_slip:
         add_tag("cost_killed")
     checks.append({"name": "slippage_stress_survival", "passed": ok_slip,
-                   "detail": "matching development run must survive at least two ticks of slippage"})
+                   "threshold": required_ticks})
+    ok_crowding = (base.settings.competing_flow_multiple in (0, required_flow) and bool(crowded_runs)
+                   and {row["slippage_ticks"] for row in crowded_runs} == controls.keys()
+                   and all(row["passed"] for row in crowded_runs))
+    if not ok_crowding:
+        add_tag("crowding_stress")
+    checks.append({"name": "competing_flow_stress", "passed": ok_crowding, "threshold": required_flow,
+                   "candidate_multiple": base.settings.competing_flow_multiple, "runs": crowded_runs})
 
     # 4. Single-year PnL concentration (when spanning >= 2 calendar years)
     year_returns: dict[str, float] = {}
@@ -553,8 +580,7 @@ async def red_team_audit(
         )
 
     # 6. Capacity / 10% participation cap hit rate
-    capacity = diagnostics.get("capacity") if isinstance(diagnostics.get("capacity"), dict) else {}
-    cap_rate = capacity.get("cap_hit_rate")
+    cap_rate = base_capacity.get("cap_hit_rate")
     ok_cap = cap_rate is not None and math.isfinite(cap_rate) and cap_rate <= 0.25
     if not ok_cap:
         add_tag("capacity_hit")

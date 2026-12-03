@@ -17,6 +17,8 @@ import type {
 import type { ParameterValueSchema } from "../../src/generated/asterion/strategy_pb";
 import { type ConditionSet, readConditionSet, sameSymbolList, symbolsOf } from "./research-storage";
 
+import { SLIPPAGE_STRESS_TICKS } from "./research-analytics";
+
 const t = (key: string, values?: MessageValues) =>
   translate("asterion.terminal.research", key, values);
 type ValueInit = MessageInitShape<typeof ParameterValueSchema>;
@@ -46,6 +48,7 @@ export type RunForm = {
   params: Record<string, string>;
   deposit: string;
   slippage: string;
+  competingFlow: string;
   feeMultiplier: string;
   marginMultiplier: string;
   maxOrderLots: string;
@@ -81,6 +84,7 @@ export function defaultForm(): RunForm {
     params: {},
     deposit: "1000000",
     slippage: "1",
+    competingFlow: "0",
     feeMultiplier: "1",
     marginMultiplier: "1",
     maxOrderLots: "100",
@@ -114,6 +118,7 @@ const scopeFields = [
   "minutes",
   "deposit",
   "slippage",
+  "competingFlow",
   "feeMultiplier",
   "marginMultiplier",
   "maxOrderLots",
@@ -196,6 +201,7 @@ export function onScope(form: RunForm, run: RunSummary, begin: string, end: stri
     protocolPeriod(form.minutes === "0" ? "day" : Number(form.minutes)) === run.period &&
     same(form.deposit, settings.deposit) &&
     Number(form.slippage) === settings.slippageTicks &&
+    Number(form.competingFlow) === settings.competingFlowMultiple &&
     Number(form.feeMultiplier || 1) === Number(settings.feeMultiplier?.text || 1) &&
     Number(form.marginMultiplier || 1) === Number(settings.marginMultiplier?.text || 1) &&
     same(form.maxOrderLots, settings.limits?.maxOrderLots) &&
@@ -257,63 +263,14 @@ export const batchKey = "__strategy__";
 export const slippageKey = "__slippage__";
 export const batchStrategy = (run: RunSummary) => parameterText(run.params[batchKey]);
 
-export function slippageStressBase(detail: RunDetail, fallbackRepository: string): RunInit {
-  const rec = JSON.parse(detail.record) as {
-    strategy?: { id?: string; repository?: string };
-    params?: Record<string, unknown>;
-    data?: { symbols?: string[]; begin_day?: string; end_day?: string; bars?: { period?: string } };
-    costs?: {
-      deposit?: string;
-      slippage_ticks?: number;
-      fee_multiplier?: string | number;
-      margin_multiplier?: string | number;
-    };
-    risk?: Record<string, string | number>;
-    statistics?: {
-      annual_periods?: number | null;
-      zero_risk_free?: boolean;
-      holdout_day?: string;
-      rolling?: unknown;
-    };
-  };
-  if (rec.statistics?.rolling) throw new Error(t("滑点压力测试需要选择单次候选回测"));
-  const period = rec.data?.bars?.period ?? "day";
-  const minutes = period === "day" ? 0 : Number(period.replace(/m$/, ""));
-  const params: Record<string, ValueInit> = {};
-  for (const [k, v] of Object.entries(rec.params ?? {})) {
-    if (typeof v === "boolean") params[k] = { value: { case: "flag", value: v } };
-    else if (typeof v === "number" && Number.isInteger(v))
-      params[k] = { value: { case: "integer", value: BigInt(v) } };
-    else if (typeof v === "number") params[k] = { value: { case: "number", value: v } };
-    else if (typeof v === "string") params[k] = { value: { case: "text", value: v } };
-  }
-  const risk = rec.risk ?? {};
+export function stressFromRun(detail: RunDetail, multiple: number) {
+  if (JSON.parse(detail.record).statistics?.rolling)
+    throw new Error(t("滑点压力测试需要选择单次候选回测"));
   return {
-    id: detail.summary?.id ?? "",
-    repository: rec.strategy?.repository || fallbackRepository,
-    strategy: rec.strategy?.id || detail.summary?.strategy || "",
-    params,
-    symbols: rec.data?.symbols ?? detail.summary?.symbols ?? [],
-    firstDay: rec.data?.begin_day ?? detail.summary?.firstDay ?? "",
-    lastDay: rec.data?.end_day ?? detail.summary?.lastDay ?? "",
-    period: protocolPeriod(minutes || "day"),
-    deposit: decimal(String(rec.costs?.deposit ?? "1000000")),
-    slippageTicks: Number(rec.costs?.slippage_ticks ?? 0),
-    feeMultiplier: decimal(String(rec.costs?.fee_multiplier ?? "1")),
-    marginMultiplier: decimal(String(rec.costs?.margin_multiplier ?? "1")),
-    limits: {
-      maxOrderLots: decimal(String(risk.max_order_lots ?? "100")),
-      maxContractLots: decimal(String(risk.max_contract_lots ?? "500")),
-      maxGrossLots: decimal(String(risk.max_gross_lots ?? "2000")),
-      maxWorkingOrders: Number(risk.max_working_orders ?? 64),
-    },
-    maxGrossWeight: decimal(String(risk.max_gross_weight ?? "1")),
-    maxNetWeight: decimal(String(risk.max_net_weight ?? "1")),
-    maxMarginRatio: decimal(String(risk.max_margin_ratio ?? "0")),
-    minRebalanceWeight: decimal(String(risk.min_rebalance_weight ?? "0")),
-    periodsPerYear: Number(rec.statistics?.annual_periods ?? 252),
-    zeroRiskFreeRate: Boolean(rec.statistics?.zero_risk_free ?? true),
-    holdoutDay: rec.statistics?.holdout_day ?? "",
+    frozenStress: { runId: detail.summary!.id, competingFlowMultiple: multiple },
+    slippageTicks: [
+      ...new Set([...SLIPPAGE_STRESS_TICKS, detail.summary!.settings?.slippageTicks ?? 0]),
+    ],
   };
 }
 
@@ -365,6 +322,7 @@ export function formFromRun(detail: RunDetail): { strategy: string; form: RunFor
       params,
       deposit: String(record.costs?.deposit ?? base.deposit),
       slippage: String(record.costs?.slippage_ticks ?? base.slippage),
+      competingFlow: String(record.costs?.competing_flow_multiple ?? 0),
       feeMultiplier: String(record.costs?.fee_multiplier ?? base.feeMultiplier),
       marginMultiplier: String(record.costs?.margin_multiplier ?? base.marginMultiplier),
       maxOrderLots: lots(record.risk?.max_order_lots),
@@ -431,6 +389,7 @@ export function runRequest(
     period: protocolPeriod(form.minutes === "0" ? "day" : Number(form.minutes)),
     deposit: decimal(form.deposit),
     slippageTicks: Number(form.slippage),
+    competingFlowMultiple: Number(form.competingFlow),
     feeMultiplier: form.feeMultiplier.trim() ? decimal(form.feeMultiplier) : decimal("1"),
     marginMultiplier: form.marginMultiplier.trim() ? decimal(form.marginMultiplier) : decimal("1"),
     limits: {

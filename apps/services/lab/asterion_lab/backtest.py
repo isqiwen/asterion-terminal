@@ -108,6 +108,7 @@ class Config:
     source: str = ""
     commit: str = ""
     changes: str = ""
+    competing_flow_multiple: int = 0
 
 
 def rolls(contracts: list) -> dict:
@@ -521,6 +522,7 @@ def costs_record(config: Config) -> dict:
         "fee_multiplier": format(config.fee_multiplier.normalize(), "f"),
         "margin_multiplier": format(config.margin_multiplier.normalize(), "f"),
         "slippage_ticks": config.slippage_ticks,
+        "competing_flow_multiple": config.competing_flow_multiple,
         "deposit": str(config.deposit),
     }
 
@@ -711,9 +713,11 @@ def run(directory: Path, identity: str, config: Config, started=lambda: None, *,
         )
         if cache is not None and cache.get("prep_key") == prep_key:
             cached_contracts, series, first = cache["prepared"]
-            if cached_contracts and cached_contracts[0]["slippage_ticks"] != config.slippage_ticks:
+            if cached_contracts and (cached_contracts[0]["slippage_ticks"] != config.slippage_ticks
+                    or cached_contracts[0]["competing_flow_multiple"] != config.competing_flow_multiple):
                 contracts = [
-                    ContractEntry(item, slippage_ticks=config.slippage_ticks) for item in cached_contracts
+                    ContractEntry(item, slippage_ticks=config.slippage_ticks,
+                                  competing_flow_multiple=config.competing_flow_multiple) for item in cached_contracts
                 ]
             else:
                 contracts = cached_contracts
@@ -759,7 +763,7 @@ def run(directory: Path, identity: str, config: Config, started=lambda: None, *,
             run_tables,
             tracker.summary() if tracker is not None else None,
             series=series,
-            trials=runs.strategy_trials(config.strategy, config.holdout_day),
+            trials=runs.strategy_trials(config.strategy, identity, config.holdout_day),
             uses_pit_fundamentals=has_pit,
         )
         runs.succeed(
@@ -838,6 +842,7 @@ def config_of(admitted) -> Config:
         deposit=number("deposit", request.deposit.text),
         costs=None,
         slippage_ticks=request.slippage_ticks,
+        competing_flow_multiple=request.competing_flow_multiple,
         max_order_lots=number("max_order_lots", limits.max_order_lots.text),
         max_gross_lots=number("max_gross_lots", limits.max_gross_lots.text),
         max_contract_lots=number("max_contract_lots", limits.max_contract_lots.text),

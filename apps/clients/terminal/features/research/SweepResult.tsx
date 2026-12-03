@@ -41,6 +41,8 @@ export function SweepResult({
   rolling?: () => void;
 }) {
   const names = Object.keys(runs[0]?.params ?? {});
+  const flowKey = "__competing_flow__";
+  const isSlippage = names.includes(slippageKey);
   const hasSymbols = new Set(runs.map(run => run.symbols.join(","))).size > 1;
   const symbolAxis = "__symbol__";
   const formatSymbols = (symbols: readonly string[]) =>
@@ -51,7 +53,11 @@ export function SweepResult({
       })
       .join(listSeparator());
   const [measure, setMeasure] = useState<string>(
-    runs.some(run => "development_sharpe" in run.metrics) ? "development_sharpe" : "sharpe",
+    isSlippage
+      ? "total_return"
+      : runs.some(run => "development_sharpe" in run.metrics)
+        ? "development_sharpe"
+        : "sharpe",
   );
   const [sortBy, setSortBy] = useState<"metric" | "plateau">("metric");
   const [rowAxisChoice, setRowAxisChoice] = useState("");
@@ -82,8 +88,9 @@ export function SweepResult({
         ? t("策略")
         : axis === slippageKey
           ? t("滑点（跳）")
-          : axis;
-  const isSlippage = names.length === 1 && names[0] === slippageKey;
+          : axis === flowKey
+            ? t("同信号外部委托倍数")
+            : axis;
   const pureMultiSymbol = (hasSymbols && names.length === 0) || names[0] === batchKey || isSlippage;
   const hasPlateau = !pureMultiSymbol && !isSlippage && sweptAxes.length >= 1;
 
@@ -186,17 +193,32 @@ export function SweepResult({
   const percent = percentMetric(measure);
   const extraMeasure = !["total_return", "sharpe", "max_drawdown"].includes(measure);
 
-  const slippageSummary = isSlippage
-    ? breakEvenSlippage(
-        runs
-          .filter(run => runState(run.state) === "succeeded")
-          .map(run => ({
-            ticks: Number(parameterText(run.params[slippageKey])),
-            sharpe: run.metrics.sharpe,
-            totalReturn: run.metrics.total_return,
-          })),
-      )
-    : null;
+  const flowOf = (run: RunSummary) => Number(parameterText(run.params[flowKey]));
+  const ticksOf = (run: RunSummary) => Number(parameterText(run.params[slippageKey]));
+  const stressGroups = isSlippage
+    ? [...new Set(runs.map(flowOf))]
+        .sort((a, b) => a - b)
+        .map(flow => {
+          const members = runs
+            .filter(run => flowOf(run) === flow)
+            .sort((a, b) => ticksOf(a) - ticksOf(b));
+          const complete = members.every(
+            run => runState(run.state) === "succeeded" && run.metrics.total_return !== undefined,
+          );
+          return {
+            flow,
+            members,
+            summary: complete
+              ? breakEvenSlippage(
+                  members.map(run => ({
+                    ticks: ticksOf(run),
+                    totalReturn: run.metrics.total_return,
+                  })),
+                )
+              : null,
+          };
+        })
+    : [];
 
   // Parameter sweep overfitting check: Deflated Sharpe Ratio & N-D grid neighbor median around best Sharpe.
   const sweepCheck = (() => {
@@ -245,37 +267,35 @@ export function SweepResult({
 
   return (
     <div className="lab-result">
-      {slippageSummary && (
-        <dl className="lab-figures" aria-label={t("滑点压力测试")}>
+      {stressGroups.map(({ flow, members, summary }) => (
+        <dl key={flow} className="lab-figures" aria-label={t("滑点压力测试")}>
           <div>
-            <dt>{t("盈亏平衡滑点")}</dt>
+            <dt>
+              {names.includes(flowKey)
+                ? t("外部 ×{mult} 的盈亏平衡滑点", { mult: flow })
+                : t("盈亏平衡滑点")}
+            </dt>
             <dd>
-              {slippageSummary.status === "above_max"
-                ? t("> {ticks} 跳", { ticks: slippageSummary.maxTicks })
-                : slippageSummary.status === "interpolated" && slippageSummary.ticks !== null
-                  ? t("{ticks} 跳", { ticks: slippageSummary.ticks.toFixed(1) })
-                  : t("无正收益")}
+              {summary == null
+                ? "—"
+                : summary.status === "above_max"
+                  ? t("> {ticks} 跳", { ticks: summary.maxTicks })
+                  : summary.status === "interpolated" && summary.ticks !== null
+                    ? t("{ticks} 跳", { ticks: summary.ticks.toFixed(1) })
+                    : t("无正收益")}
             </dd>
           </div>
-          {runs
-            .slice()
-            .sort(
-              (a, b) =>
-                Number(parameterText(a.params[slippageKey])) -
-                Number(parameterText(b.params[slippageKey])),
-            )
-            .map(run => (
+          {!names.includes(flowKey) &&
+            members.map(run => (
               <div key={run.id}>
-                <dt>{t("{ticks} 跳", { ticks: parameterText(run.params[slippageKey]) })}</dt>
+                <dt>{t("{ticks} 跳", { ticks: ticksOf(run) })}</dt>
                 <dd className={signed(run.metrics.total_return)}>
-                  {run.metrics.sharpe !== undefined
-                    ? metric(run.metrics.sharpe, false)
-                    : metric(run.metrics.total_return, true)}
+                  {metric(run.metrics.total_return, true)}
                 </dd>
               </div>
             ))}
         </dl>
-      )}
+      ))}
       {sweepCheck && (
         <dl className="lab-figures" aria-label={t("过拟合体检")}>
           <div>
@@ -379,6 +399,7 @@ export function SweepResult({
           </button>
         )}
         {onApply &&
+          !isSlippage &&
           !runs[0]?.params[batchKey] &&
           (() => {
             const candidate =

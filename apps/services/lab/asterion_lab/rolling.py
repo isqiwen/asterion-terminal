@@ -366,7 +366,7 @@ def run(
             contracts,
             run_tables,
             series=series,
-            trials=runs.strategy_trials(config.strategy, config.holdout_day),
+            trials=runs.strategy_trials(config.strategy, identity, config.holdout_day),
             uses_pit_fundamentals=(
                 any(backtest.strategy_uses_pit_fundamentals(item, config.source) for item in strategies)
                 if strategies

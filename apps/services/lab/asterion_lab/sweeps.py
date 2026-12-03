@@ -7,7 +7,7 @@ from asterion.common_pb2 import Period
 from asterion.lab_pb2 import AdmittedRun, RollingRun
 
 from asterion_lab import backtest, data as lab_data, optimize, rolling, statistics as lab_stats
-from asterion_lab.runs import BATCH_STRATEGY, IDENTITY, SLIPPAGE_STRESS
+from asterion_lab.runs import BATCH_STRATEGY, COMPETING_FLOW, IDENTITY, SLIPPAGE_STRESS
 
 
 @dataclass
@@ -85,9 +85,10 @@ def validate_sweep(request, waiting) -> dict:
         raise ValueError(f"{search_mode} search requires parameter values on a single symbol set")
     symbol_items = symbols or [None]
     slippage_items = slippages or [None]
+    flow_items = [0, request.base.competing_flow_multiple] if slippages and request.base.competing_flow_multiple else [None]
     axis_values = [list(item.values) for item in request.values]
     axis_lengths = [len(vals) for vals in axis_values]
-    total_space = len(symbol_items) * len(slippage_items) * math.prod(axis_lengths)
+    total_space = len(symbol_items) * len(slippage_items) * len(flow_items) * math.prod(axis_lengths)
     max_trials = 0
     if search_mode == "grid":
         if total_space > 10000:
@@ -106,6 +107,7 @@ def validate_sweep(request, waiting) -> dict:
         batch=batch,
         slippages=slippages,
         slippage_items=slippage_items,
+        flow_items=flow_items,
         search_mode=search_mode,
         axis_values=axis_values,
         axis_lengths=axis_lengths,
@@ -134,8 +136,8 @@ def plan_runs(request, base, found, limit: int, parsed: dict):
                 if symbol and found is not None
                 else None
             )
-            for values, choice, slip in itertools.product(
-                combinations, batch or [None], parsed["slippage_items"]
+            for values, choice, slip, flow in itertools.product(
+                combinations, batch or [None], parsed["slippage_items"], parsed["flow_items"]
             ):
                 n = len(runs)
                 run = AdmittedRun()
@@ -163,6 +165,9 @@ def plan_runs(request, base, found, limit: int, parsed: dict):
                 if slip is not None:
                     run.backtest.slippage_ticks = slip
                     swept[SLIPPAGE_STRESS] = slip
+                if flow is not None:
+                    run.backtest.competing_flow_multiple = flow
+                    swept[COMPETING_FLOW] = flow
                 runs.append(run)
                 planned.append((run.backtest.id, swept))
     elif search_mode == "lhs":

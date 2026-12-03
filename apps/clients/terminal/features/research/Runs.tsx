@@ -12,7 +12,6 @@ import { StatusBadge } from "../../src/ui/StatusBadge";
 import { readPreferences } from "../../src/ui/preferences";
 import { DeleteRecord, useAnnotations } from "./LabParts";
 import { ReconcileView } from "./ReconcileView";
-import { SLIPPAGE_STRESS_TICKS } from "./research-analytics";
 import {
   batchKey,
   identity,
@@ -22,12 +21,13 @@ import {
   runName,
   runState,
   slippageKey,
-  slippageStressBase,
+  stressFromRun,
 } from "./research-lab";
 import { saveAnnotation } from "./research-storage";
 import { metric, periodText, runTones, shortTime, signed, states } from "./result-parts";
 import { RunComparison } from "./RunComparison";
 import { RunResult } from "./RunResult";
+import { StressAction } from "./RunScope";
 import { SweepResult } from "./SweepResult";
 
 const t = (key: string, values?: MessageValues) =>
@@ -250,17 +250,15 @@ export function Runs(context: TerminalContext) {
       await readRuns();
     });
 
-  const startSlippageStress = (runId: string) =>
+  const startSlippageStress = (runId: string, multiple: number) =>
     void acted.attempt(async () => {
       const detail = await lab({ case: "getRun", value: { id: runId } });
       const sweepId = identity(detail.summary?.strategy || "stress", "slip");
-      const base = slippageStressBase(detail, context.snapshot?.research_directory ?? "");
       await lab({
         case: "startSweep",
         value: {
           id: sweepId,
-          base,
-          slippageTicks: [...SLIPPAGE_STRESS_TICKS],
+          ...stressFromRun(detail, multiple),
           processes: readPreferences().labProcesses,
         },
       });
@@ -287,7 +285,9 @@ export function Runs(context: TerminalContext) {
           loadIntoStrategy={() =>
             context.navigate("workspace.lab-strategies", { params: { loadRun: shown.id } })
           }
-          slippageStress={singleSucceeded ? () => startSlippageStress(shown.id) : undefined}
+          slippageStress={
+            singleSucceeded ? multiple => startSlippageStress(shown.id, multiple) : undefined
+          }
           deploy={
             singleSucceeded
               ? () =>
@@ -746,7 +746,7 @@ function RunHeader({
   back: () => void;
   renamed: () => Promise<void>;
   loadIntoStrategy: () => void;
-  slippageStress?: () => void;
+  slippageStress?: (multiple: number) => void;
   deploy?: () => void;
   cancel?: () => void;
   remove: () => void;
@@ -806,9 +806,11 @@ function RunHeader({
         {t("带入策略配置")}
       </button>
       {slippageStress && (
-        <button type="button" className="lab-link" onClick={slippageStress}>
-          {t("滑点压力测试")}
-        </button>
+        <StressAction
+          key={id}
+          initial={run?.settings?.competingFlowMultiple}
+          run={slippageStress}
+        />
       )}
       {deploy && (
         <button type="button" className="lab-link" onClick={deploy}>

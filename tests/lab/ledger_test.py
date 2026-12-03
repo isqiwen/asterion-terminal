@@ -372,7 +372,7 @@ class LedgerAndRedTeamTest(unittest.TestCase):
                 "session_id": "rs-full",
                 "title": "MA Cross full loop",
                 "dataset_version": self.dataset_version,
-                "trial_budget": 2,
+                "trial_budget": 5,
                 "holdout_begin": DAYS[22].isoformat(),
             },
         )
@@ -387,18 +387,11 @@ class LedgerAndRedTeamTest(unittest.TestCase):
                 "task": "Running MaCross backtest and slippage stress",
             },
         )
-        self._call(
-            "ledger_upsert_hypothesis",
-            {
-                "session_id": "rs-full",
-                "hypothesis_id": "H-ma-1",
-                "title": "Short-window trend on rb",
-                "family": "trend",
-                "module_ref": "strategies/ma_cross.py",
-                "plan": {"first_day": DAYS[0].isoformat(), "development_end": DAYS[21].isoformat(),
-                         "final_day": DAYS[-1].isoformat(), "period": "day", "primary_horizon": 1},
-            },
-        )
+        proposal = dict(session_id="rs-full", hypothesis_id="H-ma-1", title="Short-window trend on rb",
+                        family="trend", module_ref="strategies/ma_cross.py")
+        plan = dict(first_day=DAYS[0].isoformat(), development_end=DAYS[21].isoformat(),
+                    final_day=DAYS[-1].isoformat(), period="day", primary_horizon=1, competing_flow_multiple=2)
+        self._call("ledger_upsert_hypothesis", proposal | {"plan": plan})
         bt = self._call(
             "lab_run_backtest",
             {
@@ -416,26 +409,25 @@ class LedgerAndRedTeamTest(unittest.TestCase):
         )
         self.assertEqual(bt["state"], "succeeded")
 
-        sw = self._call(
-            "lab_run_sweep",
-            {
-                "id": "sw-rt-slip",
-                "strategy": "ma_cross.MaCross",
-                "params": {"fast": 2, "slow": 4, "lots": 1},
-                "symbols": ["SHFE/rb"],
-                "first_day": DAYS[0].isoformat(),
-                "last_day": DAYS[21].isoformat(),
-                "stress_slippage_ticks": [0, 2],
-                "processes": 1,
-                "session_id": "rs-full",
-                "hypothesis_id": "H-ma-1",
-                "seat": "redteam-1",
-            },
-        )
-        self.assertFalse(sw["active"])
-
+        stress = dict(strategy="ma_cross.MaCross", params={"fast": 2, "slow": 4, "lots": 1},
+                      symbols=["SHFE/rb"], first_day=DAYS[0].isoformat(), last_day=DAYS[21].isoformat(),
+                      stress_slippage_ticks=[0, 2], processes=1, session_id="rs-full",
+                      hypothesis_id="H-ma-1", seat="redteam-1")
         audit_args = {"session_id": "rs-full", "hypothesis_id": "H-ma-1", "run_id": "bt-rt-1",
                       "sweep_id": "sw-rt-slip"}
+        self._call("lab_run_sweep", stress | {"id": "solo-stress"})
+        solo = self._call("lab_red_team_audit", audit_args | {"sweep_id": "solo-stress"})
+        self.assertEqual(solo["failure_tags"], ["crowding_stress"])
+        for other in (1, 3):
+            sweep = f"other-{other}"
+            self._call("lab_run_sweep", stress | {"id": sweep, "competing_flow_multiple": other})
+            wrong = self._call("lab_red_team_audit", audit_args | {"sweep_id": sweep})
+            self.assertEqual(wrong["failure_tags"], ["crowding_stress"])
+            self.assertEqual(next(c for c in wrong["checks"] if c["name"] == "competing_flow_stress")["threshold"], 2)
+        self.assertIn("immutable", self._call_error("ledger_upsert_hypothesis",
+                      proposal | {"plan": plan | {"competing_flow_multiple": 1}}))
+        self.assertIsNone(self.server.ledger.holdout_use("rs-full"))
+        self._call("lab_run_sweep", stress | {"id": "sw-rt-slip", "competing_flow_multiple": 2})
         self._call_error("lab_red_team_audit", audit_args | {"min_dsr": 0})
         self.assertFalse(self._call("lab_red_team_audit", audit_args | {"sweep_id": ""})["passed"])
         (self.repo / "strategies/ma_cross.py").write_text("raise RuntimeError('working tree was loaded')\n")
@@ -446,6 +438,10 @@ class LedgerAndRedTeamTest(unittest.TestCase):
         self.assertEqual(retry, audit)
         self.assertEqual(self._call("lab_red_team_audit", audit_args), audit)
         self.assertEqual(audit["effective_trials"], 1)
+        margin = self.service.runs.record("bt-rt-1")["data"]["diagnostics"]["capacity"]["breakeven_alpha_decay"]
+        cost = next(c for c in audit["checks"] if c["name"] == "net_cost_survival")
+        self.assertEqual(cost["benchmark"], "contract_bar_open")
+        self.assertAlmostEqual(cost["value"], 1 - margin)
         self.assertEqual(next(c for c in audit["checks"] if c["name"] == "holdout_oos")["oos_days"], 8)
         self._call_error("lab_red_team_audit", audit_args | {"run_id": "sw-rt-slip-0"})
         self._call_error("ledger_upsert_hypothesis", {"session_id": "rs-full", "hypothesis_id": "H-ma-1",
@@ -471,7 +467,7 @@ class LedgerAndRedTeamTest(unittest.TestCase):
         # Only actual checker/verdict gate outcomes count as accepted, not plain backtest/sweep runs.
         self.assertEqual(detail["session"]["checker_accepted"], 1)
         run_events = [ev for ev in detail["events"] if ev["summary"].startswith(("backtest ", "sweep "))]
-        self.assertEqual(len(run_events), 2)
+        self.assertEqual(len(run_events), 5)
         self.assertTrue(all(ev["accepted"] is None for ev in run_events))
         self.assertEqual(detail["seats"][0]["seat"], "builder-1")
 
@@ -496,6 +492,7 @@ class LedgerAndRedTeamTest(unittest.TestCase):
         self.assertEqual(len(detail_pb.hypotheses), 1)
         self.assertEqual(detail_pb.hypotheses[0].stage, "candidate")
         self.assertEqual(detail_pb.hypotheses[0].plan.development_end, DAYS[21].isoformat())
+        self.assertEqual(detail_pb.hypotheses[0].plan.competing_flow_multiple, 2)
         self.assertTrue(detail_pb.hypotheses[0].holdout_run_id.startswith("oos-"))
         self.assertGreater(detail_pb.hypotheses[0].metrics["dsr"], 0.0)
         self.assertGreaterEqual(len(detail_pb.events), 3)
@@ -635,7 +632,8 @@ class LedgerAndRedTeamTest(unittest.TestCase):
         module = self.repo / "strategies/ma_cross.py"
         original = module.read_bytes()
         module.write_bytes(original + b"\n# Alternative research revision\n")
-        self._call("lab_run_sweep", base | {"id": "wrong-source", "stress_slippage_ticks": [1, 2]})
+        stress = base | {"stress_slippage_ticks": [1, 2], "competing_flow_multiple": 1}
+        self._call("lab_run_sweep", stress | {"id": "wrong-source"})
         mismatch = self._call(
             "lab_red_team_audit",
             dict(session_id=sid, hypothesis_id=hid, run_id="short-dev", sweep_id="wrong-source"),
@@ -643,7 +641,7 @@ class LedgerAndRedTeamTest(unittest.TestCase):
         self.assertFalse(mismatch["passed"])
         self.assertIsNone(self.server.ledger.holdout_use(sid))
         module.write_bytes(original)
-        self._call("lab_run_sweep", base | {"id": "short-stress", "stress_slippage_ticks": [1, 2]})
+        self._call("lab_run_sweep", stress | {"id": "short-stress"})
         result = self._call(
             "lab_red_team_audit",
             dict(session_id=sid, hypothesis_id=hid, run_id="short-dev", sweep_id="short-stress"),

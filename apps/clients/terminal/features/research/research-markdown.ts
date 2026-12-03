@@ -64,6 +64,7 @@ export function formatRunSummaryMarkdown(
     costs?: {
       deposit?: string;
       slippage_ticks?: number;
+      competing_flow_multiple?: number;
       fee_multiplier?: string | number;
       margin_multiplier?: string | number;
     };
@@ -91,6 +92,10 @@ export function formatRunSummaryMarkdown(
         capacity?: {
           cap_hit_rate?: number | null;
           p95_participation?: number | null;
+          breakeven_extra_ticks?: number | null;
+          breakeven_exit_ticks?: number | null;
+          breakeven_alpha_decay?: number | null;
+          unfilled_close_orders?: number;
         };
         exposure?: {
           peak_margin_ratio?: number | null;
@@ -127,6 +132,11 @@ export function formatRunSummaryMarkdown(
     `- Period: ${rec.data?.begin_day ?? s.firstDay} to ${rec.data?.end_day ?? s.lastDay} (${rec.data?.bars?.period ?? "day"})`,
     `- Params: ${JSON.stringify(rec.params ?? {})}`,
     `- Deposit: ${rec.costs?.deposit ?? "—"}, Slippage: ${rec.costs?.slippage_ticks ?? 0} ticks`,
+    ...(rec.costs?.competing_flow_multiple != null
+      ? [
+          `- Same-signal external order flow: ${rec.costs.competing_flow_multiple}× own lots per bar`,
+        ]
+      : []),
     `- Dataset: ${(rec.data?.dataset_version ?? "").slice(0, 12)}${rec.strategy?.commit ? ` · Commit: ${rec.strategy.commit.slice(0, 12)}` : ""}`,
   ];
   if (note) lines.push(`- Note: ${note}`);
@@ -175,6 +185,12 @@ export function formatRunSummaryMarkdown(
     ) {
       lines.push(
         `- Capacity: vol-cap hit ${fmtPct(diag.capacity.cap_hit_rate)}, P95 bar participation ${fmtPct(diag.capacity.p95_participation)}`,
+      );
+    }
+    if (diag.capacity?.unfilled_close_orders != null) {
+      lines.push(
+        `- Additional adverse ticks to break even at fixed fills: ${fmtNum(diag.capacity.breakeven_extra_ticks, 3)} across all fills, ${fmtNum(diag.capacity.breakeven_exit_ticks, 3)} on exits alone. Incompletely filled close orders: ${diag.capacity.unfilled_close_orders}.`,
+        `- Break-even decline in gross P&L at physical contract bar opens, holding execution costs fixed: ${fmtPct(diag.capacity.breakeven_alpha_decay)}.`,
       );
     }
     if (diag.trials?.strategy_runs) {

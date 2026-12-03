@@ -379,6 +379,56 @@ class BacktestCase(unittest.TestCase):
 
 
 class Backtests(BacktestCase):
+    def test_same_signal_flow_shares_entry_and_exit_volume_at_fixed_capital(self):
+        import polars as pl
+        from dataclasses import replace
+
+        symbol = "SHFE/rb/2026-05"
+        days = DAYS[:4]
+        rows = []
+        for day, price, volume in zip(days, [100, 100, 120, 130], [100, 60, 5, 100]):
+            row = daily(symbol, day, price, 500)
+            row.update(volume=Decimal(volume), amount=Decimal(volume * price * 10))
+            rows.append(row)
+        writer = Warehouse(self.directory).writer()
+        writer.put_rows("daily/SHFE/2026-01", "daily", rows, days=[d.isoformat() for d in days])
+        version = writer.commit().identity
+        (self.repository / "strategies/once.py").write_text(
+            "from asterion_strategy import Strategy\n"
+            "class Once(Strategy):\n"
+            "    def ready(self, ctx):\n"
+            "        return True\n"
+            "    def on_bar(self, ctx, bar):\n"
+            "        ctx.target(bar.symbol, 4 if len(ctx.history(bar.symbol, 'close', 2)) == 1 else 0)\n"
+        )
+        cfg = self.config((symbol,), strategy="once.Once", params={}, end_day=days[-1].isoformat(),
+                          dataset_version=version, slippage_ticks=1)
+        cache = {}
+        for multiple, quantities in ((0, [4, 1, 3]), (1, [3, 3]), (10, [])):
+            identity = f"crowd-{multiple}"
+            backtest.run(self.directory, identity, replace(cfg, competing_flow_multiple=multiple), cache=cache)
+            record = Runs(self.directory).record(identity)
+            diag = record["data"]["diagnostics"]["capacity"]
+            fills = pl.read_parquet(self.directory / "runs" / identity / "fills.parquet")
+            self.assertEqual(fills["quantity"].to_list(), quantities)
+            self.assertEqual(record["costs"]["competing_flow_multiple"], multiple)
+            if multiple == 1:
+                self.assertEqual(fills["trading_day"].to_list(), [days[1], days[3]])
+                self.assertEqual(diag["unfilled_close_orders"], 1)
+                self.assertEqual(diag["active_bars"], 3)
+                self.assertAlmostEqual(diag["cap_hit_rate"], 2 / 3)
+                self.assertEqual(diag["first_clipped_window"]["multiple"], 2)
+                self.assertEqual(diag["gross_pnl_at_open"], 900)
+                net = 900 - 60 - float(fills["fee"].sum())
+                self.assertAlmostEqual(diag["breakeven_alpha_decay"], net / 900)
+                self.assertAlmostEqual(diag["breakeven_extra_ticks"], net / 60)
+                self.assertAlmostEqual(diag["breakeven_exit_ticks"], net / 30)
+            if multiple == 10:
+                self.assertEqual(diag["cap_hit_rate"], 1)
+                self.assertEqual(diag["p95_participation"], 0)
+                self.assertIsNone(diag["first_clipped_window"])
+                self.assertIsNone(diag["breakeven_extra_ticks"])
+
 
     def test_warmup_reads_recent_bars_of_explicit_contracts(self):
         writer = Warehouse(self.directory).writer()
@@ -2658,6 +2708,37 @@ class BacktestSweeps(BacktestCase):
 
         asyncio.run(exercise())
 
+    def test_report_stress_pairs_external_flow_with_controls_after_repository_and_warehouse_change(self):
+        async def exercise():
+            async with self.service() as service:
+                req = Request(start_backtest={"id": "seed", "strategy": "ma_cross.MaCross",
+                                              "repository": str(self.repository), "symbols": ["SHFE/rb"]})
+                self.fill(req.start_backtest)
+                req.start_backtest.params["fast"].integer = 2
+                req.start_backtest.params["slow"].integer = 4
+                self.assertFalse((await service.reply(req)).HasField("error"))
+                await self.idle(service)
+                original = service.runs.get("seed")
+                self.assertEqual(original["state"], "succeeded")
+                self.repository.rename(self.repository.with_name("moved"))
+                self.assertNotEqual(self.publish_incomplete(), original["dataset_version"])
+                req = Request(start_sweep={"id": "paired", "frozen_stress": {"run_id": "seed", "competing_flow_multiple": 3},
+                                           "processes": 1, "slippage_ticks": [0, 2]})
+                reply = await service.reply(req)
+                self.assertEqual(reply.WhichOneof("result"), "start_sweep", reply.error.message)
+                await self.idle(service)
+                rows = (await service.reply(Request(get_sweep={"id": "paired"}))).get_sweep.runs
+                self.assertEqual([(r.settings.slippage_ticks, r.settings.competing_flow_multiple) for r in rows],
+                                 [(0, 0), (0, 3), (2, 0), (2, 3)])
+                for row in rows:
+                    self.assertEqual(row.state, SUCCEEDED, row.error)
+                    self.assertEqual(row.pinned.dataset_version, original["dataset_version"])
+                    sig = service.runs.record(row.id)["data"]["diagnostics"]["significance"]
+                    self.assertEqual(sig["trials"], 1)
+                self.assertEqual(service.runs.get(rows[0].id)["metrics"], original["metrics"])
+
+        asyncio.run(exercise())
+
     def test_get_activity_tracks_active_sweeps_and_session_recent_tasks(self):
         async def exercise():
             async with self.service() as service:
@@ -3031,7 +3112,8 @@ class BacktestSearch(BacktestCase):
         runs_store = Runs(self.directory)
         runs_store.fail_start("failed-1", backtest.plan(cfg, cfg.dataset_version), "boom", "failed")
         runs_store.fail_start("cancelled-1", backtest.plan(cfg, cfg.dataset_version), "stop", "interrupted")
-        trials = runs_store.strategy_trials(cfg.strategy)
+        runs_store.start("current", backtest.plan(cfg, cfg.dataset_version))
+        trials = runs_store.strategy_trials(cfg.strategy, "current", cfg.holdout_day)
         # Failed trials count toward selection bias; interrupted/cancelled runs do not!
         self.assertEqual(trials["strategy_runs"], 2)
         diag = diagnostics.compute(

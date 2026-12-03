@@ -651,6 +651,28 @@ test("diagnostics tab renders trade quality, symbol/sector attribution, and comb
   expect(screen.getByText("夏普 95% 区间")).toBeTruthy();
 });
 
+test("paired stress reports a separate break-even price for each external flow level", () => {
+  const runs = [0, 10].flatMap(flow =>
+    [0, 2].map(ticks =>
+      create(RunSummarySchema, {
+        id: `stress-${flow}-${ticks}`,
+        state: RunState.SUCCEEDED,
+        params: {
+          __competing_flow__: { value: { case: "integer", value: BigInt(flow) } },
+          __slippage__: { value: { case: "integer", value: BigInt(ticks) } },
+        },
+        metrics: { total_return: (flow === 0 ? 0.1 : 0.05) - 0.1 * ticks },
+      }),
+    ),
+  );
+  render(<SweepResult runs={runs} selected="" open={vi.fn()} onApply={vi.fn()} />);
+  expect(screen.getByText("外部 ×0 的盈亏平衡滑点").nextElementSibling?.textContent).toBe("1.0 跳");
+  expect(screen.getByText("外部 ×10 的盈亏平衡滑点").nextElementSibling?.textContent).toBe(
+    "0.5 跳",
+  );
+  expect(screen.queryByRole("button", { name: "带入最优配置" })).toBeNull();
+});
+
 test("sweep result renders slippage break-even summary and parameter overfitting check", () => {
   const { rerender } = render(
     <SweepResult

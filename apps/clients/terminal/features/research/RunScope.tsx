@@ -30,9 +30,43 @@ import {
 const t = (key: string, values?: MessageValues) =>
   translate("asterion.terminal.research", key, values);
 
+export function StressAction({
+  initial,
+  run,
+}: {
+  initial?: number;
+  run: (multiple: number) => void;
+}) {
+  return (
+    <form
+      className="lab-stress-action"
+      onSubmit={event => {
+        event.preventDefault();
+        run(Number(new FormData(event.currentTarget).get("multiple")));
+      }}
+    >
+      <label title={t("外部同向委托手数相对本账户的倍数，按比例共享同合约当根 K 线的撮合量限。")}>
+        {t("同向外部委托 ×{mult}", { mult: "" })}
+        <input
+          name="multiple"
+          type="number"
+          min={1}
+          max={4294967295}
+          required
+          defaultValue={initial || 1}
+        />
+      </label>
+      <button type="submit" className="lab-link">
+        {t("滑点与拥挤压测")}
+      </button>
+    </form>
+  );
+}
+
 const costFields = [
   ["初始资金", "deposit", ""],
   ["滑点（跳）", "slippage", ""],
+  ["同信号外部委托倍数", "competingFlow", "0"],
   ["佣金倍率", "feeMultiplier", "1"],
   ["保证金倍率", "marginMultiplier", "1"],
 ] as const;
@@ -74,6 +108,9 @@ function summary(form: RunForm, begin: string, end: string) {
       ? new Intl.NumberFormat(getLocale(), { notation: "compact" }).format(deposit)
       : form.deposit,
     t("滑点 {count} 跳", { count: form.slippage }),
+    ...(Number(form.competingFlow) > 0
+      ? [t("同向外部委托 ×{mult}", { mult: form.competingFlow })]
+      : []),
     ...(feeMult && Number(feeMult) !== 1 ? [t("佣金 ×{mult}", { mult: feeMult })] : []),
     ...(marginMult && Number(marginMult) !== 1 ? [t("保证金 ×{mult}", { mult: marginMult })] : []),
     ...(form.holdoutDay ? [t("留出 {day}", { day: form.holdoutDay })] : []),
@@ -196,6 +233,14 @@ function RunFields({
       <span>{t(label)}</span>
       <input
         className="lab-param"
+        title={
+          key === "competingFlow"
+            ? t("外部同向委托手数相对本账户的倍数，按比例共享同合约当根 K 线的撮合量限。")
+            : undefined
+        }
+        type={key === "competingFlow" ? "number" : "text"}
+        min={key === "competingFlow" ? 0 : undefined}
+        max={key === "competingFlow" ? 4294967295 : undefined}
         placeholder={
           placeholder
             ? /^\d+(\.\d+)?$/.test(placeholder)

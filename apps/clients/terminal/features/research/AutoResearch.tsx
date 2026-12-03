@@ -83,6 +83,7 @@ function buildAiBrief(topic: ResearchSessionSummary): string {
     return [
       `Continue Asterion Lab research topic \`${topic.id}\` (${topic.title}) via the \`asterion-lab\` MCP server.`,
       topic.goal ? `Goal: ${topic.goal}` : "",
+      "Explain why the edge could persist as others copy it. Register plan.competing_flow_multiple (at least 1) before any runs. Keep personal capital fixed and use that multiple in the Red Team slippage sweep.",
       `Pinned dataset_version: ${topic.datasetVersion}`,
       topic.holdoutBegin
         ? `Sealed holdout_begin: ${topic.holdoutBegin} (only lab_red_team_audit can open this holdout once for the frozen candidate).`
@@ -96,6 +97,7 @@ function buildAiBrief(topic: ResearchSessionSummary): string {
   return [
     `通过 \`asterion-lab\` MCP 接入并推进研究课题 \`${topic.id}\`（${topic.title}）。`,
     topic.goal ? `研究目标：${topic.goal}` : "",
+    "提案写明别人复制后收益为何可能持续，实测前登记 plan.competing_flow_multiple（外部同向委托倍数，至少 1）。固定个人本金，红队滑点扫描使用该倍数。",
     `固定数据版本：${topic.datasetVersion}`,
     topic.holdoutBegin
       ? `留出封存边界：${topic.holdoutBegin}（由 lab_red_team_audit 为选定的冻结候选开封一次）。`
@@ -1748,7 +1750,10 @@ export function AutoResearch(context: TerminalContext) {
                                         <span className="auto-detail-key">{t("预登记")}</span>
                                         <span className="auto-detail-val">
                                           {h.plan.firstDay} – {h.plan.developmentEnd} ·{" "}
-                                          {h.plan.period} · H={h.plan.primaryHorizon}
+                                          {h.plan.period} · H={h.plan.primaryHorizon} ·{" "}
+                                          {t("同向外部委托 ×{mult}", {
+                                            mult: h.plan.competingFlowMultiple || 1,
+                                          })}
                                         </span>
                                       </div>
                                     )}

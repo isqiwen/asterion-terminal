@@ -1,6 +1,7 @@
 """Backtest attribution, trade diagnostics, and CombinedStrategy observability."""
 from collections import deque
 import datetime
+from decimal import Decimal
 import math
 
 import numpy as np
@@ -35,14 +36,14 @@ def _intraday_session(time_ns: int, contract: str) -> tuple[str, bool]:
     return session, is_open15
 
 
-def _effective_tick(contract: dict, day: str) -> float:
+def _tick_raw(contract: dict, day: str) -> int:
     tick = contract["price_increment"]
     for change_day, next_tick in contract.get("increments", ()):
         if change_day <= day:
             tick = next_tick
         else:
             break
-    return tick / R
+    return tick
 
 
 def _safe_float(value) -> float:
@@ -282,6 +283,8 @@ def compute(
     uses_pit_fundamentals: bool = False,
 ) -> dict:
     """Compute symbol/sector/direction attribution, trade quality, cost and exposure diagnostics."""
+    from asterion_engine import paper_bar_capacity
+
     by_contract = {item["symbol"]: item for item in contracts}
     multipliers = {item["symbol"]: item["multiplier"] / R for item in contracts}
     run_symbol_of = {item["symbol"]: item["run_symbol"] for item in contracts}
@@ -319,20 +322,19 @@ def compute(
                 new_sym = contracts[ordered[k + 1][1]]["symbol"]
                 roll_handover_of[old_sym] = (ordered[k + 1][0], new_sym)
 
-    # Per-contract bar timestamp & volume arrays for 10% participation capacity diagnostics.
-    bar_vol_lookup: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    execution_bars: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
     for item in contracts:
         c_sym = item["symbol"]
         if dict.__contains__(item, "bars_columns"):
             bcols = dict.__getitem__(item, "bars_columns")
             ts_arr = bcols[2] if len(bcols) == 8 else bcols[1]
-            vo_arr = (bcols[7] if len(bcols) == 8 else bcols[6]) * (1.0 / R)
-            bar_vol_lookup[c_sym] = (ts_arr, vo_arr)
+            execution_bars[c_sym] = (ts_arr, bcols[-5], bcols[-1])
         elif "bars" in item and item["bars"]:
             raw_b = item["bars"]
-            bar_vol_lookup[c_sym] = (
+            execution_bars[c_sym] = (
                 np.array([b[1] for b in raw_b], dtype=np.int64),
-                np.array([b[6] / R for b in raw_b], dtype=np.float64),
+                np.array([b[2] for b in raw_b], dtype=np.int64),
+                np.array([b[6] for b in raw_b], dtype=np.int64),
             )
 
     # FIFO round-trip matching per (contract, direction), merging dominant roll legs per (symbol, direction).
@@ -340,9 +342,11 @@ def compute(
     pending_rolls: dict[tuple[str, str], deque] = {}
     symbol_acc: dict[str, dict] = {}
     round_trips: list[dict] = []
-    filled_by_bar: dict[tuple[str, int], float] = {}
-    total_fees = 0.0
+    filled_by_bar: dict[tuple[str, int], int] = {}
+    total_fees = Decimal(0)
     total_slippage = 0.0
+    tick_cost = exit_tick_cost = open_shortfall = Decimal(0)
+    benchmarked_fills = 0
     total_notional = 0.0
     track_sessions = int(getattr(config, "minutes", 0) or 0) > 0
     session_acc: dict[str, dict] = {}
@@ -425,17 +429,29 @@ def compute(
         day = row["trading_day"]
         day_str = day.isoformat()
         mult = multipliers.get(contract, 1.0)
-        c_info = by_contract.get(contract)
-        tick = _effective_tick(c_info, day_str) if c_info is not None else 0.0
-        slip = slippage_ticks * tick * qty * mult
+        c_info = by_contract[contract]
+        units = row["quantity"] * int(c_info["multiplier"]) / R
+        one_tick = _tick_raw(c_info, day_str) * units / R
+        tick_cost += one_tick
+        if offset != "open":
+            exit_tick_cost += one_tick
+        slip = float(slippage_ticks * one_tick)
         notional = price * qty * mult
 
-        total_fees += fee
+        total_fees += row["fee"]
         total_slippage += slip
         total_notional += notional
         if row.get("time_ns") is not None and qty > 0:
             bar_key = (contract, int(row["time_ns"]))
-            filled_by_bar[bar_key] = filled_by_bar.get(bar_key, 0.0) + qty
+            filled_by_bar[bar_key] = filled_by_bar.get(bar_key, 0) + int(row["quantity"] * R)
+            if contract in execution_bars:
+                times, opens, _ = execution_bars[contract]
+                pos = int(np.searchsorted(times, bar_key[1]))
+                if pos < times.size and times[pos] == bar_key[1]:
+                    sign = 1 if side == "buy" else -1
+                    opening = Decimal(int(opens[pos])) / R
+                    open_shortfall += sign * (row["price"] - opening) * units
+                    benchmarked_fills += 1
 
         acc = acc_for(symbol)
         acc["fills"] += 1
@@ -634,46 +650,56 @@ def compute(
             sec[key] += item[key]
     by_sector = sorted(sector_map.values(), key=lambda item: abs(item["net_pnl"]), reverse=True)
 
-    # 10% bar-volume participation capacity diagnostics across active execution bars.
     exec_bars = dict(filled_by_bar)
     orders_df = run_tables.get("orders")
+    unfilled_exits = 0
     if orders_df is not None and "state" in orders_df.columns and "time_ns" in orders_df.columns:
         for row in orders_df.iter_rows(named=True):
             if row["state"] != "cancelled" or row.get("time_ns") is None:
                 continue
-            c_sym = row["contract"]
-            pair = bar_vol_lookup.get(c_sym)
-            if pair is None or pair[0].size == 0:
-                continue
-            ts_arr, vo_arr = pair
-            next_idx = int(np.searchsorted(ts_arr, int(row["time_ns"]), side="right"))
-            if next_idx < ts_arr.size:
-                exec_ts = int(ts_arr[next_idx])
-                if float(vo_arr[next_idx]) < 1.0:
-                    exec_bars.setdefault((c_sym, exec_ts), 0.0)
-    cap_hits = 0
+            # Orders and fills carry the matching bar's timestamp, including a cancelled remainder.
+            exec_bars.setdefault((row["contract"], int(row["time_ns"])), 0)
+            unfilled_exits += row["offset"] != "open"
+    cap_hits = n_exec = 0
+    first_clipped = None
     participations: list[float] = []
     for (c_sym, exec_ts), filled_qty in exec_bars.items():
-        pair = bar_vol_lookup.get(c_sym)
-        if pair is None or pair[0].size == 0:
+        bars = execution_bars.get(c_sym)
+        if bars is None:
             continue
-        ts_arr, vo_arr = pair
+        ts_arr, _, vo_arr = bars
         pos = int(np.searchsorted(ts_arr, exec_ts))
         if pos >= ts_arr.size or int(ts_arr[pos]) != exec_ts:
             continue
-        bar_vol = float(vo_arr[pos])
-        cap = 0.0 if bar_vol < 1.0 else max(1.0, math.floor(bar_vol * 0.10))
-        if cap <= 0.0 or filled_qty >= cap - 1e-9:
-            cap_hits += 1
-        participations.append((filled_qty / bar_vol) if bar_vol > 0.0 else 1.0)
-    n_exec = len(participations)
+        n_exec += 1
+        volume = int(vo_arr[pos])
+        increment = by_contract[c_sym]["quantity_increment"]
+        cap = paper_bar_capacity(volume, increment, config.competing_flow_multiple)
+        cap_hits += filled_qty >= cap
+        if volume:
+            participations.append(filled_qty / volume)
+        if filled_qty:
+            multiple = paper_bar_capacity(volume, increment, 0) // filled_qty
+            if first_clipped is None or multiple < first_clipped["multiple"]:
+                first_clipped = {"multiple": multiple, "contract": c_sym, "time_ms": exec_ts // 10**6}
+    net = settlements_df["equity"][-1] - config.deposit if n_days else None
+    profit = max(Decimal(0), net) if net is not None else None
+    gross_at_open = (net + total_fees + open_shortfall
+                     if net is not None and benchmarked_fills and benchmarked_fills == fills_df.height else None)
     capacity = {
         "active_bars": n_exec,
         "cap_hit_bars": cap_hits,
         "cap_hit_rate": _finite(cap_hits / n_exec) if n_exec else None,
-        "avg_participation": _finite(float(np.mean(participations))) if n_exec else None,
-        "p95_participation": _finite(float(np.percentile(participations, 95.0))) if n_exec else None,
-        "max_participation": _finite(float(np.max(participations))) if n_exec else None,
+        "avg_participation": float(np.mean(participations)) if participations else None,
+        "p95_participation": float(np.percentile(participations, 95.0)) if participations else None,
+        "max_participation": max(participations, default=None),
+        "competing_flow_multiple": config.competing_flow_multiple,
+        "first_clipped_window": first_clipped,
+        "unfilled_close_orders": unfilled_exits,
+        "breakeven_extra_ticks": float(profit / tick_cost) if tick_cost and profit is not None else None,
+        "breakeven_exit_ticks": float(profit / exit_tick_cost) if exit_tick_cost and profit is not None else None,
+        "gross_pnl_at_open": float(gross_at_open) if gross_at_open is not None else None,
+        "breakeven_alpha_decay": float(profit / gross_at_open) if gross_at_open is not None and gross_at_open > 0 else None,
     }
 
     gross_total = sum(item["gross_pnl"] for item in by_symbol)
@@ -739,7 +765,7 @@ def compute(
         },
         "costs": {
             "gross_pnl": gross_total,
-            "fees": total_fees,
+            "fees": float(total_fees),
             "estimated_slippage": total_slippage,
             "net_pnl": net_total,
             "traded_notional": total_notional,

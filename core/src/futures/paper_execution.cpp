@@ -81,19 +81,18 @@ std::vector<ContractTerms> terms_of(const std::vector<ContractBars>& contracts)
     return result;
 }
 
-Decimal bar_liquidity(Decimal volume, Decimal increment)
+} // namespace
+
+Decimal paper_bar_capacity(Decimal volume, Decimal increment, std::uint32_t competing_flow_multiple)
 {
     if (volume < increment)
         return Decimal{};
-    return std::max(
-        increment,
-        quantize(
-            multiply(volume, paper_bar_participation, Rounding::floor),
-            increment,
-            Rounding::floor));
+    const auto pool =
+        std::max(increment, multiply(volume, paper_bar_participation, Rounding::floor));
+    // Give fractional lots to the competing flow, including on a one-lot bar.
+    const auto share = Decimal::from_raw(pool.raw() / (1LL + competing_flow_multiple));
+    return quantize(share, increment, Rounding::floor);
 }
-
-} // namespace
 
 PaperExecution::PaperExecution(
     Decimal deposit,
@@ -353,7 +352,10 @@ RiskDecision PaperExecution::advance(const std::optional<Target>& target)
             }
         }
         auto sequence = execution_sequence_;
-        auto liquidity = bar_liquidity(bar.volume, terms.instrument.quantity_increment);
+        auto liquidity = paper_bar_capacity(
+            bar.volume,
+            terms.instrument.quantity_increment,
+            contract(current.contract).competing_flow_multiple);
         std::size_t leg = 0;
         result = match(current, target, liquidity, sequence, leg, false);
         if (last) {
@@ -543,7 +545,10 @@ std::vector<RiskDecision> PaperExecution::advance_targets(
             const auto& spec = contract(current.contract).terms.instrument;
             const auto& opening = bar(current);
             account_.mark(spec.id, opening.open);
-            liquidity.push_back(bar_liquidity(opening.volume, spec.quantity_increment));
+            liquidity.push_back(paper_bar_capacity(
+                opening.volume,
+                spec.quantity_increment,
+                contract(current.contract).competing_flow_multiple));
         }
         for (std::size_t i = 0; i < targets.size(); ++i)
             decisions[i] =

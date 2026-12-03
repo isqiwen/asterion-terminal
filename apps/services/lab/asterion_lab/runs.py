@@ -72,6 +72,7 @@ class Plan:
 # A batch's run names its strategy here among its swept values.
 BATCH_STRATEGY = "__strategy__"
 SLIPPAGE_STRESS = "__slippage__"
+COMPETING_FLOW = "__competing_flow__"
 RUN_COLUMNS = frozenset({
     "id", "strategy", "commit_id", "changes", "dataset_version", "state", "error",
     "started_ns", "finished_ns", "params", "symbols", "begin_day", "end_day",
@@ -306,29 +307,16 @@ class Runs:
     def get(self, identity: str):
         return next(iter(self.list([identity])), None)
 
-    def strategy_trials(self, strategy: str, holdout_day: str = "") -> dict:
-        """Cumulative attempted runs (succeeded + failed, excluding cancellations) and Sharpe dispersion."""
+    def strategy_trials(self, strategy: str, identity: str, holdout_day: str) -> dict:
+        """Completed strategy trials and the current choice, excluding execution stress scenarios."""
         self._require_schema()
-        total = self.index.execute(
-            "select count(*) from runs where strategy = ? and state in ('succeeded', 'failed')",
-            (strategy,),
-        ).fetchone()[0]
-        holdout = 0
-        if holdout_day:
-            holdout = self.index.execute(
-                "select count(*) from runs where strategy = ? and state in ('succeeded', 'failed')"
-                " and json_extract(settings, '$.statistics.holdout_day') = ?",
-                (strategy, holdout_day),
-            ).fetchone()[0]
-        sharpes = [
-            float(row[0])
-            for row in self.index.execute(
-                "select m.value from runs r join metrics m on m.run = r.id and m.name = 'sharpe'"
-                " where r.strategy = ? and r.state = 'succeeded' and m.value is not null",
-                (strategy,),
-            ).fetchall()
-            if math.isfinite(row[0])
-        ]
+        trials = self.index.execute(f"""
+            select json_extract(r.settings, '$.statistics.holdout_day'), m.value from runs r
+            left join metrics m on m.run = r.id and m.name = 'sharpe' and r.state = 'succeeded'
+            left join sweeps s on s.run = r.id
+            where r.strategy = ? and (r.id = ? or r.state in ('succeeded', 'failed'))
+              and json_extract(s.params, '$.{SLIPPAGE_STRESS}') is null""", (strategy, identity)).fetchall()
+        sharpes = [value for _, value in trials if value is not None and math.isfinite(value)]
         sharpe_std = None
         sr_variance = None
         if len(sharpes) >= 2:
@@ -337,8 +325,8 @@ class Runs:
             sr_variance = round(var, 6)
             sharpe_std = round(math.sqrt(var), 4)
         return {
-            "strategy_runs": int(total) + 1,
-            "holdout_runs": int(holdout) + (1 if holdout_day else 0),
+            "strategy_runs": len(trials),
+            "holdout_runs": sum(day == holdout_day for day, _ in trials) if holdout_day else 0,
             "sharpe_std": sharpe_std,
             "sr_variance": sr_variance,
             "sharpes": sharpes,

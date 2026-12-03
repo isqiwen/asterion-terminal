@@ -187,13 +187,31 @@ test("clicking a record row opens its report", async () => {
   await screen.findByRole("heading", { name: "快线" });
 });
 
+test("a report compares the chosen external flow using its frozen run", async () => {
+  serve([run("seed", 1, { settings: { competingFlowMultiple: 3, slippageTicks: 7 } })]);
+  view({ run: "seed" });
+  const multiple = await screen.findByRole("spinbutton", { name: /同向外部委托/ });
+  expect((multiple as HTMLInputElement).value).toBe("3");
+  fireEvent.change(multiple, { target: { value: "10" } });
+  fireEvent.click(screen.getByRole("button", { name: "滑点与拥挤压测" }));
+  await waitFor(() =>
+    expect(lab).toHaveBeenCalledWith({
+      case: "startSweep",
+      value: expect.objectContaining({
+        frozenStress: { runId: "seed", competingFlowMultiple: 10 },
+        slippageTicks: expect.arrayContaining([7]),
+      }),
+    }),
+  );
+});
+
 test("a rolling account has its own report without single-configuration actions", async () => {
   serve([run("scan-rolling", 1, { sweepId: "scan" })]);
   view();
   fireEvent.click(await screen.findByRole("row", { name: /scan-rolling/ }));
   await screen.findByRole("heading", { name: "月度收益" });
   expect(screen.queryByRole("button", { name: "去部署" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "滑点压力测试" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "滑点与拥挤压测" })).toBeNull();
 });
 
 test("a run opened from the strategy view shows its report and takes a name", async () => {

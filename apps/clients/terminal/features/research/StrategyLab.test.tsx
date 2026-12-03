@@ -183,12 +183,12 @@ test("only a successful individual run offers deployment from a restored report"
   await act(async () => drafts.write(reportKey, { kind: "run", id: "scan-rolling" }));
   await screen.findByText("已完成");
   expect(screen.queryByRole("button", { name: "去部署" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "滑点压力测试" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "滑点与拥挤压测" })).toBeNull();
   await act(async () => drafts.write(reportKey, { kind: "sweep", id: "scan" }));
   await screen.findByRole("region", { name: "排名" });
   expect(screen.queryByRole("button", { name: "去部署" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "查看" }));
-  expect(await screen.findByRole("button", { name: "滑点压力测试" })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "滑点与拥挤压测" })).toBeTruthy();
   fireEvent.click(await screen.findByRole("button", { name: "去部署" }));
   expect(context.navigate).toHaveBeenCalledWith("workspace.trading-strategies", {
     params: { run: "candidate" },

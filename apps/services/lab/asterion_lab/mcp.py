@@ -144,6 +144,7 @@ def _summary_to_dict(summary) -> dict:
         "first_day": summary.first_day,
         "last_day": summary.last_day,
         "period": _period_name(summary.period),
+        "competing_flow_multiple": summary.settings.competing_flow_multiple,
         "params": {k: _param_value_to_python(v) for k, v in summary.params.items()},
         "metrics": dict(summary.metrics),
         "sweep_id": summary.sweep_id or None,
@@ -260,6 +261,7 @@ def _build_backtest(args: dict, repository: Path, run_id: str) -> Backtest:
         last_day=str(args["last_day"]),
         period=_parse_period(args.get("period", "day")),
         slippage_ticks=int(args.get("slippage_ticks", 1)),
+        competing_flow_multiple=args.get("competing_flow_multiple", 0),
         periods_per_year=float(args.get("periods_per_year", 252)),
         zero_risk_free_rate=bool(args.get("zero_risk_free_rate", True)),
         holdout_day=str(args.get("holdout_day") or ""),
@@ -294,6 +296,8 @@ def _build_extra_factors(items) -> list[ExtraFactor]:
 
 
 _BACKTEST_SETTINGS = {
+    "competing_flow_multiple": {"type": "integer", "minimum": 0, "maximum": 4294967295,
+                                "description": "Other simultaneous same-signal lots per own lot (default 0). The group shares the bar volume cap. Use at least 1 for Red Team stress evidence."},
     "periods_per_year": {"type": "number"},
     "zero_risk_free_rate": {"type": "boolean"},
     "max_daily_cancels_per_contract": {"type": "integer"},
@@ -585,6 +589,8 @@ TOOLS = [
                         "first_day": {"type": "string"}, "development_end": {"type": "string"},
                         "final_day": {"type": "string"}, "period": {"type": "string"},
                         "primary_horizon": {"type": "integer", "minimum": 1},
+                        "competing_flow_multiple": {"type": "integer", "minimum": 1, "maximum": 4294967295,
+                                                    "description": "Immutable external same-signal lots per own lot for the paired Red Team scenario (default 1)."},
                     },
                 },
             },
@@ -674,7 +680,7 @@ TOOLS = [
     },
     {
         "name": "lab_red_team_audit",
-        "description": "Run deterministic Red-Team anti-overfitting audit (session-wide DSR, CSCV PBO, slippage survival, year/symbol concentration, capacity cap, sealed holdout OOS) and record verdict.",
+        "description": "Audit session-wide DSR, CSCV PBO, slippage with competing same-signal flow, concentration, capacity and sealed holdout performance. Record the verdict.",
         "inputSchema": {
             "type": "object",
             "required": ["session_id", "hypothesis_id", "run_id"],
@@ -682,7 +688,7 @@ TOOLS = [
                 "session_id": {"type": "string"},
                 "hypothesis_id": {"type": "string"},
                 "run_id": {"type": "string"},
-                "sweep_id": {"type": "string", "description": "Slippage stress sweep with the candidate configuration and at least one level of two ticks or more."},
+                "sweep_id": {"type": "string", "description": "Matched development sweep at the registered competing_flow_multiple and a tick level >= max(2, candidate slippage). Run the candidate at zero or the registered multiple."},
                 "seat": {"type": "string"},
             },
         },

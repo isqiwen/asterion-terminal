@@ -875,25 +875,24 @@ class Service:
             raise ValueError(f"strategy repository is not a directory: {root}")
         await asyncio.to_thread(lambda: repository.revision(repository.checked(root)))
 
-    def copy_source(self, root, name, entry):
+    def copy_source(self, root, name, entry, *others):
         """A copy of the code `entry` needs for one admission alone, and the
         repository's revision."""
         (self.directory / "sources").mkdir(exist_ok=True)
         destination = Path(tempfile.mkdtemp(prefix=f"{name}-", dir=self.directory / "sources"))
-        return str(destination), repository.snapshot(Path(root), destination, entry)
+        try:
+            taken = repository.snapshot(Path(root), destination, entry)
+            for path in others:
+                repository.snapshot(Path(root), destination, path)
+        except Exception:
+            shutil.rmtree(destination)
+            raise
+        return str(destination), taken
 
     def with_source(self, admitted, name, others=()):
         """The run with its strategy's code, and that of `others`, copied for it alone."""
-        module = admitted.backtest.strategy.partition(".")[0]
-        admitted.source, taken = self.copy_source(
-            admitted.backtest.repository, name, f"strategies/{module}.py"
-        )
-        for other in others:
-            repository.snapshot(
-                Path(admitted.backtest.repository),
-                Path(admitted.source),
-                f"strategies/{other.partition('.')[0]}.py",
-            )
+        entries = [f"strategies/{strategy.partition('.')[0]}.py" for strategy in (admitted.backtest.strategy, *others)]
+        admitted.source, taken = self.copy_source(admitted.backtest.repository, name, *entries)
         admitted.pinned.commit, admitted.pinned.changes = taken.commit, taken.changes
         return admitted
 
@@ -1180,7 +1179,7 @@ class Service:
         admitted.backtest.holdout_day = used["first_day"]
         return admitted
 
-    def copy_run(self, row, identity, version):
+    def frozen_run(self, row, identity, version):
         admitted = AdmittedRun()
         bt = admitted.backtest
         bt.id, bt.strategy = identity, row["strategy"]
@@ -1195,14 +1194,21 @@ class Service:
         wire.run_settings(bt, row["settings"])
         admitted.pinned.dataset_version = version
         admitted.pinned.commit, admitted.pinned.changes = row["commit"], row["changes"]
-        source = self.frozen_source(row)
-        admitted.source = tempfile.mkdtemp(prefix=f"run-{bt.id}-", dir=source.parent)
+        admitted.source = str(self.frozen_source(row))
+        return admitted
+
+    def copy_frozen_source(self, admitted, name):
+        source = Path(admitted.source)
+        admitted.source = tempfile.mkdtemp(prefix=f"{name}-", dir=source.parent)
         try:
             shutil.copytree(source, admitted.source, dirs_exist_ok=True)
         except OSError:
             shutil.rmtree(admitted.source)
             raise
         return admitted
+
+    def copy_run(self, row, identity, version):
+        return self.copy_frozen_source(self.frozen_run(row, identity, version), f"run-{identity}")
 
     async def on_rerun_backtest(self, request, _):
         self.check_run_id(request.id)
@@ -1253,9 +1259,21 @@ class Service:
     async def on_start_sweep(self, request, _):
         if self.task_id_active(request.id):
             raise ValueError("sweep id is invalid or already used")
+        frozen = request.HasField("frozen_stress")
+        if frozen:
+            if request.HasField("base") or not request.slippage_ticks or not request.frozen_stress.competing_flow_multiple:
+                raise ValueError("a frozen stress sweep takes a source run, tick levels and a positive competing flow")
+            row = await self.read(self.runs.get, request.frozen_stress.run_id)
+            if not row or row["state"] != "succeeded":
+                raise ValueError("a frozen stress sweep requires a successful run")
+            base = await self.read(self.frozen_run, row, request.id, row["dataset_version"])
+            base.original_id = row["id"]
+            base.backtest.competing_flow_multiple = request.frozen_stress.competing_flow_multiple
+            request.base.CopyFrom(base.backtest)
         parsed = sweeps.validate_sweep(request, self.waiting)
         symbols, batch, slippages = parsed["symbols"], parsed["batch"], parsed["slippages"]
-        base = await self.read(self.pin_backtest, request.base, "", not symbols)
+        if not frozen:
+            base = await self.read(self.pin_backtest, request.base, "", not symbols)
         is_minutes = request.base.period != Period.PERIOD_DAY
         found = None
         if symbols and (not request.base.first_day or not request.base.last_day):
@@ -1268,19 +1286,28 @@ class Service:
                 not is_minutes,
                 False,
             )
-        base = await asyncio.to_thread(
-            self.with_source, base, f"sweep-{request.id}", [item.strategy for item in batch]
-        )
         limit = min(request.processes, os.cpu_count() or 1) if request.processes else self.processes
         runs, planned, bayes_state = sweeps.plan_runs(request, base, found, limit, parsed)
-        await self.checked_run(runs[0].backtest)
-        for run in runs[1:]:
+        for run in runs:
             self.check_run_id(run.backtest.id)
             backtest.config_of(run)
         rolling_run = sweeps.build_rolling_run(request, base, runs, bayes_state)
         if rolling_run is not None:
             self.check_run_id(rolling_run.id)
-        await asyncio.to_thread(self.runs.plan_sweep, request.id, planned)
+        if frozen:
+            await asyncio.to_thread(self.copy_frozen_source, base, f"sweep-{request.id}")
+        else:
+            base = await asyncio.to_thread(self.with_source, base, f"sweep-{request.id}", [item.strategy for item in batch])
+        for run in runs:
+            run.source = base.source
+            run.pinned.CopyFrom(base.pinned)
+        if rolling_run is not None:
+            rolling_run.base.CopyFrom(base)
+        try:
+            await asyncio.to_thread(self.runs.plan_sweep, request.id, planned)
+        except Exception:
+            await asyncio.to_thread(shutil.rmtree, base.source)
+            raise
         kind = "batch" if batch else ("slippage" if slippages else "sweep")
         total_planned = bayes_state.max_trials if bayes_state else len(runs)
         self.activity[request.id] = dict(
