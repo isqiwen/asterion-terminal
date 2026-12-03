@@ -4,13 +4,14 @@ Run with the bundled interpreter:
 python3 -I -B backtest_test.py <source> <generated-python> <engine-directory>
 """
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 import datetime
 from decimal import Decimal
 import json
 import math
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "apps/services/common/python"))
@@ -1496,6 +1497,37 @@ class Backtests(BacktestCase):
 
 
 class BacktestService(BacktestCase):
+    def test_outdated_research_ledger_keeps_its_records_and_standalone_backtests_work(self):
+        path = self.directory / "research_ledger.sqlite"
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("create table research_trials (id text primary key, hypothesis_id text, "
+                       "kind text, cost integer, submitted integer)")
+            db.execute("insert into research_trials values ('original', 'idea', 'run', 1, 1)")
+
+        async def scenario():
+            async with self.service() as service:
+                sessions = await service.reply(Request(list_research_sessions={}))
+                self.assertEqual(sessions.error.code, ErrorCode.ERROR_CODE_OPERATION_FAILED)
+                self.assertIn(str(path), sessions.error.message)
+                request = Request(start_backtest=self.sweep_request("grid", [2], [4], 1).start_sweep.base)
+                request.start_backtest.id = "budgeted"
+                request.start_backtest.research.session_id = "topic"
+                request.start_backtest.research.hypothesis_id = "idea"
+                denied = await service.reply(request)
+                self.assertEqual(denied.error.message, sessions.error.message)
+                self.assertIsNone(service.runs.get("budgeted"))
+                request.start_backtest.ClearField("research")
+                request.start_backtest.id = "standalone"
+                started = await service.reply(request)
+                self.assertEqual(started.WhichOneof("result"), "start_backtest", started)
+                await self.idle(service)
+                result = await service.reply(Request(get_run={"id": "standalone"}))
+                self.assertEqual(result.get_run.summary.state, SUCCEEDED)
+
+        asyncio.run(scenario())
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("select id, submitted from research_trials").fetchall(), [("original", 1)])
+
     def test_inverted_dates_are_rejected_before_starting_a_run(self):
         async def scenario():
             async with self.service() as service:

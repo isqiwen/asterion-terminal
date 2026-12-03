@@ -147,6 +147,11 @@ test("RPC, stream, TLS and Lab schema failures state exact causes in both langua
       "原有运行历史、指标和扫描分组不会自动恢复",
       "run history, metrics and sweep groups are not restored",
     ],
+    [
+      "research ledger schema is outdated: /tmp/research_ledger.sqlite",
+      "AI 研究账本格式已过期",
+      "AI research ledger uses an outdated format",
+    ],
   ] as const;
   for (const [diagnostic, zh, en] of cases) {
     setLocale("zh-CN");

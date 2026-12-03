@@ -51,6 +51,7 @@ export const prefixedDiagnostics: readonly (readonly [string, string, boolean?])
   ],
   ["TCP/TLS connection failed: ", "TCP/TLS connection failed"],
   ["lab runs database schema is outdated: ", "lab runs database schema is outdated"],
+  ["research ledger schema is outdated: ", "research ledger schema is outdated"],
   ["acquisition task failed: ", "acquisition task failed"],
   ["acquisition task interrupted: ", "acquisition task interrupted"],
   ["cannot read configuration default: ", "cannot read configuration default"],

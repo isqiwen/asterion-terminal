@@ -64,6 +64,10 @@ def _json_loads(raw: str, default):
         return default
 
 
+class OutdatedResearchLedger(RuntimeError):
+    pass
+
+
 class ResearchLedger:
     """SQLite WAL ledger shared between Lab's read RPCs and external MCP clients."""
 
@@ -79,6 +83,10 @@ class ResearchLedger:
             cached_statements=0,
         )
         self.db.row_factory = sqlite3.Row
+        columns = {r["name"] for r in self.db.execute("pragma table_info(research_trials)")}
+        if columns and not {"id", "hypothesis_id", "kind", "cost", "state"} <= columns:
+            self.db.close()
+            raise OutdatedResearchLedger(f"research ledger schema is outdated: {self.path}")
         self.db.executescript(
             """
             pragma journal_mode = wal;

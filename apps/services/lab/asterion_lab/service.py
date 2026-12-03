@@ -41,7 +41,7 @@ from asterion_lab import (
     wire,
     worker,
 )
-from asterion_lab.ledger import ResearchLedger
+from asterion_lab.ledger import OutdatedResearchLedger, ResearchLedger
 from asterion_lab.pool import PooledWorker as _PooledWorker
 from asterion_lab.runs import IDENTITY, Runs
 from asterion_lab.warehouse import write_durably
@@ -72,7 +72,12 @@ class Service:
         self._ledger: ResearchLedger | None = None
         # Runs and agent seats a stopped service left active ended with it.
         self.runs.interrupt()
-        if ledger := self._open_ledger():
+        try:
+            ledger = self._open_ledger()
+        except OutdatedResearchLedger as error:
+            log.write("error", MODULE, "ledger.unavailable", message=str(error))
+            ledger = None
+        if ledger is not None:
             ledger.interrupt_seats()
             for trial in ledger.pending_submissions():
                 ledger.resolve_submission(trial["session_id"], trial["hypothesis_id"], trial["id"], trial["kind"],
