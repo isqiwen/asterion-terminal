@@ -494,7 +494,10 @@ export function AutoResearch(context: TerminalContext) {
     modelsLoadedRef.current.add(runnerId);
     void readModels(runnerId)
       .then(models => {
-        if (models.length === 0) return;
+        if (models.length === 0) {
+          modelsLoadedRef.current.delete(runnerId);
+          return;
+        }
         setModelsByRunner(prev => ({ ...prev, [runnerId]: models }));
         writeCachedAiModels(runnerId, models);
         const current = readPreferences();
@@ -515,16 +518,17 @@ export function AutoResearch(context: TerminalContext) {
   }, [activeRunnerId, ensureModels]);
 
   const selectRunner = (runnerId: AiRunnerId) => {
-    savePreferences({ ...preferences, aiRunner: runnerId });
+    savePreferences({ ...readPreferences(), aiRunner: runnerId });
     ensureModels(runnerId);
   };
 
   const selectModel = (runnerId: AiRunnerId, model: string) => {
-    const next = { ...(preferences.aiModels ?? {}) };
+    const current = readPreferences();
+    const next = { ...(current.aiModels ?? {}) };
     const clean = model.trim();
     if (clean) next[runnerId] = clean;
     else delete next[runnerId];
-    savePreferences({ ...preferences, aiModels: next });
+    savePreferences({ ...current, aiModels: next });
   };
 
   const needsMcpSetup = mcpConfigured === false;

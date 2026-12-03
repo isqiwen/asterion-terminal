@@ -130,10 +130,13 @@ export async function writeTicket(
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction("tickets", "readwrite", { durability: "strict" });
       const store = tx.objectStore("tickets");
-      const open = action !== "review" && ticketLots(ticket, ticket.acknowledged) < ticket.total;
+      const open =
+        action !== "review" &&
+        ticket.issued > 0n &&
+        ticketLots(ticket, ticket.acknowledged) < ticket.total;
       const record = {
         ...ticket,
-        reviewed: action === "review",
+        reviewed: action === "review" || ticket.issued === 0n,
         open: Number(open),
         activeSlot: open ? ticket.slot : undefined,
       };

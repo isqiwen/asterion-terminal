@@ -11,7 +11,7 @@ import {
   scopeOf,
   type ScopeFields,
 } from "./research-lab";
-import { RunScope, useRunConditions } from "./RunScope";
+import { CapacityAction, RunScope, useRunConditions } from "./RunScope";
 
 vi.mock("../../src/bridge/lab", () => ({ lab: vi.fn(() => new Promise(() => {})) }));
 registerTerminalFeatures([feature]);
@@ -183,4 +183,24 @@ test("external saveConditions updates an already-mounted RunScope immediately", 
     });
   });
   expect(line(container)).toContain("滑点 4 跳");
+});
+
+test("CapacityAction enforces uint32 bounds and keeps the dialog open on failed submit", async () => {
+  const run = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  render(<CapacityAction run={run} />);
+  fireEvent.click(screen.getByRole("button", { name: "容量曲线" }));
+  const flows = screen.getByLabelText("同向外部委托档位（倍）") as HTMLInputElement;
+  fireEvent.change(flows, { target: { value: "5000000000" } });
+  fireEvent.click(screen.getByRole("button", { name: "生成曲线" }));
+  expect(run).not.toHaveBeenCalled();
+  expect(flows.validationMessage).toContain("4294967295");
+
+  fireEvent.change(flows, { target: { value: "1 5" } });
+  fireEvent.click(screen.getByRole("button", { name: "生成曲线" }));
+  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+  expect(screen.getByRole("button", { name: "生成曲线" })).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "生成曲线" }));
+  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() => expect(screen.queryByRole("button", { name: "生成曲线" })).toBeNull());
 });

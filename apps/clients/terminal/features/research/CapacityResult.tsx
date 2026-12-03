@@ -121,12 +121,14 @@ function CapacitySlice({
                 </button>
               )}
             </td>
-            <td className={signed(p.netReturn)}>
+            <td className={`numeric ${signed(p.netReturn)}`}>
               {p.outcome?.netPnl ? groupedText(p.outcome.netPnl) : "—"}
             </td>
-            <td>{p.netReturn === undefined ? "—" : percent(p.netReturn)}</td>
-            <td>{p.outcome ? p.run.metrics.fills : "—"}</td>
-            <td>{p.outcome?.unfilledCloseOrders ?? "—"}</td>
+            <td className={`numeric ${signed(p.netReturn)}`}>
+              {p.netReturn === undefined ? "—" : percent(p.netReturn)}
+            </td>
+            <td className="numeric">{p.outcome ? p.run.metrics.fills : "—"}</td>
+            <td className="numeric">{p.outcome?.unfilledCloseOrders ?? "—"}</td>
             <td title={p.run.error}>
               {t(
                 p.outcome && p.run.metrics.fills === 0

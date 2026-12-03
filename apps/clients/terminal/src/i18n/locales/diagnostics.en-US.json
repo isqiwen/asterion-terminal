@@ -440,5 +440,6 @@
   "a factor batch requires one or more evaluations": "A factor batch requires one or more evaluations.",
   "factor batch contains duplicate evaluation ids": "The factor batch contains duplicate evaluation IDs.",
   "backtest first_day must not be after last_day": "End date must not be before start date",
+  "non-speculative position blocks opening": "Non-speculative positions (hedge/arbitrage) block new opening orders",
   "cancelled": "Task cancelled"
 }

@@ -818,5 +818,6 @@
   "初始资金（元）": "Initial capital (CNY)",
   "排队中": "Queued",
   "横轴等距展示实测档位，空心点表示零成交。外部倍数按同向委托手数计算，历史行情价格固定。": "The horizontal axis spaces tested levels equally. Hollow points mark zero fills. External flow is measured in same-direction lots at fixed historical prices.",
-  "来源回测 {id}（已删除）": "Source backtest {id} (deleted)"
+  "来源回测 {id}（已删除）": "Source backtest {id} (deleted)",
+  "请填写 0 至 4294967295 的整数": "Enter whole numbers between 0 and 4294967295"
 }

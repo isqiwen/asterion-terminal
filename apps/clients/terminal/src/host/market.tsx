@@ -575,7 +575,7 @@ export function useMarketStatus(online: boolean): Status | null {
 // Polls one contract's intraday minute bars while mounted; stream restarts reset the series.
 export function useMarketMinutes(market: MarketView, row: QuoteRow) {
   const [series, setSeries] = useState<Minutes | null>(null);
-  const [error, setError] = useState<DisplayError>("");
+  const [error, setError] = useState<DisplayError | undefined>(undefined);
   const { exchange, symbol } = row.instrument!;
   const generation = contractGeneration(market, rowKey(row));
   const online = market.online;
@@ -600,7 +600,7 @@ export function useMarketMinutes(market: MarketView, row: QuoteRow) {
   };
   useEffect(() => {
     setSeries(null);
-    setError("");
+    setError(undefined);
   }, [exchange, symbol, generation]);
   useEffect(() => {
     epoch.current += 1;
@@ -615,5 +615,5 @@ export function useMarketMinutes(market: MarketView, row: QuoteRow) {
   useErrorNotification(error, "asterion.terminal.futures-market", "error", {
     dismissOnRecover: true,
   });
-  return { series, error };
+  return { series, error: error ?? "" };
 }

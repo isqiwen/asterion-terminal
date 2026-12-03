@@ -216,7 +216,7 @@ function buildTopicPrompt(topic, locale = "zh-CN") {
       : "",
     `试错预算：已用 ${topic.trialsUsed} / ${topic.trialBudget}（剩余 ${remaining} 次）。先在假设的 plan 登记 first_day、development_end、final_day、period 与 primary_horizon，每次试验使用 session_id 与 hypothesis_id。预算用尽后审计已有结果。`,
     `多代理协作要求：请为四个对抗角色分别拉起不继承父历史的独立子代理（均携带 MCP 工具权限）协同推进，尤其确保红队在独立上下文中审查构建结果、避免确认偏误。请严格使用四个角色席位名上报 ledger_update_seat：\`thinker\`（role=thinker）、\`barrier\`（role=barrier）、\`builder\`（role=builder）、\`redteam\`（role=red_team），不要注册 \`agent-lead\` 这类通用总控席位。`,
-    `流水线并发要求：在剩余预算允许时保持多席位流水线并发，不要退化成单棒串行等待——例如 builder 正在写策略跑回测时，同步让 thinker 吸收刚进墓地的死因起草下一批假设、让 barrier 并行筛查；结束探索后选定一个开发回测及同配置滑点压力扫描，再交红队开封。`,
+    `流水线并发要求：在剩余预算允许时保持多席位流水线并发，不要退化成单棒串行等待——例如 builder 正在写策略跑回测时，同步让 thinker 吸收刚进墓地的死因起草下一批假设、让 barrier 并行筛查；结束探索后选定一个冻结开发回测及其容量曲线（lab_capacity_curve），再交红队开封。`,
     `执行流程：（1）首轮响应立即由主控调用 ledger_update_seat 将即将派发的角色席位（如 thinker）标为 working，并同步拉起子代理接管执行（不要干等子代理冷启动完才首次上报）；随后由 thinker 调用 ledger_get_session 与 ledger_search_graveyard 避开历史死路并通过 ledger_upsert_hypothesis 提案；（2）barrier 做因子评价并执行 lab_barrier_check 前置拦截；（3）builder 用 lab_save_source 写策略并运行 lab_run_backtest / lab_run_sweep；（4）redteam 用 lab_red_team_audit 做对抗审查，证伪假设带 failure_tags 写入墓地。普通进度说明调用 ledger_post_event 时勿传 accepted=true（仅门禁通过/驳回才标 accepted）。结束前将全部席位更新为 idle。`,
   ]
     .filter(Boolean)
@@ -517,7 +517,6 @@ function createAiRunnerManager({
     const startedMs = Date.now();
     const childEnv = { ...buildChildEnv(), ASTERION_RESEARCH_SESSION: cleanTopic.id };
     const logPath = path.join(logsDir, `ai-${cleanTopic.id}-${startedMs}.log`);
-    const logStream = fs.createWriteStream(logPath, { flags: "w", mode: 0o600 });
 
     let args;
     let sendPromptOnStdin = true;
@@ -600,9 +599,10 @@ function createAiRunnerManager({
         "-",
       ];
     } else {
-      logStream.end();
       throw new Error(`Unsupported AI runner: ${runner.id}`);
     }
+
+    const logStream = fs.createWriteStream(logPath, { flags: "w", mode: 0o600 });
 
     const child = spawnFn(spec.command, ["-I", "-B", "-m", "asterion_lab.runner"], {
       cwd: workDir,

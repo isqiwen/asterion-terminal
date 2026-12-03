@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { beforeEach, expect, test, vi } from "vitest";
 import { WorkspaceActiveContext } from "../../src/host/polling";
 import { ManualReceipts } from "./OrderReceipts";
+import { listTickets, writeTicket, type ManualTicket } from "./manual-ticket";
 import { OrderTicket } from "./OrderTicket";
 import { feature } from "./feature";
 import { registerTerminalFeatures } from "../../src/host/feature-registry";
@@ -641,4 +642,33 @@ test("a failed local receipt write keeps the manual order off the wire", async (
   fireEvent.click(screen.getByRole("button", { name: /买入 rb2610/ }));
   expect((await screen.findByRole("alert")).textContent).toContain("receipt storage unavailable");
   expect(run).not.toHaveBeenCalled();
+});
+
+test("aborting leg 1 before any RPC leaves the manual slot unlocked", async () => {
+  const ticket: ManualTicket = {
+    id: "zero-issued-ticket",
+    account: "sim",
+    accountId: "sim",
+    destination: "sim",
+    slot: JSON.stringify(["sim", "SHFE.rb2610", Side.BUY, Offset.OPEN]),
+    created: Date.now(),
+    exchange: "SHFE",
+    symbol: "rb2610",
+    side: Side.BUY,
+    offset: Offset.OPEN,
+    price: "3500",
+    total: 5n,
+    step: 2n,
+    issued: 1n,
+    acknowledged: 0n,
+  };
+  await writeTicket(ticket, "start");
+  expect((await listTickets("account", "sim", 0, 10)).rows[0]?.reviewed).toBe(false);
+  // Simulates tab switch/policy refresh during initial IndexedDB write before leg 1 is sent.
+  ticket.issued = 0n;
+  await writeTicket(ticket, "progress");
+  expect((await listTickets("account", "sim", 0, 10)).rows[0]?.reviewed).toBe(true);
+  // A subsequent ticket on the same slot can start immediately without a ConstraintError.
+  await writeTicket({ ...ticket, id: "second-ticket", issued: 1n }, "start");
+  expect((await listTickets("account", "sim", 0, 10)).total).toBe(2);
 });

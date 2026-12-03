@@ -399,7 +399,7 @@ export function StrategyLab(context: TerminalContext) {
     setBusy(false);
   };
   const startCapacity = (runId: string, axes: CapacityAxes) =>
-    void reportActed.attempt(async () => {
+    reportActed.attempt(async () => {
       const value = capacityRequest(
         runId,
         axes,
@@ -596,13 +596,16 @@ export function StrategyLab(context: TerminalContext) {
             <h2>
               {shownReport.kind === "sweep"
                 ? t(
-                    activeSweep?.id === shownReport.id && activeSweep.runs[0]?.params[slippageKey]
-                      ? "滑点压力测试 {id}"
+                    activeSweep?.id === shownReport.id && activeSweep.capacityCurve
+                      ? "容量曲线 {id}"
                       : activeSweep?.id === shownReport.id &&
-                          new Set(activeSweep.runs.map(run => run.symbols.join(","))).size > 1 &&
-                          Object.keys(activeSweep.runs[0]?.params ?? {}).length === 0
-                        ? "多品种回测 {id}"
-                        : "扫描 {id}",
+                          activeSweep.runs[0]?.params[slippageKey]
+                        ? "滑点压力测试 {id}"
+                        : activeSweep?.id === shownReport.id &&
+                            new Set(activeSweep.runs.map(run => run.symbols.join(","))).size > 1 &&
+                            Object.keys(activeSweep.runs[0]?.params ?? {}).length === 0
+                          ? "多品种回测 {id}"
+                          : "扫描 {id}",
                     {
                       id: recordName(
                         shownReport.id,

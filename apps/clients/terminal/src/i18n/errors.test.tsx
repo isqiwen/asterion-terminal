@@ -152,6 +152,11 @@ test("RPC, stream, TLS and Lab schema failures state exact causes in both langua
       "AI 研究账本格式已过期",
       "AI research ledger uses an outdated format",
     ],
+    [
+      "non-speculative position blocks opening: SHFE.rb2610",
+      "非投机持仓",
+      "Non-speculative positions",
+    ],
   ] as const;
   for (const [diagnostic, zh, en] of cases) {
     setLocale("zh-CN");

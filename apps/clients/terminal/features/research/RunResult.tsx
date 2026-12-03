@@ -732,7 +732,7 @@ export function RunResult({
     <div className="lab-result">
       {openSweep &&
         (detail.capacitySweepIds ?? []).map(sweep => (
-          <button key={sweep} className="lab-link" onClick={() => openSweep(sweep)}>
+          <button key={sweep} type="button" className="lab-link" onClick={() => openSweep(sweep)}>
             {t("容量曲线 {id}", { id: sweep })}
           </button>
         ))}

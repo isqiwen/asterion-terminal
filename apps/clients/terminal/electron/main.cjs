@@ -96,7 +96,11 @@ function shutdownHost() {
   return (stoppingHost ??= (async () => {
     setPreventSleep(false);
     crashParsing.abort();
-    await aiRunner?.stopAll();
+    try {
+      await aiRunner?.stopAll();
+    } catch (error) {
+      report("ai.stop.failed", error);
+    }
     try {
       lab?.close();
     } catch {
@@ -112,7 +116,7 @@ function shutdownHost() {
 const crashParsing = new AbortController();
 app.once("will-quit", event => {
   event.preventDefault();
-  void shutdownHost().then(() => app.exit(0));
+  void shutdownHost().finally(() => app.exit(0));
 });
 void processCrashReports(dumps, resources, report, crashParsing.signal).catch(error =>
   report("crash.report.failed", error),
@@ -306,7 +310,6 @@ async function openSettings(category) {
 }
 app.on("before-quit", () => {
   quitting = true;
-  if (settings && !settings.isDestroyed()) settings.destroy();
 });
 app.on("window-all-closed", () => app.quit());
 app
@@ -589,17 +592,22 @@ app
     };
     main.webContents.on("will-prevent-unload", event => {
       if (forceQuit || confirmResearchClose()) event.preventDefault();
+      else quitting = false;
     });
     main.on("close", event => {
       if (!forceQuit && aiRunner.hasActive()) {
         if (!confirmResearchClose()) {
+          quitting = false;
           event.preventDefault();
           return;
         }
         forceQuit = true;
       }
       quitting = true;
-      settings?.destroy();
+    });
+    main.on("closed", () => {
+      quitting = true;
+      if (settings && !settings.isDestroyed()) settings.destroy();
     });
     await main.loadURL(`${origin}/index.html`);
     // Opens filling the screen; it can still be resized or restored.

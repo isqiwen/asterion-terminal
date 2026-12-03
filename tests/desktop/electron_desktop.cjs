@@ -425,16 +425,30 @@ async function closeDesktop(application) {
     closePids.forEach(pid => process.kill(pid, 0));
     const mainWindow = await application.browserWindow(page);
     await application.evaluate(({ dialog }) => {
+      globalThis.__origShowMessageBoxSync = dialog.showMessageBoxSync;
       dialog.showMessageBoxSync = () => 0;
     });
-    await mainWindow.evaluate(win => win.close());
-    assert.equal(await mainWindow.evaluate(win => win.isDestroyed()), false);
-    closePids.forEach(pid => process.kill(pid, 0));
-    await application.evaluate(({ dialog }) => {
-      dialog.showMessageBoxSync = () => 1;
-    });
-    await closeDesktop(application);
-    application = undefined;
+    try {
+      await mainWindow.evaluate(win => win.close());
+      assert.equal(await mainWindow.evaluate(win => win.isDestroyed()), false);
+      closePids.forEach(pid => process.kill(pid, 0));
+      await application.evaluate(({ dialog }) => {
+        dialog.showMessageBoxSync = () => 1;
+      });
+      await closeDesktop(application);
+      application = undefined;
+    } finally {
+      if (application) {
+        await application
+          .evaluate(({ dialog }) => {
+            if (globalThis.__origShowMessageBoxSync) {
+              dialog.showMessageBoxSync = globalThis.__origShowMessageBoxSync;
+              delete globalThis.__origShowMessageBoxSync;
+            }
+          })
+          .catch(() => {});
+      }
+    }
     await checkStopped("close-runner", closePids);
     application = await launch();
     const restored = await application.firstWindow();

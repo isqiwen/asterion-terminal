@@ -114,6 +114,7 @@ export const prefixedDiagnostics: readonly (readonly [string, string, boolean?])
   ["invalid daily cancel limit: ", "invalid daily cancel limit"],
   ["futures.daily has no settlement price for ", "daily bars lack settlement price"],
   ["instruments cannot be read: ", "instruments cannot be read"],
+  ["non-speculative position blocks opening: ", "non-speculative position blocks opening"],
 ];
 
 const ctpReasons: Record<number, string> = {

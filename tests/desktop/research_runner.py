@@ -22,7 +22,10 @@ if sys.argv[1:] == ["--child"]:
             mcp.stdin.flush()
             reply = json.loads(mcp.stdout.readline())
             assert not reply["result"]["isError"], reply
-            (root / f"{topic}.json").write_text(json.dumps([os.getppid(), os.getpid(), mcp.pid]))
+            target = root / f"{topic}.json"
+            tmp = root / f".{topic}.{os.getpid()}.tmp"
+            tmp.write_text(json.dumps([os.getppid(), os.getpid(), mcp.pid]))
+            os.replace(tmp, target)
             time.sleep(60)
         finally:
             mcp.stdin.close()

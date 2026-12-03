@@ -33,7 +33,11 @@ import {
 const t = (key: string, values?: MessageValues) =>
   translate("asterion.terminal.research", key, values);
 
-export function CapacityAction({ run }: { run: (axes: CapacityAxes) => void }) {
+export function CapacityAction({
+  run,
+}: {
+  run: (axes: CapacityAxes) => Promise<boolean> | boolean | void;
+}) {
   const [open, setOpen] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   useModalDialog(dialog, open);
@@ -52,20 +56,36 @@ export function CapacityAction({ run }: { run: (axes: CapacityAxes) => void }) {
         >
           <form
             className="lab-scope-form"
-            onSubmit={event => {
+            onSubmit={async event => {
               event.preventDefault();
-              const form = new FormData(event.currentTarget);
+              const formElement = event.currentTarget;
+              const form = new FormData(formElement);
               const values = (name: string) =>
                 String(form.get(name))
                   .trim()
                   .split(/[\s,，、]+/)
                   .filter(Boolean);
-              run({
+              const flows = values("flows").map(Number);
+              const ticks = values("ticks").map(Number);
+              const validUint32 = (v: number) => Number.isInteger(v) && v >= 0 && v <= 0xffffffff;
+              for (const [fieldName, nums] of [
+                ["flows", flows],
+                ["ticks", ticks],
+              ] as const) {
+                const input = formElement.elements.namedItem(fieldName) as HTMLInputElement | null;
+                if (!nums.every(validUint32)) {
+                  input?.setCustomValidity(t("请填写 0 至 4294967295 的整数"));
+                  input?.reportValidity();
+                  return;
+                }
+                input?.setCustomValidity("");
+              }
+              const ok = await run({
                 deposits: values("deposits"),
-                flows: values("flows").map(Number),
-                ticks: values("ticks").map(Number),
+                flows,
+                ticks,
               });
-              setOpen(false);
+              if (ok !== false) setOpen(false);
             }}
           >
             <h3>{t("容量曲线")}</h3>
@@ -84,6 +104,7 @@ export function CapacityAction({ run }: { run: (axes: CapacityAxes) => void }) {
                     name={name}
                     placeholder={t("默认档位")}
                     pattern={`\\s*${n}(?:[\\s,，、]+${n})*\\s*`}
+                    onChange={event => event.currentTarget.setCustomValidity("")}
                   />
                 </label>
               );

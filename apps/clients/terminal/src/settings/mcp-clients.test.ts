@@ -110,3 +110,26 @@ test("installs, updates, and uninstalls MCP config across Antigravity, Claude Co
   expect(codexAfter).not.toContain("asterion-lab");
   expect(codexAfter).toContain("[mcp_servers.other]");
 });
+
+test("marks Codex MCP config outdated when default_tools_approval_mode is missing", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "asterion-mcp-codex-"));
+  dirs.push(home);
+  const opts = {
+    pythonExecutable: "/opt/asterion/python/bin/python3",
+    asterionRoot: path.join(home, ".local", "share", "asterion"),
+    homeDir: home,
+    platform: "linux",
+  };
+  fs.mkdirSync(path.join(home, ".codex"), { recursive: true });
+  fs.writeFileSync(
+    path.join(home, ".codex", "config.toml"),
+    [
+      '[mcp_servers."asterion-lab"]',
+      'command = "/opt/asterion/python/bin/python3"',
+      'args = ["-I", "-B", "-m", "asterion_lab.mcp"]',
+    ].join("\n") + "\n",
+  );
+  expect(mcpClients.listClientStatuses(opts).find(c => c.id === "codex")?.state).toBe("outdated");
+  mcpClients.configureClient("codex", "install", opts);
+  expect(mcpClients.listClientStatuses(opts).find(c => c.id === "codex")?.state).toBe("configured");
+});

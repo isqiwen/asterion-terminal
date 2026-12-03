@@ -463,7 +463,9 @@ export function ReconcileView({
             )}
           </StatusBadge>
         )}
-        {report?.metadata.warmup_only && <StatusBadge tone="neutral">{t("仅预热")}</StatusBadge>}
+        {report?.metadata.warmup_only && (!report.ok || pendingSettlement) && (
+          <StatusBadge tone="neutral">{t("仅预热")}</StatusBadge>
+        )}
         <span className="lab-spacer" />
         {report && <CopySummaryButton build={() => formatReconcileSummaryMarkdown(report)} />}
         {report?.metadata.run_id && openRun && (

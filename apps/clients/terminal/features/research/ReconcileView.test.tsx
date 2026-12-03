@@ -253,3 +253,75 @@ test("reconciles paginated live records, renders diffs, and applies slippage to 
   expect(screen.queryByText("发现差异")).toBeNull();
   expect(screen.queryByRole("button", { name: "查看对照回测" })).toBeNull();
 });
+
+test("warmup-only clean reconciliation renders a single warmup badge without duplication", async () => {
+  vi.mocked(lab).mockReset();
+  vi.mocked(tradingCall).mockResolvedValue(
+    create(StrategyRunsSchema, { runs: [{ id: "inst-w", steps: 2n }] }) as never,
+  );
+  const report = {
+    ok: true,
+    totals: { fill_diffs: 0, account_diffs: 0, bar_diffs: 0 },
+    statement_diffs: [],
+    opening_positions: [],
+    matched_fills: [],
+    unfilled_orders: [],
+    other_fills: [],
+    metadata: {
+      instance_id: "inst-w",
+      run_id: "",
+      package: "ma_cross.MaCross/20260101-000000",
+      dataset_version: "a".repeat(64),
+      period: "day",
+      symbols: ["SHFE/rb/2026-05"],
+      slippage_ticks: 0,
+      window_begin_day: "2026-01-05",
+      window_end_day: "2026-01-06",
+      fill_window_begin: "2026-01-05",
+      warmup_only: true,
+      opening_source: "warmup",
+    },
+    summary: {
+      statement: { status: "pending" },
+      bars: { matched: 2, missing_in_live: 0, extra_in_live: 0, mismatched: 0, ok: true },
+      recorded_bars: { matched: 2, missing_in_live: 0, extra_in_live: 0, mismatched: 0, ok: true },
+      decisions: { matched: 2, missing_in_live: 0, extra_in_live: 0, mismatched: 0, ok: true },
+      fills: {
+        live_fill_count: 0,
+        backtest_fill_count: 0,
+        matched: 0,
+        mismatched: 0,
+        missing_in_live: 0,
+        extra_in_live: 0,
+        ok: true,
+      },
+      account: { days: 0, matched: 0, mismatched: 0, missing: 0, pending_days: [], ok: true },
+    },
+    bar_diffs: [],
+    recorded_bar_diffs: [],
+    decision_diffs: [],
+    fill_diffs: [],
+    account_diffs: [],
+  };
+  vi.mocked(lab).mockImplementation(
+    async op =>
+      create(
+        ReconcileResultSchema,
+        op.case === "reconcileLive"
+          ? { reportId: "r-w" }
+          : { pages: 1, report: JSON.stringify(report) },
+      ) as never,
+  );
+  render(
+    <ReconcileView
+      accounts={[account]}
+      repository="/tmp/repo"
+      initialAccount="acct-sim"
+      initialInstance="inst-w"
+      autoStart
+      back={vi.fn()}
+    />,
+  );
+  await screen.findByText("仅预热");
+  expect(screen.getAllByText("仅预热")).toHaveLength(1);
+});

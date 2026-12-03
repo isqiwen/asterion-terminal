@@ -242,7 +242,7 @@ export function Runs(context: TerminalContext) {
     });
 
   const startCapacity = (runId: string, axes: CapacityAxes) =>
-    void acted.attempt(async () => {
+    acted.attempt(async () => {
       const value = capacityRequest(runId, axes, readPreferences().labProcesses);
       await lab({ case: "startSweep", value });
       setShown({ kind: "sweep", id: value.id });
@@ -733,7 +733,7 @@ function RunHeader({
   back: () => void;
   renamed: () => Promise<void>;
   loadIntoStrategy: () => void;
-  capacityCurve?: (axes: CapacityAxes) => void;
+  capacityCurve?: (axes: CapacityAxes) => Promise<boolean> | boolean | void;
   deploy?: () => void;
   cancel?: () => void;
   remove: () => void;

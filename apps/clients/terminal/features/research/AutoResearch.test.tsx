@@ -830,3 +830,103 @@ test("extractHandoffs emits only clockwise pipeline and graveyard feedback arcs 
     { from: "thinker", to: "barrier" },
   ]);
 });
+
+test("retries model discovery after an empty response and keeps runner preference when creating a topic", async () => {
+  localStorage.clear();
+  localStorage.setItem("asterion.preferences", JSON.stringify({ aiRunner: "claude" }));
+  vi.mocked(lab).mockReset();
+  const createdTopic = create(ResearchSessionSummarySchema, {
+    id: "rs-new-pref",
+    title: "新课题",
+    datasetVersion: "abcdef1234567890",
+    trialBudget: 25,
+    status: "active",
+  });
+  vi.mocked(lab).mockImplementation(async op => {
+    if (op?.case === "listResearchSessions")
+      return create(ResearchSessionsSchema, { sessions: [] }) as never;
+    if (op?.case === "createResearchSession") return createdTopic as never;
+    if (op?.case === "getResearchSession")
+      return create(ResearchSessionDetailSchema, { session: createdTopic }) as never;
+    return {} as never;
+  });
+  const aiModels = vi
+    .fn()
+    .mockImplementation(async (id: string) =>
+      id === "antigravity"
+        ? aiModels.mock.calls.filter(c => c[0] === "antigravity").length === 1
+          ? []
+          : [{ id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" }]
+        : [],
+    );
+  const runners = [
+    {
+      id: "claude" as const,
+      name: "Claude Code",
+      available: true,
+      mcpConfigured: true,
+      executable: "/bin/claude",
+    },
+    {
+      id: "antigravity" as const,
+      name: "Antigravity",
+      available: true,
+      mcpConfigured: true,
+      executable: "/bin/agy",
+    },
+  ];
+  const aiStart = vi.fn().mockResolvedValue({
+    runners,
+    runs: [
+      {
+        topicId: "rs-new-pref",
+        runnerId: "antigravity",
+        runnerName: "Antigravity",
+        model: "gemini-4-neon-high",
+        state: "running",
+        pid: 123,
+        startedMs: Date.now(),
+        finishedMs: 0,
+        exitCode: null,
+        logPath: "/tmp/ai.log",
+        lastLine: "",
+        error: "",
+      },
+    ],
+  });
+  vi.stubGlobal("asterionDesktop", {
+    aiState: vi.fn().mockResolvedValue({ runners, runs: [] }),
+    aiModels,
+    aiStart,
+    mcpStatus: vi.fn().mockResolvedValue([{ id: "claude", state: "configured", detected: true }]),
+  });
+  try {
+    render(<AutoResearch {...makeContext()} />);
+    await waitFor(() => expect(aiModels).toHaveBeenCalledWith("claude"));
+    fireEvent.click(await screen.findByRole("button", { name: "新建课题" }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText("课题主题"), { target: { value: "新课题" } });
+    // First switch to antigravity returns [] -> must NOT be permanently cached as loaded.
+    fireEvent.change(within(dialog).getByLabelText("AI 启动器"), {
+      target: { value: "antigravity" },
+    });
+    await waitFor(() =>
+      expect(aiModels.mock.calls.filter(c => c[0] === "antigravity")).toHaveLength(1),
+    );
+    // Switch away and back -> retries aiModels("antigravity") and populates the model option.
+    fireEvent.change(within(dialog).getByLabelText("AI 启动器"), { target: { value: "claude" } });
+    fireEvent.change(within(dialog).getByLabelText("AI 启动器"), {
+      target: { value: "antigravity" },
+    });
+    const modelSelect = within(dialog).getByLabelText("AI 模型");
+    await waitFor(() => expect(within(modelSelect).getByText("Gemini 4 Neon (High)")).toBeTruthy());
+    fireEvent.change(modelSelect, { target: { value: "gemini-4-neon-high" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "创建并启动" }));
+    await waitFor(() => expect(aiStart).toHaveBeenCalled());
+    const saved = JSON.parse(localStorage.getItem("asterion.preferences") ?? "{}");
+    expect(saved.aiRunner).toBe("antigravity");
+    expect(saved.aiModels?.antigravity).toBe("gemini-4-neon-high");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

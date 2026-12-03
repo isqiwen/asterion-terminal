@@ -440,5 +440,6 @@
   "a factor batch requires one or more evaluations": "批量因子评价至少需要选择一个因子",
   "factor batch contains duplicate evaluation ids": "批量因子评价包含重复的评价编号",
   "backtest first_day must not be after last_day": "结束日不能早于开始日",
+  "non-speculative position blocks opening": "账户存在非投机持仓（套保/套利），已禁止新增开仓",
   "cancelled": "任务已取消"
 }

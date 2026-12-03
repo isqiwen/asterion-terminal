@@ -168,6 +168,7 @@ function readTomlEntry(filePath) {
   if (!span) return null;
   let command = "";
   let args = [];
+  let approvalMode = "";
   for (let i = span.start + 1; i < span.end; i += 1) {
     const line = lines[i].trim();
     if (line.startsWith("command")) {
@@ -183,9 +184,12 @@ function readTomlEntry(filePath) {
           /* Ignore non-JSON TOML array edge cases when comparing. */
         }
       }
+    } else if (line.startsWith("default_tools_approval_mode")) {
+      const m = line.match(/^default_tools_approval_mode\s*=\s*("(?:\\.|[^"\\])*")/);
+      if (m) approvalMode = JSON.parse(m[1]);
     }
   }
-  return { command, args };
+  return { command, args, approvalMode };
 }
 
 function formatCodexBlock(spec) {
@@ -247,7 +251,9 @@ function listClientStatuses(options) {
       const current =
         def.format === "json" ? readJsonEntry(def.configPath) : readTomlEntry(def.configPath);
       if (current) {
-        state = sameSpec(current, spec) ? "configured" : "outdated";
+        const upToDate =
+          sameSpec(current, spec) && (def.format !== "toml" || current.approvalMode === "approve");
+        state = upToDate ? "configured" : "outdated";
       }
     } catch (err) {
       state = "error";
