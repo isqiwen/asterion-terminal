@@ -248,7 +248,10 @@ base = {
     "seat": "builder-1",
 }
 bt = call("lab_run_backtest", base | {"id": "bt-e2e-auto-1"})
-call("lab_run_sweep", base | {"id": "cost-e2e-auto", "stress_slippage_ticks": [1, 2], "competing_flow_multiple": 1})
+curve = call("lab_capacity_curve", {"run_id": bt["id"], "id": "cost-e2e-auto",
+    "deposits": ["50000"], "competing_flow_multiples": [1], "slippage_ticks": [1, 2],
+    "processes": 1, "session_id": base["session_id"], "hypothesis_id": base["hypothesis_id"]})
+assert len(curve["runs"]) == 6 and all(r["net_pnl"] is not None for r in curve["runs"]), curve
 assert bt["state"] == "succeeded", bt
 audit = call("lab_red_team_audit", {
     "session_id": "rs-e2e-1", "hypothesis_id": "H-e2e-1", "run_id": "bt-e2e-auto-1",
@@ -340,5 +343,13 @@ proc.wait(timeout=15)
     await expect(page.getByText("预登记", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "留出回测", exact: true }).click();
     await expect(page.getByRole("heading", { name: "月度收益" })).toBeVisible({ timeout: 15000 });
+    await page.getByRole("button", { name: "← 回测记录" }).click();
+    await page.getByRole("button", { name: /容量曲线.*cost-e2e-auto/ }).click();
+    await expect(page.getByRole("region", { name: "个人资金 · 零外部委托" })).toBeVisible();
+    const crowd = page.getByRole("region", { name: /同向拥挤 · 本金/ });
+    await expect(crowd.getByRole("button", { name: "1×" })).toBeVisible();
+    await page.getByRole("combobox", { name: "滑点（跳）" }).selectOption("2");
+    await crowd.getByRole("button", { name: "1×" }).click();
+    await expect(page.getByRole("heading", { name: "月度收益" })).toBeVisible();
   },
 );

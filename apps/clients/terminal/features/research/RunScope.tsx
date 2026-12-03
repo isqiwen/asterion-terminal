@@ -1,3 +1,5 @@
+import { useRef, useState } from "react";
+import { backdropDismiss, useModalDialog } from "../../src/ui/dialog";
 import type { TerminalContext } from "../../src/host/feature-registry";
 import { getLocale, type MessageValues, translate } from "../../src/i18n";
 import { DateInput } from "../../src/ui/DateInput";
@@ -15,6 +17,7 @@ import {
   saveConditions,
   scopeOf,
   subscribeConditions,
+  type CapacityAxes,
   type RunForm,
   type ScopeFields,
 } from "./research-lab";
@@ -30,36 +33,71 @@ import {
 const t = (key: string, values?: MessageValues) =>
   translate("asterion.terminal.research", key, values);
 
-export function StressAction({
-  initial,
-  run,
-}: {
-  initial?: number;
-  run: (multiple: number) => void;
-}) {
+export function CapacityAction({ run }: { run: (axes: CapacityAxes) => void }) {
+  const [open, setOpen] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  useModalDialog(dialog, open);
   return (
-    <form
-      className="lab-stress-action"
-      onSubmit={event => {
-        event.preventDefault();
-        run(Number(new FormData(event.currentTarget).get("multiple")));
-      }}
-    >
-      <label title={t("外部同向委托手数相对本账户的倍数，按比例共享同合约当根 K 线的撮合量限。")}>
-        {t("同向外部委托 ×{mult}", { mult: "" })}
-        <input
-          name="multiple"
-          type="number"
-          min={1}
-          max={4294967295}
-          required
-          defaultValue={initial || 1}
-        />
-      </label>
-      <button type="submit" className="lab-link">
-        {t("滑点与拥挤压测")}
+    <>
+      <button type="button" className="lab-link" onClick={() => setOpen(true)}>
+        {t("容量曲线")}
       </button>
-    </form>
+      {open && (
+        <dialog
+          ref={dialog}
+          className="lab-scope-dialog"
+          aria-label={t("容量曲线")}
+          onClick={backdropDismiss(() => setOpen(false))}
+          onCancel={() => setOpen(false)}
+        >
+          <form
+            className="lab-scope-form"
+            onSubmit={event => {
+              event.preventDefault();
+              const form = new FormData(event.currentTarget);
+              const values = (name: string) =>
+                String(form.get(name))
+                  .trim()
+                  .split(/[\s,，、]+/)
+                  .filter(Boolean);
+              run({
+                deposits: values("deposits"),
+                flows: values("flows").map(Number),
+                ticks: values("ticks").map(Number),
+              });
+              setOpen(false);
+            }}
+          >
+            <h3>{t("容量曲线")}</h3>
+            {(
+              [
+                ["deposits", "个人资金档位（元）"],
+                ["flows", "同向外部委托档位（倍）"],
+                ["ticks", "滑点档位（跳）"],
+              ] as const
+            ).map(([name, label]) => {
+              const n = name === "deposits" ? "[0-9]+(?:[.][0-9]{1,8})?" : "[0-9]+";
+              return (
+                <label key={name}>
+                  {t(label)}
+                  <input
+                    name={name}
+                    placeholder={t("默认档位")}
+                    pattern={`\\s*${n}(?:[\\s,，、]+${n})*\\s*`}
+                  />
+                </label>
+              );
+            })}
+            <footer>
+              <button type="button" onClick={() => setOpen(false)}>
+                {t("取消")}
+              </button>
+              <button type="submit">{t("生成曲线")}</button>
+            </footer>
+          </form>
+        </dialog>
+      )}
+    </>
   );
 }
 

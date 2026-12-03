@@ -314,14 +314,40 @@ button.lab-heatmap-cell:enabled:not([aria-disabled="true"]):is(:hover, :focus-vi
 .lab-rename input {
   width: 260px;
 }
-.lab-stress-action,
-.lab-stress-action label {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
+.lab-capacity-slice {
+  min-width: 0;
 }
-.lab-stress-action input {
-  width: 7ch;
+.lab-capacity-slice svg {
+  display: block;
+  width: 100%;
+  max-height: 210px;
+  margin: var(--space-2) 0;
+}
+.lab-capacity-slice svg text {
+  fill: var(--muted);
+  font-size: 11px;
+}
+.lab-capacity-slice svg .grid {
+  stroke: var(--line);
+}
+.lab-capacity-slice svg .zero {
+  stroke: var(--muted);
+  stroke-dasharray: 3 3;
+}
+.lab-capacity-slice .series {
+  stroke: var(--accent);
+  stroke-width: 2;
+  fill: none;
+}
+.lab-capacity-slice circle {
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+.lab-capacity-slice .traded {
+  fill: var(--accent);
+}
+.lab-capacity-slice .empty {
+  fill: var(--panel);
 }
 .lab-report-tabs {
   margin-top: var(--space-2);

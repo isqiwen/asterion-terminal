@@ -30,6 +30,7 @@ TASK_KINDS = {
     "sweep": TaskKind.TASK_KIND_SWEEP,
     "batch": TaskKind.TASK_KIND_BATCH,
     "slippage": TaskKind.TASK_KIND_SLIPPAGE_STRESS,
+    "capacity": TaskKind.TASK_KIND_CAPACITY_CURVE,
     "rolling": TaskKind.TASK_KIND_ROLLING,
     "factor": TaskKind.TASK_KIND_FACTOR,
     "factor_batch": TaskKind.TASK_KIND_FACTOR_BATCH,
@@ -110,6 +111,10 @@ def summary(item, row):
     item.sweep_succeeded = row.get("sweep_succeeded", 0)
     item.sweep_running = row.get("sweep_running", False)
     item.sweep_strategies = row.get("sweep_strategies", 0)
+    item.capacity_sweep = bool(row.get("capacity_source"))
+    if row.get("net_pnl") is not None:
+        item.capacity_outcome.net_pnl.text = text(row["net_pnl"])
+        item.capacity_outcome.unfilled_close_orders = row["unfilled_closes"]
     # A sweep's run that has not started has no record yet.
     if "symbols" in row:
         item.label = row["label"]

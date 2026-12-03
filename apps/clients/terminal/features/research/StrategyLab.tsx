@@ -25,7 +25,8 @@ import {
   savedForm,
   scopeOf,
   slippageKey,
-  stressFromRun,
+  capacityRequest,
+  type CapacityAxes,
   type RunForm,
 } from "./research-lab";
 import { symbolsOf } from "./research-storage";
@@ -44,7 +45,7 @@ import {
 } from "./LabParts";
 import { metric, runTones, signed, states } from "./result-parts";
 import { RunResult } from "./RunResult";
-import { RunScope, StressAction, useRunConditions } from "./RunScope";
+import { RunScope, CapacityAction, useRunConditions } from "./RunScope";
 import { strategyResult, StrategyLibrary, useStrategyBatch } from "./StrategyLibrary";
 import { SweepResult } from "./SweepResult";
 import { datePlaceholders, useStoredCatalog } from "./SymbolPicker";
@@ -397,19 +398,15 @@ export function StrategyLab(context: TerminalContext) {
     });
     setBusy(false);
   };
-  const startSlippageStress = (runId: string, multiple: number) =>
+  const startCapacity = (runId: string, axes: CapacityAxes) =>
     void reportActed.attempt(async () => {
-      const detail = await lab({ case: "getRun", value: { id: runId } });
-      const sweepId = identity(detail.summary?.strategy || "stress", "slip");
-      await lab({
-        case: "startSweep",
-        value: {
-          id: sweepId,
-          ...stressFromRun(detail, multiple),
-          processes: Number(form.processes) || readPreferences().labProcesses,
-        },
-      });
-      setReport({ kind: "sweep", id: sweepId });
+      const value = capacityRequest(
+        runId,
+        axes,
+        Number(form.processes) || readPreferences().labProcesses,
+      );
+      await lab({ case: "startSweep", value });
+      setReport({ kind: "sweep", id: value.id });
       setTab("result");
     });
   const applyRunToForm = (runId: string) =>
@@ -673,10 +670,10 @@ export function StrategyLab(context: TerminalContext) {
                 >
                   {t(pinnedId === shownReport.id ? "取消基准" : "设为基准")}
                 </button>
-                <StressAction
+                <CapacityAction
                   key={shownReport.id}
-                  initial={activeRun?.settings?.competingFlowMultiple}
-                  run={multiple => startSlippageStress(shownReport.id, multiple)}
+
+                  run={axes => startCapacity(shownReport.id, axes)}
                 />
                 <button
                   type="button"
@@ -804,6 +801,7 @@ export function StrategyLab(context: TerminalContext) {
                 />
                 {report.kind === "run" ? (
                   <RunResult
+                    openSweep={id => setReport({ kind: "sweep", id })}
                     key={report.id}
                     id={report.id}
                     state={activeState}
@@ -830,6 +828,7 @@ export function StrategyLab(context: TerminalContext) {
                     selected={activeSweep.selected}
                     pbo={activeSweep.pbo}
                     pboRankCorr={activeSweep.pboRankCorr}
+                    capacity={activeSweep.capacityCurve}
                     correlationLabels={activeSweep.correlationLabels}
                     correlations={activeSweep.correlations}
                     correlationDays={activeSweep.correlationDays}

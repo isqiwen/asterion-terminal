@@ -17,8 +17,6 @@ import type {
 import type { ParameterValueSchema } from "../../src/generated/asterion/strategy_pb";
 import { type ConditionSet, readConditionSet, sameSymbolList, symbolsOf } from "./research-storage";
 
-import { SLIPPAGE_STRESS_TICKS } from "./research-analytics";
-
 const t = (key: string, values?: MessageValues) =>
   translate("asterion.terminal.research", key, values);
 type ValueInit = MessageInitShape<typeof ParameterValueSchema>;
@@ -263,14 +261,18 @@ export const batchKey = "__strategy__";
 export const slippageKey = "__slippage__";
 export const batchStrategy = (run: RunSummary) => parameterText(run.params[batchKey]);
 
-export function stressFromRun(detail: RunDetail, multiple: number) {
-  if (JSON.parse(detail.record).statistics?.rolling)
-    throw new Error(t("滑点压力测试需要选择单次候选回测"));
+export type CapacityAxes = { deposits: string[]; flows: number[]; ticks: number[] };
+
+export function capacityRequest(runId: string, axes: CapacityAxes, processes: number) {
   return {
-    frozenStress: { runId: detail.summary!.id, competingFlowMultiple: multiple },
-    slippageTicks: [
-      ...new Set([...SLIPPAGE_STRESS_TICKS, detail.summary!.settings?.slippageTicks ?? 0]),
-    ],
+    id: identity("capacity", "curve"),
+    capacityCurve: {
+      runId,
+      deposits: axes.deposits.map(decimal),
+      competingFlowMultiples: axes.flows,
+    },
+    slippageTicks: axes.ticks,
+    processes,
   };
 }
 

@@ -193,14 +193,14 @@ function buildTopicPrompt(topic, locale = "zh-CN") {
     return [
       `Continue Asterion Lab research topic \`${topic.id}\` (${topic.title}) via the \`asterion-lab\` MCP server.`,
       topic.goal ? `Goal: ${topic.goal}` : "",
-      "Explain why the edge could persist as others copy it. Register plan.competing_flow_multiple (at least 1) before any runs. Keep personal capital fixed and use that multiple in the Red Team slippage sweep.",
+      "Explain why the edge could persist as others copy it. Register plan.competing_flow_multiple (at least 1) before any runs. Run lab_capacity_curve on the frozen development candidate. Use its source capital and registered multiple for the Red Team audit.",
       topic.datasetVersion ? `Pinned dataset_version: ${topic.datasetVersion}` : "",
       topic.holdoutBegin
         ? `Sealed holdout_begin: ${topic.holdoutBegin} (only lab_red_team_audit can open this holdout once for the frozen candidate).`
         : "",
       `Trial budget: ${topic.trialsUsed}/${topic.trialBudget} used (${remaining} remaining). Register first_day, development_end, final_day, period and primary_horizon under hypothesis plan before running trials. Include session_id and hypothesis_id on every trial. At zero budget, audit existing evidence.`,
       `Multi-agent workflow: spawn independent subagents (without inheriting parent history) for the four adversarial roles so each works in an isolated context with MCP tools (especially Red Team auditing Builder without confirmation bias). Register and report seats strictly under the four role seats \`thinker\` (role=thinker), \`barrier\` (role=barrier), \`builder\` (role=builder), and \`redteam\` (role=red_team) via ledger_update_seat — do not register a generic coordinator seat like agent-lead.`,
-      `Pipelined concurrency: run the four stages as an overlapping pipeline rather than a strictly serial relay whenever remaining budget allows — while builder builds and backtests a hypothesis that passed Barrier, run thinker in parallel to draft the next wave from freshly recorded Graveyard failure_tags and barrier to screen new factors; finish development, select a single frozen run and its matching slippage stress sweep, then open the final holdout.`,
+      `Pipelined concurrency: run the four stages as an overlapping pipeline rather than a strictly serial relay whenever remaining budget allows — while builder builds and backtests a hypothesis that passed Barrier, run thinker in parallel to draft the next wave from freshly recorded Graveyard failure_tags and barrier to screen new factors; finish development, select a single frozen run and its capacity curve, then open the final holdout.`,
       `Steps: (1) on your very first turn before waiting for subagents to boot, mark the active role seat(s) (e.g. thinker) working via ledger_update_seat in parallel with spawning the subagents so progress appears immediately, then thinker calls ledger_get_session & ledger_search_graveyard and proposes hypotheses via ledger_upsert_hypothesis; (2) barrier evaluates factors and runs lab_barrier_check; (3) builder writes strategy code via lab_save_source and runs lab_run_backtest / lab_run_sweep; (4) redteam adversarially audits with lab_red_team_audit, sending failures to Graveyard with failure_tags. Keep ledger_post_event concise without setting accepted=true on ordinary progress notes. Mark all seats idle before finishing.`,
     ]
       .filter(Boolean)
@@ -209,7 +209,7 @@ function buildTopicPrompt(topic, locale = "zh-CN") {
   return [
     `通过 \`asterion-lab\` MCP 接入并推进研究课题 \`${topic.id}\`（${topic.title}）。`,
     topic.goal ? `研究目标：${topic.goal}` : "",
-    "提案写明别人复制后收益为何可能持续，实测前登记 plan.competing_flow_multiple（外部同向委托倍数，至少 1）。固定个人本金，红队滑点扫描使用该倍数。",
+    "提案写明别人复制后收益为何可能持续，实测前登记 plan.competing_flow_multiple（外部同向委托倍数，至少 1）。对冻结的开发候选运行 lab_capacity_curve，红队按原本金和登记倍数审计。",
     topic.datasetVersion ? `固定数据版本：${topic.datasetVersion}` : "",
     topic.holdoutBegin
       ? `留出封存边界：${topic.holdoutBegin}（由 lab_red_team_audit 为选定的冻结候选开封一次）。`

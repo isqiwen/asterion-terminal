@@ -16,7 +16,7 @@ from asterion.lab_pb2 import Request, RunState
 from asterion_lab import statistics as lab_stats
 from asterion_lab.client import LabClient
 from asterion_lab.ledger import ResearchLedger
-from asterion_lab.runs import COMPETING_FLOW, SLIPPAGE_STRESS
+from asterion_lab.runs import COMPETING_FLOW, DEPOSIT, SLIPPAGE_STRESS
 
 _FORBIDDEN_IMPORTS = frozenset(
     {
@@ -501,11 +501,18 @@ async def red_team_audit(
         stress = (await client.call(Request(get_sweep={"id": sweep_id}))).get_sweep
         if stress.active:
             raise ValueError("slippage stress is still running")
+        is_capacity = stress.HasField("capacity_curve")
+        if is_capacity and (not stress.capacity_curve.source_available or stress.capacity_curve.run_id != run_id):
+            raise ValueError("capacity evidence must use this candidate as its frozen source")
         for member in stress.runs:
             ticks = member.params[SLIPPAGE_STRESS].integer
             if ticks < required_ticks:
                 continue
             flow = member.params[COMPETING_FLOW].integer if COMPETING_FLOW in member.params else 0
+            if is_capacity and (
+                flow not in (0, required_flow) or Decimal(member.params[DEPOSIT].text) != Decimal(base.settings.deposit.text)
+            ):
+                continue
             survives = False
             capacity = {}
             if member.state == RunState.RUN_STATE_SUCCEEDED:

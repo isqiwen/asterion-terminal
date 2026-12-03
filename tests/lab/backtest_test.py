@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "apps/services/comm
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 sys.path[:0] = [sys.argv.pop(1), sys.argv.pop(1), sys.argv.pop(1), str(Path(__file__).parent)]
 from asterion.common_pb2 import ErrorCode, Period  # noqa: E402
@@ -2708,7 +2708,7 @@ class BacktestSweeps(BacktestCase):
 
         asyncio.run(exercise())
 
-    def test_report_stress_pairs_external_flow_with_controls_after_repository_and_warehouse_change(self):
+    def test_capacity_curves_share_frozen_control_after_repository_and_warehouse_change(self):
         async def exercise():
             async with self.service() as service:
                 req = Request(start_backtest={"id": "seed", "strategy": "ma_cross.MaCross",
@@ -2716,27 +2716,76 @@ class BacktestSweeps(BacktestCase):
                 self.fill(req.start_backtest)
                 req.start_backtest.params["fast"].integer = 2
                 req.start_backtest.params["slow"].integer = 4
+                seed_request = Request.FromString(req.SerializeToString())
                 self.assertFalse((await service.reply(req)).HasField("error"))
                 await self.idle(service)
                 original = service.runs.get("seed")
                 self.assertEqual(original["state"], "succeeded")
                 self.repository.rename(self.repository.with_name("moved"))
                 self.assertNotEqual(self.publish_incomplete(), original["dataset_version"])
-                req = Request(start_sweep={"id": "paired", "frozen_stress": {"run_id": "seed", "competing_flow_multiple": 3},
-                                           "processes": 1, "slippage_ticks": [0, 2]})
+                req = Request(start_sweep={"id": "paired", "capacity_curve": {"run_id": "seed",
+                                           "deposits": [{"text": "50000"}, {"text": "50000.00"}, {"text": "1000000"}],
+                                           "competing_flow_multiples": [0, 3, 3]}, "processes": 1, "slippage_ticks": [0, 2]})
                 reply = await service.reply(req)
                 self.assertEqual(reply.WhichOneof("result"), "start_sweep", reply.error.message)
                 await self.idle(service)
-                rows = (await service.reply(Request(get_sweep={"id": "paired"}))).get_sweep.runs
-                self.assertEqual([(r.settings.slippage_ticks, r.settings.competing_flow_multiple) for r in rows],
-                                 [(0, 0), (0, 3), (2, 0), (2, 3)])
+                result = (await service.reply(Request(get_sweep={"id": "paired"}))).get_sweep
+                rows = result.runs
+                self.assertEqual(result.capacity_curve.run_id, "seed")
+                self.assertFalse(result.selected_id or result.HasField("pbo"))
+                self.assertEqual([(r.settings.deposit.text, r.settings.competing_flow_multiple, r.settings.slippage_ticks) for r in rows],
+                                 [(c, k, t) for c, k in (("1000000", 0), ("1000000", 3), ("50000", 0)) for t in (0, 2)])
+                self.assertEqual(list((await service.reply(Request(get_run={"id": "seed"}))).get_run.capacity_sweep_ids), ["paired"])
                 for row in rows:
+                    settled = service.runs.table(row.id, "settlements")["equity"][-1]
+                    self.assertEqual(Decimal(row.capacity_outcome.net_pnl.text), settled - Decimal(row.settings.deposit.text))
+                    self.assertEqual(row.capacity_outcome.unfilled_close_orders,
+                                     service.runs.record(row.id)["data"]["diagnostics"]["capacity"]["unfilled_close_orders"])
                     self.assertEqual(row.state, SUCCEEDED, row.error)
                     self.assertEqual(row.pinned.dataset_version, original["dataset_version"])
                     sig = service.runs.record(row.id)["data"]["diagnostics"]["significance"]
                     self.assertEqual(sig["trials"], 1)
                 self.assertEqual(service.runs.get(rows[0].id)["metrics"], original["metrics"])
+                self.assertTrue(result.capacity_curve.source_available)
+                self.assertFalse((await service.reply(Request(delete_run={"id": "seed"}))).HasField("error"))
+                self.repository.with_name("moved").rename(self.repository)
+                seed_request.start_backtest.dataset_version = original["dataset_version"]
+                self.assertFalse((await service.reply(seed_request)).HasField("error"))
+                await self.idle(service)
+                self.assertFalse((await service.reply(Request(get_run={"id": "seed"}))).get_run.capacity_sweep_ids)
+                retained = (await service.reply(Request(get_sweep={"id": "paired"}))).get_sweep
+                self.assertFalse(retained.capacity_curve.source_available)
+                self.assertEqual(retained.capacity_curve.run_id, "seed")
+                self.assertEqual(retained.runs, rows)
 
+
+        asyncio.run(exercise())
+
+    def test_capacity_defaults_use_only_the_source_development_window(self):
+        async def exercise():
+            async with self.service() as service:
+                req = Request(start_backtest={"id": "split", "strategy": "ma_cross.MaCross",
+                                              "repository": str(self.repository), "symbols": ["SHFE/rb"]})
+                self.fill(req.start_backtest)
+                req.start_backtest.holdout_day = DAYS[20].isoformat()
+                self.assertFalse((await service.reply(req)).HasField("error"))
+                await self.idle(service)
+                with patch.object(service, "start_waiting", new_callable=AsyncMock):
+                    result = await service.reply(Request(start_sweep={"id": "development", "processes": 2,
+                                                 "slippage_ticks": [1], "capacity_curve": {"run_id": "split"}}))
+                    self.assertFalse(result.HasField("error"), result.error.message)
+                pending = (await service.reply(Request(get_sweep={"id": "development"}))).get_sweep
+                self.assertTrue(pending.active)
+                self.assertEqual(len(pending.runs), 7)
+                self.assertTrue(all(not r.HasField("capacity_outcome") for r in pending.runs))
+                await service.start_waiting()
+                await self.idle(service)
+                result = (await service.reply(Request(get_sweep={"id": "development"}))).get_sweep
+                for r in result.runs:
+                    self.assertEqual(r.state, SUCCEEDED, r.error)
+                    self.assertLess(r.last_day, DAYS[20].isoformat())
+                    self.assertLess(service.runs.table(r.id, "settlements")["trading_day"][-1], DAYS[20])
+                    self.assertFalse(r.settings.holdout_day)
         asyncio.run(exercise())
 
     def test_get_activity_tracks_active_sweeps_and_session_recent_tasks(self):

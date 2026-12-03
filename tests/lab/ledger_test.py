@@ -427,7 +427,14 @@ class LedgerAndRedTeamTest(unittest.TestCase):
         self.assertIn("immutable", self._call_error("ledger_upsert_hypothesis",
                       proposal | {"plan": plan | {"competing_flow_multiple": 1}}))
         self.assertIsNone(self.server.ledger.holdout_use("rs-full"))
-        self._call("lab_run_sweep", stress | {"id": "sw-rt-slip", "competing_flow_multiple": 2})
+        curve = dict(id="sw-rt-slip", run_id="bt-rt-1", session_id="rs-full", hypothesis_id="H-ma-1",
+                     deposits=["50000"], competing_flow_multiples=[1, 2, 3], slippage_ticks=[0, 2], processes=1)
+        self.assertIn("outside this hypothesis", self._call_error("lab_capacity_curve", curve | {"run_id": "other-1-0"}))
+        before = self.server.ledger.get_session_summary("rs-full")["trials_used"]
+        result = self._call("lab_capacity_curve", curve)
+        self.assertEqual(len(result["runs"]), 10)
+        self.assertEqual(self.server.ledger.get_session_summary("rs-full")["trials_used"], before + 1)
+        self.assertTrue(all(r["net_pnl"] is not None for r in result["runs"]))
         self._call_error("lab_red_team_audit", audit_args | {"min_dsr": 0})
         self.assertFalse(self._call("lab_red_team_audit", audit_args | {"sweep_id": ""})["passed"])
         (self.repo / "strategies/ma_cross.py").write_text("raise RuntimeError('working tree was loaded')\n")

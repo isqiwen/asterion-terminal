@@ -39,7 +39,6 @@ import {
   saveConditions,
   savedForm,
   scopeOf,
-  stressFromRun,
 } from "./research-lab";
 import { formatRunSummaryMarkdown } from "./research-markdown";
 import { readAnnotations, saveAnnotation } from "./research-storage";
@@ -432,16 +431,6 @@ test("factor strategies use retained history for default and long factor windows
     );
     expect(content).not.toContain("history_limit");
   }
-});
-
-test("slippage stress cannot discard a rolling account's candidate schedule", () => {
-  const detail = create(RunDetailSchema, {
-    record: JSON.stringify({
-      params: { candidates: [{ gross_weight: 0.3 }, { gross_weight: 0.6 }] },
-      statistics: { rolling: { training_days: 30, validation_days: 10 } },
-    }),
-  });
-  expect(() => stressFromRun(detail, 1)).toThrow("滑点压力测试需要选择单次候选回测");
 });
 
 test("portfolio comparisons include the first day's return from the opening capital", () => {

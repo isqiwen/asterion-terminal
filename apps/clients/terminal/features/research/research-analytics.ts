@@ -12,8 +12,6 @@ import { type MessageValues, translate } from "../../src/i18n";
 const t = (key: string, values?: MessageValues) =>
   translate("asterion.terminal.research", key, values);
 
-export const SLIPPAGE_STRESS_TICKS = [0, 1, 2, 3, 5] as const;
-
 // Each month's return from the equity it began with: the last settlement of
 // the month before, or the deposit.
 export function monthlyReturns(deposit: string, days: readonly RunDay[]) {

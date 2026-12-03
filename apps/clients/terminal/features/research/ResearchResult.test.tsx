@@ -7,6 +7,7 @@ import { Offset, Period } from "../../src/generated/asterion/common_pb";
 import { registerTerminalFeatures } from "../../src/host/feature-registry";
 import {
   ChartBarsSchema,
+  CapacityReferenceSchema,
   RunDetailSchema,
   RunReportSchema,
   RunState,
@@ -841,4 +842,63 @@ test("run comparison computes correlation matrix, portfolio simulation, and gene
     "trend_carry_portfolio.TrendCarryPortfolio",
     { symbols: "SHFE/rb, SHFE/cu", begin: "2026-01-05", end: "2026-01-09" },
   );
+});
+
+test("capacity curves separate zero fills and missing results at each slippage level", () => {
+  const point = (
+    id: string,
+    deposit: string,
+    flow: number,
+    ticks: number,
+    fills?: number,
+    exits = 0,
+  ) =>
+    create(RunSummarySchema, {
+      id,
+      startedMs: 1n,
+      state: fills === undefined ? RunState.INTERRUPTED : RunState.SUCCEEDED,
+      params: {
+        __deposit__: { value: { case: "text", value: deposit } },
+        __competing_flow__: { value: { case: "integer", value: BigInt(flow) } },
+        __slippage__: { value: { case: "integer", value: BigInt(ticks) } },
+      },
+      ...(fills === undefined
+        ? {}
+        : {
+            capacityOutcome: {
+              netPnl: { text: fills ? "41.68" : "0" },
+              unfilledCloseOrders: exits,
+            },
+            metrics: { fills, total_return: fills ? 0.001 : 0 },
+          }),
+    });
+  const open = vi.fn();
+  render(
+    <SweepResult
+      capacity={create(CapacityReferenceSchema, { runId: "seed", deposit: { text: "300000" } })}
+      runs={[
+        point("control", "300000", 0, 1, 4),
+        point("small", "50000", 0, 1, 0),
+        point("busy", "300000", 3, 1, 2, 1),
+        point("stopped", "300000", 10, 1),
+        point("two", "300000", 0, 2, 0),
+      ]}
+      selected=""
+      open={open}
+    />,
+  );
+  const crowd = within(screen.getByRole("region", { name: "同向拥挤 · 本金 300000 元" }));
+  const own = within(screen.getByRole("region", { name: "个人资金 · 零外部委托" }));
+  const slippage = screen.getByRole("combobox", { name: "滑点（跳）" }) as HTMLSelectElement;
+  expect(slippage.value).toBe("2");
+  fireEvent.change(slippage, { target: { value: "1" } });
+  expect(crowd.getByRole("row", { name: /10×.*—.*已中断/ })).toBeTruthy();
+  expect(own.getByRole("row", { name: /50000.*零成交/ })).toBeTruthy();
+  fireEvent.click(crowd.getByRole("button", { name: "3×" }));
+  expect(open).toHaveBeenCalledWith("busy");
+  fireEvent.change(screen.getByRole("combobox", { name: "滑点（跳）" }), {
+    target: { value: "2" },
+  });
+  expect(crowd.getByText("零成交")).toBeTruthy();
+  expect(crowd.queryByText("10×")).toBeNull();
 });

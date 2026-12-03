@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { lab } from "../bridge/lab";
-import { RunState, type RunSummary } from "../generated/asterion/lab_pb";
+import { RunState, type RunSummary, type CapacityReference } from "../generated/asterion/lab_pb";
 import { notify } from "./notifications";
 import { useIntervalPoll, useSequentialPoll } from "./polling";
 
@@ -12,6 +12,7 @@ export type LabSweepState = {
   selected: string;
   rolling?: RunSummary;
   active: boolean;
+  capacityCurve?: CapacityReference;
   pbo?: number;
   pboRankCorr?: number;
   correlationLabels?: string[];
@@ -48,6 +49,7 @@ export function useLabActiveReport(report: LabActiveReportTarget | null, onCompl
         active: reply.active,
         pbo: reply.pbo,
         pboRankCorr: reply.pboRankCorr,
+        capacityCurve: reply.capacityCurve,
         correlationLabels: [...reply.correlationLabels],
         correlations: [...reply.correlations],
         correlationDays: reply.correlationDays,

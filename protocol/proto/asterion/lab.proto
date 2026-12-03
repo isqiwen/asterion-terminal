@@ -518,6 +518,9 @@ message RunSummary {
   // How many strategies a batch compares; 0 for other sweeps.
   uint32 sweep_strategies = 19;
   RunSettings settings = 20;
+  // Present on settled capacity scenarios, including those with zero fills.
+  CapacityOutcome capacity_outcome = 21;
+  bool capacity_sweep = 22;
 }
 
 message RunDetail {
@@ -527,6 +530,7 @@ message RunDetail {
   repeated EquityPoint equity = 3;
   repeated RunDay days = 4;
   repeated Fill fills = 5;
+  repeated string capacity_sweep_ids = 6;
 }
 
 message EquityPoint {
@@ -587,12 +591,25 @@ message Sweep {
   // Deterministic RNG seed for "lhs" / "bayes" search (0 uses default).
   uint32 seed = 11;
   // Reuse a completed run's frozen data, source and settings instead of supplying base.
-  FrozenStress frozen_stress = 12;
+  CapacityCurve capacity_curve = 12;
 }
 
-message FrozenStress {
+message CapacityCurve {
   string run_id = 1;
-  uint32 competing_flow_multiple = 2;
+  repeated common.Decimal deposits = 2;
+  repeated uint32 competing_flow_multiples = 3;
+  ResearchTrial research = 4;
+}
+
+message CapacityReference {
+  string run_id = 1;
+  common.Decimal deposit = 2;
+  bool source_available = 3;
+}
+
+message CapacityOutcome {
+  common.Decimal net_pnl = 1;
+  uint32 unfilled_close_orders = 2;
 }
 
 message SweepStrategy {
@@ -631,6 +648,7 @@ message SweepRuns {
   repeated string correlation_labels = 7;
   repeated double correlations = 8;
   uint32 correlation_days = 9;
+  CapacityReference capacity_curve = 10;
 }
 
 // ---- Lab to its run processes
@@ -732,6 +750,7 @@ enum TaskKind {
   TASK_KIND_ROLLING = 5;
   TASK_KIND_FACTOR = 6;
   TASK_KIND_FACTOR_BATCH = 7;
+  TASK_KIND_CAPACITY_CURVE = 8;
 }
 
 message LabTask {

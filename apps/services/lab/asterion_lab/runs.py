@@ -13,6 +13,7 @@ then keeps only what it started with. Amounts have the ledger's eight decimal
 places, held exactly.
 """
 from dataclasses import dataclass, field
+from decimal import Decimal
 import io
 import json
 import math
@@ -73,6 +74,7 @@ class Plan:
 BATCH_STRATEGY = "__strategy__"
 SLIPPAGE_STRESS = "__slippage__"
 COMPETING_FLOW = "__competing_flow__"
+DEPOSIT = "__deposit__"
 RUN_COLUMNS = frozenset({
     "id", "strategy", "commit_id", "changes", "dataset_version", "state", "error",
     "started_ns", "finished_ns", "params", "symbols", "begin_day", "end_day",
@@ -105,6 +107,10 @@ class Runs:
             create table if not exists sweeps (
                 sweep text not null, position integer not null, run text not null unique,
                 params text not null, primary key (sweep, position));
+            create table if not exists capacity_scenarios (
+                run text primary key references sweeps(run), source_run text not null,
+                source_started_ns integer not null, reference_deposit text not null, net_pnl text, unfilled_closes integer);
+            create index if not exists capacity_source on capacity_scenarios(source_run);
             create table if not exists labels (run text primary key, label text not null);
             create index if not exists runs_started on runs(started_ns desc, id desc);""")
         columns = {row[1] for row in self.index.execute("pragma table_info(runs)")}
@@ -200,6 +206,11 @@ class Runs:
             self.index.execute("begin")
             self.index.executemany("insert into metrics (run, name, value) values (?, ?, ?)",
                                    [(identity, name, value) for name, value in metrics.items()])
+            if "capacity" in data.get("diagnostics", {}) and tables["settlements"].height:
+                net = tables["settlements"]["equity"][-1] - Decimal(record["costs"]["deposit"])
+                self.index.execute(
+                    "update capacity_scenarios set net_pnl = ?, unfilled_closes = ? where run = ?",
+                    (str(net), data["diagnostics"]["capacity"]["unfilled_close_orders"], identity))
             self.finish(identity, "succeeded", "")
 
     def end(self, identity: str, state: str, error: str):
@@ -238,6 +249,7 @@ class Runs:
             for run in identities:
                 self.index.execute("delete from metrics where run = ?", (run,))
                 self.index.execute("delete from runs where id = ?", (run,))
+                self.index.execute("delete from capacity_scenarios where run = ?", (run,))
                 self.index.execute("delete from sweeps where run = ?", (run,))
                 self.index.execute("delete from labels where run = ?", (run,))
         for run in identities:
@@ -256,7 +268,7 @@ class Runs:
         else:
             self.index.executemany(update + " and id = ?", ((now, key) for key in identities))
 
-    def plan_sweep(self, sweep: str, runs: list):
+    def plan_sweep(self, sweep: str, runs: list, capacity=None):
         """The runs of a sweep, each (run id, parameter values), before any starts."""
         self._require_schema()
         if self.index.execute("select 1 from sweeps where sweep = ?", (sweep,)).fetchone():
@@ -267,6 +279,15 @@ class Runs:
                 "insert into sweeps (sweep, position, run, params) values (?, ?, ?, ?)",
                 [(sweep, n, run, json.dumps(params, sort_keys=True))
                  for n, (run, params) in enumerate(runs)])
+            if capacity:
+                self.index.executemany(
+                    "insert into capacity_scenarios (run, source_run, source_started_ns, reference_deposit) values (?, ?, ?, ?)",
+                    [(run, *capacity) for run, _ in runs])
+
+    def capacity_sweeps(self, source: str, started_ns: int) -> list:
+        return [row[0] for row in self.index.execute(
+            "select distinct s.sweep from capacity_scenarios c join sweeps s on s.run = c.run "
+            "where c.source_run = ? and c.source_started_ns = ? order by s.sweep", (source, started_ns))]
 
     def append_sweep(self, sweep: str, offset: int, runs: list):
         """Append subsequent wave candidates (e.g. Bayesian optimization) to an existing sweep."""
@@ -283,12 +304,16 @@ class Runs:
         started yet, or never started, has no state."""
         self._require_schema()
         rows = self.index.execute(
-            "select run, params from sweeps where sweep = ? order by position", (sweep,)).fetchall()
+            "select s.run, s.params, c.source_run, c.reference_deposit, origin.id is not null "
+            "from sweeps s left join capacity_scenarios c on c.run = s.run "
+            "left join runs origin on origin.id = c.source_run and origin.started_ns = c.source_started_ns "
+            "where s.sweep = ? order by s.position", (sweep,)).fetchall()
         if not rows:
             raise ValueError(f"no sweep {sweep}")
-        listed = {row["id"]: row for row in self.list([run for run, _ in rows])}
+        listed = {row["id"]: row for row in self.list([row[0] for row in rows])}
         return [{**listed.get(run, {"id": run, "state": "", "metrics": {}}),
-                 "params": json.loads(params)} for run, params in rows]
+                 "params": json.loads(params), "capacity_source": source, "reference_deposit": deposit,
+                 "source_available": available} for run, params, source, deposit, available in rows]
 
     def rename(self, identity: str, label: str):
         """Names a run; an empty label gives it back its id."""
@@ -478,7 +503,8 @@ class Runs:
             f" where id in ({','.join('?' for _ in identities)})"
         rows = self.index.execute(
             "select id, strategy, commit_id, changes, dataset_version, state, error, started_ns,"
-            " finished_ns, params, symbols, begin_day, end_day, period, settings from runs"
+            " finished_ns, params, symbols, begin_day, end_day, period, settings,"
+            " c.source_run, c.net_pnl, c.unfilled_closes from runs left join capacity_scenarios c on c.run = runs.id"
             + selected + " order by started_ns desc, id desc",
             identities or ()).fetchall()
         selected = " where run in (select id from runs" + selected + ")"
@@ -494,4 +520,5 @@ class Runs:
                  "sweep": sweeps.get(row[0], ""), "label": labels.get(row[0], ""),
                  "params": json.loads(row[9]), "symbols": json.loads(row[10]),
                  "begin_day": row[11], "end_day": row[12], "period": row[13],
-                 "settings": json.loads(row[14])} for row in rows]
+                 "settings": json.loads(row[14]), "capacity_source": row[15],
+                 "net_pnl": row[16], "unfilled_closes": row[17]} for row in rows]

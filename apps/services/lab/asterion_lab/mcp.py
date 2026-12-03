@@ -40,6 +40,7 @@ from asterion_lab.ledger import (
     STAGES,
     ResearchLedger,
 )
+from asterion_lab.runs import COMPETING_FLOW, DEPOSIT, SLIPPAGE_STRESS
 from asterion_lab.red_team import barrier_check, red_team_audit
 from asterion_lab.version import COMMIT, VERSION
 from asterion_lab.wire import PERIODS, parameters as write_parameters
@@ -71,6 +72,7 @@ _TASK_KIND_NAME = {
     TaskKind.TASK_KIND_SWEEP: "sweep",
     TaskKind.TASK_KIND_BATCH: "batch",
     TaskKind.TASK_KIND_SLIPPAGE_STRESS: "slippage",
+    TaskKind.TASK_KIND_CAPACITY_CURVE: "capacity",
     TaskKind.TASK_KIND_ROLLING: "rolling",
     TaskKind.TASK_KIND_FACTOR: "factor",
     TaskKind.TASK_KIND_FACTOR_BATCH: "factor_batch",
@@ -471,6 +473,22 @@ TOOLS = [
         },
     },
     {
+        "name": "lab_capacity_curve",
+        "description": "Replay a frozen development run at personal CNY deposits with zero competing flow, and at competing same-signal lots per own lot with the source deposit. Each slippage level shares one control. Returns settled net CNY, return, fills and unfilled close orders per scenario.",
+        "inputSchema": {
+            "type": "object", "required": ["run_id"],
+            "properties": {
+                "run_id": {"type": "string"},
+                "deposits": {"type": "array", "items": {"type": "string"}},
+                "competing_flow_multiples": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+                "slippage_ticks": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+                "id": {"type": "string"}, "processes": {"type": "integer", "minimum": 0},
+                "session_id": {"type": "string"}, "hypothesis_id": {"type": "string"},
+                "seat": {"type": "string"}, "wait": {"type": "boolean"}, "timeout_seconds": {"type": "number"},
+            },
+        },
+    },
+    {
         "name": "lab_get_run",
         "description": "Inspect a completed or running backtest run, sweep, or factor evaluation by id.",
         "inputSchema": {
@@ -767,6 +785,12 @@ class LabMCPServer:
                 pass
         out["days_count"] = len(detail.days)
         out["fills_count"] = len(detail.fills)
+        if detail.capacity_sweep_ids:
+            ids = list(detail.capacity_sweep_ids)
+            if self.session_id:
+                admitted = {t["id"] for t in self.ledger.trials(self.session_id) if t["kind"] == "stress" and t["state"] == "admitted"}
+                ids = [s for s in ids if s in admitted]
+            out["capacity_sweep_ids"] = ids
         if include_report and out["state"] == "succeeded":
             rep = (await self.client.call(Request(get_run_report={"id": run_id}))).get_run_report
             out["quantstats"] = {
@@ -777,6 +801,26 @@ class LabMCPServer:
 
     async def _get_sweep_detail(self, sweep_id: str) -> dict:
         sweep = (await self.client.call(Request(get_sweep={"id": sweep_id}))).get_sweep
+        if sweep.HasField("capacity_curve"):
+            reference = {"run_id": sweep.capacity_curve.run_id, "deposit": sweep.capacity_curve.deposit.text,
+                         "source_available": sweep.capacity_curve.source_available}
+            started = next((r for r in sweep.runs if r.pinned.dataset_version), None)
+            if started is not None:
+                reference.update(dataset_version=started.pinned.dataset_version, first_day=started.first_day,
+                                 last_day=started.last_day, period=_period_name(started.period))
+            points = []
+            for r in sweep.runs:
+                settled = r.HasField("capacity_outcome")
+                points.append({
+                    "id": r.id, "state": _STATE_NAME[r.state], "error": r.error or None,
+                    "deposit": r.params[DEPOSIT].text, "competing_flow_multiple": r.params[COMPETING_FLOW].integer,
+                    "slippage_ticks": r.params[SLIPPAGE_STRESS].integer,
+                    "net_pnl": r.capacity_outcome.net_pnl.text if settled else None,
+                    "net_return": r.metrics.get("total_return") if settled else None,
+                    "fills": int(r.metrics["fills"]) if settled else None,
+                    "unfilled_close_orders": r.capacity_outcome.unfilled_close_orders if settled else None,
+                })
+            return {"id": sweep_id, "active": sweep.active, "capacity_curve": reference, "runs": points}
         out = {
             "id": sweep_id,
             "active": sweep.active,
@@ -842,9 +886,46 @@ class LabMCPServer:
                 return {"id": factor_id, "state": "running", "timed_out": True}
             await asyncio.sleep(0.25)
 
+    def build_sweep(self, args, sweep_id):
+        base = _build_backtest(args, self.client.repository, sweep_id)
+        sweep = Sweep(
+            id=sweep_id,
+            base=base,
+            processes=int(args.get("processes", 0)),
+            search_mode=str(args.get("search_mode") or ""),
+            max_trials=int(args.get("max_trials", 0)),
+            seed=int(args.get("seed", 0)),
+        )
+        if args.get("separate_symbols"):
+            sweep.symbols.extend(base.symbols)
+        for pname, vals in dict(args.get("values") or {}).items():
+            entry = ParameterValues(name=str(pname))
+            for v in vals:
+                _write_param_value(entry.values.add(), v)
+            sweep.values.append(entry)
+        for ticks in args.get("stress_slippage_ticks") or []:
+            sweep.slippage_ticks.append(int(ticks))
+        for item in args.get("strategies") or []:
+            st = SweepStrategy(strategy=str(item["strategy"]))
+            write_parameters(st.params, dict(item.get("params") or {}))
+            sweep.strategies.append(st)
+        if wf := args.get("walk_forward"):
+            sweep.walk_forward.CopyFrom(
+                WalkForward(
+                    training_days=int(wf["training_days"]),
+                    validation_days=int(wf["validation_days"]),
+                    embargo_days=int(wf.get("embargo_days", 0)),
+                    objective=str(wf.get("objective") or "sharpe"),
+                    anchored=bool(wf.get("anchored", False)),
+                )
+            )
+        return sweep
+
     async def submit_trial(self, args, request):
         job = getattr(request, request.WhichOneof("call"))
         base = job.base if request.HasField("start_sweep") else job
+        if request.HasField("start_sweep") and job.HasField("capacity_curve"):
+            base = job.capacity_curve
         if args.get("session_id") or args.get("hypothesis_id"):
             if not args.get("session_id") or not args.get("hypothesis_id"):
                 raise ValueError("a research trial requires session_id and hypothesis_id")
@@ -1106,42 +1187,18 @@ class LabMCPServer:
                 )
             return result
 
-        if name == "lab_run_sweep":
+        if name in ("lab_run_sweep", "lab_capacity_curve"):
             sweep_id = str(args.get("id") or _gen_id("sw"))
             session_id = str(args.get("session_id") or "").strip()
             hypothesis_id = str(args.get("hypothesis_id") or "").strip()
-            base = _build_backtest(args, self.client.repository, sweep_id)
-            sweep = Sweep(
-                id=sweep_id,
-                base=base,
-                processes=int(args.get("processes", 0)),
-                search_mode=str(args.get("search_mode") or ""),
-                max_trials=int(args.get("max_trials", 0)),
-                seed=int(args.get("seed", 0)),
-            )
-            if args.get("separate_symbols"):
-                sweep.symbols.extend(base.symbols)
-            for pname, vals in dict(args.get("values") or {}).items():
-                entry = ParameterValues(name=str(pname))
-                for v in vals:
-                    _write_param_value(entry.values.add(), v)
-                sweep.values.append(entry)
-            for ticks in args.get("stress_slippage_ticks") or []:
-                sweep.slippage_ticks.append(int(ticks))
-            for item in args.get("strategies") or []:
-                st = SweepStrategy(strategy=str(item["strategy"]))
-                write_parameters(st.params, dict(item.get("params") or {}))
-                sweep.strategies.append(st)
-            if wf := args.get("walk_forward"):
-                sweep.walk_forward.CopyFrom(
-                    WalkForward(
-                        training_days=int(wf["training_days"]),
-                        validation_days=int(wf["validation_days"]),
-                        embargo_days=int(wf.get("embargo_days", 0)),
-                        objective=str(wf.get("objective") or "sharpe"),
-                        anchored=bool(wf.get("anchored", False)),
-                    )
-                )
+            if name == "lab_capacity_curve":
+                sweep = Sweep(id=sweep_id, processes=args.get("processes", 0), slippage_ticks=args.get("slippage_ticks", []))
+                sweep.capacity_curve.run_id = args["run_id"]
+                sweep.capacity_curve.competing_flow_multiples.extend(args.get("competing_flow_multiples", []))
+                for deposit in args.get("deposits", []):
+                    sweep.capacity_curve.deposits.add(text=deposit)
+            else:
+                sweep = self.build_sweep(args, sweep_id)
             await self.submit_trial(args, Request(start_sweep=sweep))
             if not args.get("wait", True):
                 return {"id": sweep_id, "active": True}

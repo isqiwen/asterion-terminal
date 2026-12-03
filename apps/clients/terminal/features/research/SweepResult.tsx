@@ -1,5 +1,6 @@
 import { useState } from "react";
-import type { RunSummary } from "../../src/generated/asterion/lab_pb";
+import { CapacityResult } from "./CapacityResult";
+import type { CapacityReference, RunSummary } from "../../src/generated/asterion/lab_pb";
 import { listSeparator, type MessageValues, translate } from "../../src/i18n";
 import { warehouseName } from "../../src/ui/contract-names";
 import { breakEvenSlippage, deflatedSharpeRatio, heatmap, medianValue } from "./research-analytics";
@@ -17,18 +18,7 @@ const t = (key: string, values?: MessageValues) =>
   translate("asterion.terminal.research", key, values);
 
 // A sweep's runs ranked by a metric, and with two swept dimensions a grid of it.
-export function SweepResult({
-  runs,
-  selected,
-  pbo,
-  pboRankCorr,
-  correlationLabels,
-  correlations,
-  correlationDays,
-  open,
-  onApply,
-  rolling,
-}: {
+type SweepProps = {
   runs: readonly RunSummary[];
   selected: string;
   pbo?: number;
@@ -39,7 +29,28 @@ export function SweepResult({
   open: (id: string) => void;
   onApply?: (id: string) => void;
   rolling?: () => void;
-}) {
+};
+
+export function SweepResult({ capacity, ...props }: SweepProps & { capacity?: CapacityReference }) {
+  return capacity ? (
+    <CapacityResult reference={capacity} runs={props.runs} open={props.open} />
+  ) : (
+    <RankedSweep {...props} />
+  );
+}
+
+function RankedSweep({
+  runs,
+  selected,
+  pbo,
+  pboRankCorr,
+  correlationLabels,
+  correlations,
+  correlationDays,
+  open,
+  onApply,
+  rolling,
+}: SweepProps) {
   const names = Object.keys(runs[0]?.params ?? {});
   const flowKey = "__competing_flow__";
   const isSlippage = names.includes(slippageKey);

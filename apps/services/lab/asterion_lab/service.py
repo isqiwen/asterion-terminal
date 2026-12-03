@@ -5,6 +5,7 @@ import collections
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import datetime
+from functools import partial
 import json
 import math
 import os
@@ -127,7 +128,9 @@ class Service:
                 async with self.admission:
                     job = getattr(request, call)
                     base = job.base if call == "start_sweep" else job
-                    if call in ("start_sweep", "start_factor", "start_backtest") and base.HasField("research"):
+                    if call == "start_sweep" and job.HasField("capacity_curve"):
+                        await self.start_capacity_curve(job, result)
+                    elif call in ("start_sweep", "start_factor", "start_backtest") and base.HasField("research"):
                         await self.start_research_trial(call, job, base, handler, result)
                     else:
                         await handler(job, result)
@@ -153,7 +156,9 @@ class Service:
 
     async def start_research_trial(self, call, job, base, handler, result):
         kind, cost = ("factor" if call == "start_factor" else "run"), 1
-        if call == "start_sweep":
+        if call == "start_sweep" and job.HasField("capacity_curve"):
+            kind = "stress"
+        elif call == "start_sweep":
             parsed = sweeps.validate_sweep(job, self.waiting)
             kind = "stress" if job.slippage_ticks else "sweep"
             cost = (
@@ -1256,20 +1261,52 @@ class Service:
         if error:
             raise ValueError(error)
 
-    async def on_start_sweep(self, request, _):
+    async def start_capacity_curve(self, request, result):
+        if request.HasField("base"):
+            raise ValueError("capacity curves use the source run's frozen settings")
+        curve = request.capacity_curve
+        row = await self.read(self.runs.get, curve.run_id)
+        if not row or row["state"] != "succeeded":
+            raise ValueError("capacity curves require a successful strategy run")
+        default_flow = 1
+        if curve.HasField("research"):
+            sid, hid = curve.research.session_id, curve.research.hypothesis_id
+            with closing(ResearchLedger(self.directory)) as ledger:
+                own = {t["id"]: t["kind"] for t in ledger.trials(sid)
+                       if t["hypothesis_id"] == hid and t["state"] == "admitted"}
+                if own.get(row["id"]) != "run" and own.get(row["sweep"]) != "sweep":
+                    raise ValueError("capacity source is outside this hypothesis's development runs")
+                if ledger.get_session_summary(sid)["dataset_version"] != row["dataset_version"]:
+                    raise ValueError("capacity source differs from the registered dataset")
+                default_flow = ledger.get_hypothesis(hid)["plan"]["competing_flow_multiple"]
+        base = await self.read(self.frozen_run, row, request.id, row["dataset_version"])
+        base.original_id = row["id"]
+        bt = base.backtest
+        if bt.holdout_day:
+            before = (datetime.date.fromisoformat(bt.holdout_day) - datetime.timedelta(days=1)).isoformat()
+            if before < bt.first_day:
+                raise ValueError("capacity curves require a development window before the holdout")
+            bt.last_day = min(bt.last_day, before) if bt.last_day else before
+            bt.ClearField("holdout_day")
+        if not curve.deposits:
+            for amount in ("50000", "100000", "300000", "1000000"):
+                curve.deposits.add(text=amount)
+        if not curve.competing_flow_multiples:
+            curve.competing_flow_multiples.extend([1, 10, 100, default_flow, bt.competing_flow_multiple])
+        if not request.slippage_ticks:
+            request.slippage_ticks.extend([1, 2, bt.slippage_ticks])
+        request.base.CopyFrom(bt)
+        submit = partial(self.on_start_sweep, base=base, capacity=(row["id"], row["started_ns"], wire.text(bt.deposit.text)))
+        if curve.HasField("research"):
+            request.base.research.CopyFrom(curve.research)
+            await self.start_research_trial("start_sweep", request, request.base, submit, result)
+        else:
+            await submit(request, result)
+
+    async def on_start_sweep(self, request, _, base=None, capacity=None):
         if self.task_id_active(request.id):
             raise ValueError("sweep id is invalid or already used")
-        frozen = request.HasField("frozen_stress")
-        if frozen:
-            if request.HasField("base") or not request.slippage_ticks or not request.frozen_stress.competing_flow_multiple:
-                raise ValueError("a frozen stress sweep takes a source run, tick levels and a positive competing flow")
-            row = await self.read(self.runs.get, request.frozen_stress.run_id)
-            if not row or row["state"] != "succeeded":
-                raise ValueError("a frozen stress sweep requires a successful run")
-            base = await self.read(self.frozen_run, row, request.id, row["dataset_version"])
-            base.original_id = row["id"]
-            base.backtest.competing_flow_multiple = request.frozen_stress.competing_flow_multiple
-            request.base.CopyFrom(base.backtest)
+        frozen = base is not None
         parsed = sweeps.validate_sweep(request, self.waiting)
         symbols, batch, slippages = parsed["symbols"], parsed["batch"], parsed["slippages"]
         if not frozen:
@@ -1304,11 +1341,11 @@ class Service:
         if rolling_run is not None:
             rolling_run.base.CopyFrom(base)
         try:
-            await asyncio.to_thread(self.runs.plan_sweep, request.id, planned)
+            await asyncio.to_thread(self.runs.plan_sweep, request.id, planned, capacity)
         except Exception:
             await asyncio.to_thread(shutil.rmtree, base.source)
             raise
-        kind = "batch" if batch else ("slippage" if slippages else "sweep")
+        kind = "capacity" if frozen else "batch" if batch else "slippage" if slippages else "sweep"
         total_planned = bayes_state.max_trials if bayes_state else len(runs)
         self.activity[request.id] = dict(
             id=request.id,
@@ -1352,7 +1389,12 @@ class Service:
                 self._record_recent(info)
 
     async def on_get_sweep(self, request, reply):
+        was_active = request.id in self.activity
         rows = await self.read(self.runs.sweep, request.id)
+        if rows[0]["capacity_source"]:
+            reply.capacity_curve.run_id = rows[0]["capacity_source"]
+            reply.capacity_curve.deposit.text = rows[0]["reference_deposit"]
+            reply.capacity_curve.source_available = bool(rows[0]["source_available"])
         waiting = any(item[0] == request.id for item in self.waiting)
         waiting_symbols = {
             item[1].backtest.id: list(item[1].backtest.symbols)
@@ -1368,7 +1410,7 @@ class Service:
             item.params.clear()
             parameters(item.params, row["params"])
             sharpe = row["metrics"].get("development_sharpe")
-            if sharpe is not None and (best is None or sharpe > best[1]):
+            if not row["capacity_source"] and sharpe is not None and (best is None or sharpe > best[1]):
                 best = (row["id"], sharpe)
         reply.selected_id = best[0] if best else ""
         rolling_row = await self.read(self.runs.get, f"{request.id}-rolling")
@@ -1380,11 +1422,14 @@ class Service:
             or members & set(self.backtests)
             or request.id in self.rolling
             or request.id in self.bayes
+            or (was_active and any(row["state"] in ("", "running") for row in rows))
         )
         if not reply.active:
             for item in reply.runs:
                 if item.state == RunState.RUN_STATE_UNSPECIFIED:
                     item.state = RunState.RUN_STATE_INTERRUPTED
+            if reply.HasField("capacity_curve"):
+                return
             pbo_res = await self.read(sweeps.compute_sweep_pbo, self.runs, rows)
             if pbo_res is not None:
                 reply.pbo = pbo_res["pbo"]
@@ -1715,6 +1760,7 @@ class Service:
         row, record, tables = await self.read(self.run_detail, request.id, request.settlements_only)
         summary(reply.summary, row)
         reply.record = record
+        reply.capacity_sweep_ids.extend(await self.read(self.runs.capacity_sweeps, request.id, row["started_ns"]))
         if tables is None:
             return
         for day in tables["settlements"].iter_rows(named=True):

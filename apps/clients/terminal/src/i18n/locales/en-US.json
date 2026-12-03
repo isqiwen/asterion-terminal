@@ -308,5 +308,7 @@
   "默认（跟随 CLI）": "Default (CLI)",
   "自动": "Auto",
   "自动（{name}）": "Auto ({name})",
-  "未安装": "Not installed"
+  "未安装": "Not installed",
+  "容量曲线": "Capacity curves",
+  "容量曲线 {name}": "Capacity curves · {name}"
 }

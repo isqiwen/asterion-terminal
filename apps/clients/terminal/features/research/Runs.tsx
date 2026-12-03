@@ -5,7 +5,7 @@ import { RunState, type RunSummary } from "../../src/generated/asterion/lab_pb";
 import { ActionError, useActionError } from "../../src/host/action-error";
 import type { TerminalContext } from "../../src/host/feature-registry";
 import { notify } from "../../src/host/notifications";
-import { useLabRunningPoll } from "../../src/host/lab";
+import { type LabSweepState, useLabRunningPoll } from "../../src/host/lab";
 import { useWorkspaceDraft } from "../../src/host/workspace/drafts";
 import { type MessageValues, translate, listSeparator } from "../../src/i18n";
 import { StatusBadge } from "../../src/ui/StatusBadge";
@@ -14,20 +14,20 @@ import { DeleteRecord, useAnnotations } from "./LabParts";
 import { ReconcileView } from "./ReconcileView";
 import {
   batchKey,
-  identity,
   parameterText,
   recordName,
   recordTime,
   runName,
   runState,
   slippageKey,
-  stressFromRun,
+  capacityRequest,
+  type CapacityAxes,
 } from "./research-lab";
 import { saveAnnotation } from "./research-storage";
 import { metric, periodText, runTones, shortTime, signed, states } from "./result-parts";
 import { RunComparison } from "./RunComparison";
 import { RunResult } from "./RunResult";
-import { StressAction } from "./RunScope";
+import { CapacityAction } from "./RunScope";
 import { SweepResult } from "./SweepResult";
 
 const t = (key: string, values?: MessageValues) =>
@@ -65,18 +65,7 @@ export function Runs(context: TerminalContext) {
   const [loading, setLoading] = useState(false);
   const [openedRun, setOpenedRun] = useState<RunSummary>();
   const [shown, setShown] = useState<Shown>(null);
-  const [sweep, setSweep] = useState<{
-    id: string;
-    runs: RunSummary[];
-    selected: string;
-    rolling?: RunSummary;
-    active: boolean;
-    pbo?: number;
-    pboRankCorr?: number;
-    correlationLabels?: string[];
-    correlations?: number[];
-    correlationDays?: number;
-  } | null>(null);
+  const [sweep, setSweep] = useState<LabSweepState | null>(null);
   const [compared, setCompared] = useState<string[]>([]);
   const [strategy, setStrategy] = useWorkspaceDraft("runs-strategy", "");
   const [search, setSearch] = useWorkspaceDraft("runs-search", "");
@@ -195,6 +184,7 @@ export function Runs(context: TerminalContext) {
           active: reply.active,
           pbo: reply.pbo,
           pboRankCorr: reply.pboRankCorr,
+          capacityCurve: reply.capacityCurve,
           correlationLabels: [...reply.correlationLabels],
           correlations: [...reply.correlations],
           correlationDays: reply.correlationDays,
@@ -246,23 +236,16 @@ export function Runs(context: TerminalContext) {
         active: reply.active,
         pbo: reply.pbo,
         pboRankCorr: reply.pboRankCorr,
+        capacityCurve: reply.capacityCurve,
       });
       await readRuns();
     });
 
-  const startSlippageStress = (runId: string, multiple: number) =>
+  const startCapacity = (runId: string, axes: CapacityAxes) =>
     void acted.attempt(async () => {
-      const detail = await lab({ case: "getRun", value: { id: runId } });
-      const sweepId = identity(detail.summary?.strategy || "stress", "slip");
-      await lab({
-        case: "startSweep",
-        value: {
-          id: sweepId,
-          ...stressFromRun(detail, multiple),
-          processes: readPreferences().labProcesses,
-        },
-      });
-      setShown({ kind: "sweep", id: sweepId });
+      const value = capacityRequest(runId, axes, readPreferences().labProcesses);
+      await lab({ case: "startSweep", value });
+      setShown({ kind: "sweep", id: value.id });
     });
 
   if (shown?.kind === "run") {
@@ -285,9 +268,7 @@ export function Runs(context: TerminalContext) {
           loadIntoStrategy={() =>
             context.navigate("workspace.lab-strategies", { params: { loadRun: shown.id } })
           }
-          slippageStress={
-            singleSucceeded ? multiple => startSlippageStress(shown.id, multiple) : undefined
-          }
+          capacityCurve={singleSucceeded ? axes => startCapacity(shown.id, axes) : undefined}
           deploy={
             singleSucceeded
               ? () =>
@@ -301,6 +282,7 @@ export function Runs(context: TerminalContext) {
         />
         <ActionError error={acted.error} namespace="asterion.terminal.research" />
         <RunResult
+          openSweep={id => setShown({ kind: "sweep", id })}
           key={shown.id}
           id={shown.id}
           state={runState(run?.state ?? 0)}
@@ -332,15 +314,17 @@ export function Runs(context: TerminalContext) {
           ? RunState.FAILED
           : RunState.SUCCEEDED;
     const sweepAnchor = currentSweep?.runs[0]?.id;
-    const sweepTitle = currentSweep?.runs[0]?.params[batchKey]
-      ? t("批量回测 {id}", { id: recordTime(shown.id) })
-      : currentSweep?.runs[0]?.params[slippageKey]
-        ? t("滑点压力测试 {id}", {
-            id: recordName(shown.id, currentSweep?.runs[0]?.strategy.split(".")[1]),
-          })
-        : t("扫描 {id}", {
-            id: recordName(shown.id, currentSweep?.runs[0]?.strategy.split(".")[1]),
-          });
+    const sweepTitle = currentSweep?.capacityCurve
+      ? t("容量曲线")
+      : currentSweep?.runs[0]?.params[batchKey]
+        ? t("批量回测 {id}", { id: recordTime(shown.id) })
+        : currentSweep?.runs[0]?.params[slippageKey]
+          ? t("滑点压力测试 {id}", {
+              id: recordName(shown.id, currentSweep?.runs[0]?.strategy.split(".")[1]),
+            })
+          : t("扫描 {id}", {
+              id: recordName(shown.id, currentSweep?.runs[0]?.strategy.split(".")[1]),
+            });
     return (
       <section className="lab-runs-view">
         <header className="lab-report-header">
@@ -383,6 +367,7 @@ export function Runs(context: TerminalContext) {
             selected={currentSweep.selected}
             pbo={currentSweep.pbo}
             pboRankCorr={currentSweep.pboRankCorr}
+            capacity={currentSweep.capacityCurve}
             correlationLabels={currentSweep.correlationLabels}
             correlations={currentSweep.correlations}
             correlationDays={currentSweep.correlationDays}
@@ -604,15 +589,17 @@ export function Runs(context: TerminalContext) {
                           }}
                         >
                           {group
-                            ? run.sweepStrategies
-                              ? t("批量 {id}（{count} 个策略）", {
-                                  id: recordTime(group),
-                                  count: run.sweepStrategies,
-                                })
-                              : t("扫描 {id}（{count} 组）", {
-                                  id: recordName(group, run.strategy.split(".")[1]),
-                                  count: run.sweepSize,
-                                })
+                            ? run.capacitySweep
+                              ? t("容量曲线 {id}", { id: recordTime(group) })
+                              : run.sweepStrategies
+                                ? t("批量 {id}（{count} 个策略）", {
+                                    id: recordTime(group),
+                                    count: run.sweepStrategies,
+                                  })
+                                : t("扫描 {id}（{count} 组）", {
+                                    id: recordName(group, run.strategy.split(".")[1]),
+                                    count: run.sweepSize,
+                                  })
                             : runName(run)}
                         </button>
                         {!group && (
@@ -736,7 +723,7 @@ function RunHeader({
   back,
   renamed,
   loadIntoStrategy,
-  slippageStress,
+  capacityCurve,
   deploy,
   cancel,
   remove,
@@ -746,7 +733,7 @@ function RunHeader({
   back: () => void;
   renamed: () => Promise<void>;
   loadIntoStrategy: () => void;
-  slippageStress?: (multiple: number) => void;
+  capacityCurve?: (axes: CapacityAxes) => void;
   deploy?: () => void;
   cancel?: () => void;
   remove: () => void;
@@ -805,11 +792,11 @@ function RunHeader({
       <button type="button" className="lab-link" onClick={loadIntoStrategy}>
         {t("带入策略配置")}
       </button>
-      {slippageStress && (
-        <StressAction
+      {capacityCurve && (
+        <CapacityAction
           key={id}
-          initial={run?.settings?.competingFlowMultiple}
-          run={slippageStress}
+
+          run={capacityCurve}
         />
       )}
       {deploy && (

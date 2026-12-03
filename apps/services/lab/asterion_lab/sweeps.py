@@ -1,5 +1,6 @@
 """Sweep planning, Bayesian wave advancement, CSCV-PBO and sweep status summaries."""
 from dataclasses import dataclass
+from decimal import Decimal
 import itertools
 import math
 
@@ -7,7 +8,7 @@ from asterion.common_pb2 import Period
 from asterion.lab_pb2 import AdmittedRun, RollingRun
 
 from asterion_lab import backtest, data as lab_data, optimize, rolling, statistics as lab_stats
-from asterion_lab.runs import BATCH_STRATEGY, COMPETING_FLOW, IDENTITY, SLIPPAGE_STRESS
+from asterion_lab.runs import BATCH_STRATEGY, COMPETING_FLOW, DEPOSIT, IDENTITY, SLIPPAGE_STRESS
 
 
 @dataclass
@@ -66,6 +67,26 @@ def validate_sweep(request, waiting) -> dict:
         raise ValueError("a sweep gives each of its parameters one or more values")
     batch = list(request.strategies)
     slippages = list(request.slippage_ticks)
+    if request.HasField("capacity_curve"):
+        if names or symbols or batch or request.HasField("walk_forward") or request.search_mode or request.max_trials or request.seed:
+            raise ValueError("capacity curves take only deposits, competing flow and slippage")
+        curve = request.capacity_curve
+        pivot = Decimal(request.base.deposit.text)
+        deposits = {pivot}
+        for entry in curve.deposits:
+            value = backtest.number("deposit", entry.text)
+            if not 0 < value <= Decimal("92233720368.54775807"):
+                raise ValueError("capacity deposit is outside the engine's positive money range")
+            if value != value.quantize(Decimal("0.00000001")):
+                raise ValueError("capacity deposit has more than eight decimal places")
+            deposits.add(value)
+        flows = sorted({0, *curve.competing_flow_multiples})
+        ticks = sorted(set(slippages))
+        total = (len(deposits) + len(flows) - 1) * len(ticks)
+        if total > 10000:
+            raise ValueError(f"a sweep runs at most 10000 combinations, not {total}")
+        slices = [(pivot, k) for k in flows] + [(c, 0) for c in sorted(deposits) if c != pivot]
+        return dict(capacity=slices, slippages=ticks, batch=[], symbols=[])
     if batch and (names or symbols or slippages or request.HasField("walk_forward")):
         raise ValueError("a strategy batch varies only the strategy")
     if batch and (len(batch) < 2 or len({item.strategy for item in batch}) != len(batch)):
@@ -117,6 +138,20 @@ def validate_sweep(request, waiting) -> dict:
 
 def plan_runs(request, base, found, limit: int, parsed: dict):
     """Build the initial wave of AdmittedRun objects, sweep plan rows and optional BayesSweep."""
+    if "capacity" in parsed:
+        runs, planned = [], []
+        for (deposit, flow), ticks in itertools.product(parsed["capacity"], parsed["slippages"]):
+            run = AdmittedRun()
+            run.CopyFrom(base)
+            run.backtest.id = f"{request.id}-{len(runs)}"
+            amount = format(deposit.normalize(), "f")
+            if deposit != Decimal(base.backtest.deposit.text):
+                run.backtest.deposit.text = amount
+            run.backtest.competing_flow_multiple = flow
+            run.backtest.slippage_ticks = ticks
+            runs.append(run)
+            planned.append((run.backtest.id, {DEPOSIT: amount, COMPETING_FLOW: flow, SLIPPAGE_STRESS: ticks}))
+        return runs, planned, None
     seed = int(request.seed) if request.seed else optimize.DEFAULT_SEED
     is_minutes = request.base.period != Period.PERIOD_DAY
     names = parsed["names"]

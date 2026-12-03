@@ -493,6 +493,7 @@ export function RunResult({
   openDataset,
   openFactor,
   openRun,
+  openSweep,
 }: {
   id: string;
   state: string;
@@ -504,6 +505,7 @@ export function RunResult({
   openDataset?: (params: Record<string, string>) => void;
   openFactor?: (id: string) => void;
   openRun?: (id: string) => void;
+  openSweep?: (id: string) => void;
 }) {
   const [detail, setDetail] = useState<RunDetail | null>(null);
   const [baselineDetail, setBaselineDetail] = useState<RunDetail | null>(null);
@@ -728,6 +730,12 @@ export function RunResult({
   ] as const;
   return (
     <div className="lab-result">
+      {openSweep &&
+        (detail.capacitySweepIds ?? []).map(sweep => (
+          <button key={sweep} className="lab-link" onClick={() => openSweep(sweep)}>
+            {t("容量曲线 {id}", { id: sweep })}
+          </button>
+        ))}
       <Figures summary={summary} previous={previous} pinnedBaseline={pinnedBaseline} />
       {verdicts.length > 0 && (
         <div className="lab-verdicts" role="list" aria-label={t("研究体检")}>

@@ -47,6 +47,8 @@ export function labTaskTitle(task: LabTask) {
       return th("批量回测");
     case TaskKind.SLIPPAGE_STRESS:
       return name ? th("滑点压测 {name}", { name }) : th("滑点压测");
+    case TaskKind.CAPACITY_CURVE:
+      return name ? th("容量曲线 {name}", { name }) : th("容量曲线");
     case TaskKind.SWEEP:
       return name ? th("扫描 {name}", { name }) : th("参数扫描");
     case TaskKind.ROLLING:
