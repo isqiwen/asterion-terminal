@@ -210,30 +210,57 @@ TEST_F(StrategyTarget, MissingExchangePriceLimitsRejectOrdersWithoutStoppingTheI
     EXPECT_EQ(state.at("orders").size(), 1U);
 }
 
+TEST_F(StrategyTarget, ExpiryBeforeFirstSubmissionDropsOnlyThatBatch)
+{
+    LiveSession session(directory.path, ASTERION_TEST_CTP_TRADER, owners.path, manifest());
+    ASSERT_EQ(ready(session).at("phase"), "ready");
+    act(session, authorize());
+    auto owner = session.register_strategy().get();
+    ASSERT_TRUE(costs_ready(session));
+    session.accept_target(owner, lots(3), {quote()}, steady_now(*clock) + 1500ms);
+    clock->advance(1500ms);
+    session.advance_target(owner, {quote()}).get();
+    const auto expired = session.snapshot();
+    EXPECT_TRUE(expired.at("orders").empty());
+    EXPECT_TRUE(expired.at("unconfirmed").empty());
+    EXPECT_TRUE(session.strategy_failure(owner).empty());
+
+    session.accept_target(owner, lots(3, 2), {quote()});
+    const auto next = progress(session, owner, resting(1));
+    EXPECT_TRUE(resting(1)(next)) << next.at("orders");
+}
+
 TEST_F(StrategyTarget, PartialFillWaitsAndOriginalBatchExpiryCancelsWithoutResending)
 {
     LiveSession session(directory.path, ASTERION_TEST_CTP_TRADER, owners.path, manifest());
     ASSERT_EQ(ready(session).at("phase"), "ready");
     act(session, authorize());
     auto owner = session.register_strategy().get();
+    ASSERT_TRUE(costs_ready(session));
     session.accept_target(owner, lots(3), {quote()}, steady_now(*clock) + 1500ms);
-    session.advance_target(owner).get();
+    auto sending = session.advance_target(owner).future;
+    const auto accepted = wait_for(session, resting(1), 0ms);
+    ASSERT_TRUE(resting(1)(accepted)) << accepted.at("orders");
+    sending.get();
+
+    clock->advance(1s);
     exchange.call<void (*)(int, int)>("asterion_fake_trader_fill", 0, 1);
-    auto state = wait_for(session, [](const Json& s) {
-        return !s.at("orders").empty() && s.at("orders")[0].at("status") == "partially_filled";
-    });
-    ASSERT_EQ(state.at("orders").size(), 1U);
-    // Advance ManualClock past the 1500 ms batch deadline without real-time sleep.
-    clock->advance(2s);
-    session.advance_target(owner).get();
-    state = wait_for(session, [](const Json& s) {
-        return s.at("orders")[0].at("status") == "cancelled";
-    });
-    EXPECT_EQ(state.at("orders").size(), 1U);
+    const auto partial = [](const Json& s) {
+        return s.at("orders").size() == 1 && s.at("orders")[0].at("status") == "partially_filled";
+    };
+    ASSERT_TRUE(partial(wait_for(session, partial, 0ms)));
+    clock->advance(500ms);
+    auto cancelling = session.advance_target(owner, {quote()}).future;
+    const auto cancelled = [](const Json& s) {
+        return s.at("orders").size() == 1 && s.at("orders")[0].at("status") == "cancelled";
+    };
+    const auto state = wait_for(session, cancelled, 0ms);
+    ASSERT_TRUE(cancelled(state)) << state.at("orders");
+    cancelling.get();
     EXPECT_EQ(decimal(state.at("orders")[0].at("filled")), "1");
-    // Expiry drops the batch, not the instance; the next target is admitted.
+    session.advance_target(owner, {quote()}).get();
+    EXPECT_EQ(session.orders().orders_size(), 1);
     EXPECT_TRUE(session.strategy_failure(owner).empty());
-    EXPECT_NO_THROW(session.accept_target(owner, lots(3, 2), {quote()}, steady_now(*clock) + 10s));
 }
 
 TEST_F(StrategyTarget, ATargetStandsAcrossLaterBarsUntilItIsReached)
