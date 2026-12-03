@@ -14,7 +14,6 @@ type MockChartProps = {
 };
 
 const chartState = vi.hoisted(() => ({
-  mounts: 0,
   lastProps: null as MockChartProps | null,
 }));
 
@@ -22,9 +21,6 @@ vi.mock("@asterion/terminal/charts/PriceChart", async () => {
   const React = await import("react");
   return {
     PriceChart: (props: MockChartProps) => {
-      React.useEffect(() => {
-        chartState.mounts += 1;
-      }, []);
       chartState.lastProps = props;
       return React.createElement("div", {
         "data-testid": "price-chart",
@@ -45,7 +41,6 @@ vi.mock("../../src/i18n", async importOriginal => ({
 afterEach(() => {
   vi.restoreAllMocks();
   labRequest.mockReset();
-  chartState.mounts = 0;
   chartState.lastProps = null;
 });
 
@@ -112,8 +107,8 @@ test("minute history opens a full trading day, adjusts time range, pans across 4
 
   // Opens on the latest full trading day (300 bars) with 4000 bars buffered for smooth zoom/pan.
   await waitFor(() => expect(screen.getByText("5701–6000 / 6000")).toBeTruthy());
-  expect(screen.getByTestId("price-chart").getAttribute("data-loaded")).toBe("4000");
-  expect(chartState.mounts).toBe(1);
+  const chart = screen.getByTestId("price-chart");
+  expect(chart.getAttribute("data-loaded")).toBe("4000");
   // Subtle trading-day boundary markers sit at each new day inside the loaded 4000-bar window.
   const markers = chartState.lastProps?.verticalMarkers ?? [];
   expect(markers.length).toBe(13);
@@ -154,5 +149,5 @@ test("minute history opens a full trading day, adjusts time range, pans across 4
   expect(screen.getByText("1–900 / 6000")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "最新数据" }));
   expect(screen.getByText("5101–6000 / 6000")).toBeTruthy();
-  expect(chartState.mounts).toBe(1);
+  expect(screen.getByTestId("price-chart")).toBe(chart);
 });
