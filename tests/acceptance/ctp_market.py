@@ -153,14 +153,19 @@ def main():
             first = stack.enter_context(terminal(args))
             second = stack.enter_context(terminal(args))
             deadline = time.monotonic() + args.timeout
-            started = rpc(first, "getStatus")["startedMs"]
+            status = rpc(first, "getStatus")
+            report["market_at_open"] = {
+                "feed_state": status["feed"]["state"],
+                "catalog_trading_day": status["catalog"].get("tradingDay"),
+                "subscribed": status.get("subscribed", 0),
+            }
             record("both clients receive advancing quotes", wait_updates([first, second], wanted, day, deadline, observations))
             first("market.close")
             if first("market.watch", {"restart": False})["market_watch"] is not None:
                 raise RuntimeError("first client still has a Market stream")
             record("second client receives quotes while first is disconnected", wait_updates([second], wanted, day, deadline, observations, uninterrupted=second))
             first("market.open")
-            if rpc(first, "getStatus")["startedMs"] != started:
+            if rpc(first, "getStatus")["startedMs"] != status["startedMs"]:
                 raise RuntimeError("Market service restarted during observation")
             record("both clients receive updates after reconnect and minute bars advance",
                    wait_updates([first, second], wanted, day, deadline, observations, check_minutes=True, uninterrupted=second))

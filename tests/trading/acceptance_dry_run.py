@@ -31,6 +31,8 @@ with tempfile.TemporaryDirectory(prefix='ast-market-acceptance-test-') as folder
             evidence = json.loads(report.read_text())
             assert evidence['passed'] is success
             if not success:
+                assert evidence['market_at_open']['feed_state'].startswith('FEED_STATE_'), evidence
+                assert evidence['market_at_open']['subscribed'] >= 0, evidence
                 assert f"initial source times [{{'SHFE:{symbol}':" in evidence['steps'][-1]['detail'], evidence
             assert 'fixture-only-secret' not in report.read_text() + result.stdout + result.stderr
         # The registered contract already has a cached quote, but the source is stationary.
