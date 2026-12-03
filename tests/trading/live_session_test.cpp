@@ -391,6 +391,79 @@ TEST_F(Live, RestartDistinguishesAnUnusedDrawdownAccountFromAMissingPeak)
     EXPECT_NO_THROW(act(recovered, close));
 }
 
+TEST_F(Live, EnablingMaxDrawdownPersistsPeakAndManuallyRestoredPeakSurvivesLowerNextDayClose)
+{
+    {
+        LiveSession session(directory.path, ASTERION_TEST_CTP_TRADER, owners.path, manifest());
+        ASSERT_EQ(ready(session).at("phase"), "ready");
+        auto next = manifest().at("policy");
+        next["max_drawdown"] = "25000";
+        act(session, policy_command(session, next));
+        EXPECT_TRUE(fs::exists(directory.path / "ctp-flow/drawdown_peak.json"));
+    }
+    // Restarting before reconnecting must not raise a false drawdown_unverified lockout.
+    {
+        LiveSession restarted(directory.path, ASTERION_TEST_CTP_TRADER, owners.path);
+        ASSERT_TRUE(ready(restarted).at("risk_breaches").empty());
+    }
+    // Advance to the next trading day so latest_close.pb records a lower next-day peak,
+    // then manually restore a higher prior-day peak and verify it is not lowered on restart.
+    exchange.call<void (*)(const char*)>("asterion_fake_trader_next_day", "20260929");
+    {
+        LiveSession next_day(directory.path, ASTERION_TEST_CTP_TRADER, owners.path);
+        ASSERT_EQ(ready(next_day).at("phase"), "ready");
+    }
+    {
+        std::ofstream peak_file(directory.path / "ctp-flow/drawdown_peak.json", std::ios::trunc);
+        peak_file << Json{
+            {"day", "2026-09-28"},
+            {"before_cashflow", "1050000"},
+            {"effective", "1050000"},
+            {"active", false}
+        }.dump();
+    }
+    LiveSession restored(directory.path, ASTERION_TEST_CTP_TRADER, owners.path);
+    EXPECT_EQ(ready(restored).at("risk_breaches"), Json::array({"drawdown"}));
+}
+
+TEST_F(Live, FailedSecondCancelDoesNotDoubleCountAndInvalidCancelRecordThrowsInvalidArgument)
+{
+    EXPECT_THROW(
+        asterion::trading::parse_record(
+            Json{{"cancel_result", "c"}, {"outcome", "unknown"}, {"error_code", "bad"}}),
+        std::invalid_argument);
+    LiveSession session(directory.path, ASTERION_TEST_CTP_TRADER, owners.path, manifest());
+    ASSERT_EQ(ready(session).at("phase"), "ready");
+    act(session, authorize());
+    act(session, submit("resting", "3"));
+    wait_for(session, [](const Json& s) {
+        return order_has_status(s, "resting", "accepted");
+    });
+    // First cancel is dispatched (acknowledged) while broker rejects the cancel action;
+    // second cancel fails local dispatch. External cancellation must not count a third cancel.
+    exchange.call<void (*)(int)>("asterion_fake_trader_cancel_response_error", 26);
+    act(session, {{"request_id", "cancel.1"}, {"action", "cancel"}, {"order_id", "resting"}});
+    exchange.call<void (*)(int)>("asterion_fake_trader_cancel_code", -2);
+    EXPECT_THROW(
+        act(session, {{"request_id", "cancel.2"}, {"action", "cancel"}, {"order_id", "resting"}}),
+        Error);
+    exchange.call<void (*)(int)>("asterion_fake_trader_cancel_code", 0);
+    exchange.call<void (*)(int)>("asterion_fake_trader_cancel_response_error", 0);
+    exchange.call<void (*)(int)>("asterion_fake_trader_external_cancel", 0);
+    wait_for(session, [](const Json& s) {
+        return order_has_status(s, "resting", "cancelled");
+    });
+    const auto cancels = session.wire_snapshot().cancels();
+    ASSERT_EQ(cancels.size(), 1);
+    EXPECT_EQ(cancels[0].cancels(), 2U);
+    EXPECT_EQ(cancels[0].rejected_cancels(), 1U);
+    // Cancelling an already-terminal order fails before recording another cancel.
+    EXPECT_THROW(
+        act(session, {{"request_id", "cancel.3"}, {"action", "cancel"}, {"order_id", "resting"}}),
+        Error);
+    EXPECT_EQ(session.wire_snapshot().cancels()[0].cancels(), 2U);
+}
+
 TEST_F(Live, MissingFundsRejectOpeningWithoutOptionalCapitalLimits)
 {
     exchange.call<void (*)(int)>("asterion_fake_trader_empty_funds", 1);

@@ -202,6 +202,8 @@ void Replay::weights(
     Decimal margin_limit,
     Decimal min_rebalance)
 {
+    if (!index_)
+        throw std::logic_error("weights require an observed bar");
     const auto& account = execution_.account();
     const auto equity = std::min(account.balance(), account.balance() + account.unrealized());
     if (equity <= Decimal{} || weights.size() != units_)
@@ -217,10 +219,7 @@ void Replay::weights(
         gross_weight = gross_weight + magnitude(weight);
         net_weight = net_weight + weight;
         if (weight != Decimal{} && margin_limit > Decimal{}) {
-            const auto& terms = execution_.contract(c);
-            const auto& costs = terms.cost_schedule.empty()
-                ? terms.terms.costs
-                : costs_on(terms.cost_schedule, bar.trading_day).values;
+            const auto& costs = account.contracts()[c].costs;
             margin = margin
                 + multiply(
                     magnitude(weight),

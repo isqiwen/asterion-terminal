@@ -57,7 +57,7 @@ BrokerOrderStatus status_of(const CThostFtdcOrderField& order)
             return BrokerOrderStatus::cancelled;
         case THOST_FTDC_OST_Canceled:
             return order.OrderSubmitStatus != THOST_FTDC_OSS_Accepted
-                    && trimmed(order.OrderSysID).empty()
+                    && trimmed(order.OrderSysID).empty() && lots(order.VolumeTraded) == Decimal{}
                 ? BrokerOrderStatus::rejected
                 : BrokerOrderStatus::cancelled;
         default:
@@ -189,13 +189,17 @@ bool ReportReconciler::apply(const CThostFtdcOrderField& report)
         std::copy(std::begin(report.OrderSysID), std::end(report.OrderSysID), raw.begin());
     }
     // A late report never moves a terminal order back to working; filled and
-    // rejected are final, a cancellation may still be reported as either.
+    // rejected are final, a cancellation may still be reported as filled (or
+    // rejected only when zero lots filled).
     if (report.OrderSubmitStatus == THOST_FTDC_OSS_CancelRejected && !order.cancel_error)
         order.cancel_error = 0;
     const auto status = status_of(report);
+    const auto safe_status = status == BrokerOrderStatus::rejected && order.filled > Decimal{}
+        ? BrokerOrderStatus::cancelled
+        : status;
     if (!terminal(order.status)
-        || (terminal(status) && order.status == BrokerOrderStatus::cancelled))
-        order.status = status;
+        || (terminal(safe_status) && order.status == BrokerOrderStatus::cancelled))
+        order.status = safe_status;
     ++state_.exposure_revision;
     if (additional_fill) {
         update_close_lots();

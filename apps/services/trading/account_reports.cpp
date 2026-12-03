@@ -408,12 +408,22 @@ void LiveAccountState::load_drawdown_peak(bool new_account)
         peak_needs_review_ = record.at("active").get<bool>();
         saved_peak_ = saved;
         const auto& funds = latest_.funds();
-        if (funds.has_peak_equity() && latest_.trading_day() >= saved.day) {
+        if (latest_.has_funds() && funds.has_peak_equity() && !funds.peak_equity().text().empty()
+            && !latest_.trading_day().empty() && latest_.trading_day() >= saved.day) {
+            const auto parse_opt = [](const ::common::Decimal& d) {
+                return d.text().empty() ? Decimal{} : Decimal::parse(d.text());
+            };
             const auto effective = Decimal::parse(funds.peak_equity().text());
-            const auto before_cashflow = effective - Decimal::parse(funds.deposit().text())
-                + Decimal::parse(funds.withdraw().text());
-            if (latest_.trading_day() > saved.day || before_cashflow > saved.before_cashflow)
+            const auto net_cashflow = parse_opt(funds.deposit()) - parse_opt(funds.withdraw());
+            const auto before_cashflow = effective - net_cashflow;
+            if (latest_.trading_day() > saved.day) {
+                const auto merged_before = saved.day.empty()
+                    ? before_cashflow
+                    : std::max(saved.effective, before_cashflow);
+                saved = {latest_.trading_day(), merged_before, merged_before + net_cashflow};
+            } else if (before_cashflow > saved.before_cashflow) {
                 saved = {latest_.trading_day(), before_cashflow, effective};
+            }
         }
         peak_ = std::move(saved);
     } catch (const std::exception& error) {

@@ -31,6 +31,78 @@ TEST(StrategyBars, DominantMonthsWaitForTheCountersPreviousDayInterest)
     EXPECT_EQ(most_held_month(series, day, 1), 2U);
 }
 
+TEST(StrategyBars, WaitingSeriesDoesNotDropFixedOrReadySeriesAndExhaustedSeriesThrows)
+{
+    wire::Instance config;
+    auto* fixed = config.add_instruments();
+    fixed->set_exchange("SHFE");
+    fixed->set_symbol("cu2610");
+
+    LiveSeries ready_series;
+    ready_series.symbol = "SHFE/rb";
+    ready_series.candidates = {{"SHFE", "rb2605"}, {"SHFE", "rb2610"}};
+    ready_series.delivery_months = {"2026-05", "2026-10"};
+    ready_series.expiry_days = {"2026-05-15", "2026-10-15"};
+    ready_series.history.resize(2);
+    ready_series.prev_bar_close.resize(2);
+
+    LiveSeries waiting_series;
+    waiting_series.symbol = "CFFEX/IF";
+    waiting_series.candidates = {{"CFFEX", "IF2606"}, {"CFFEX", "IF2609"}};
+    waiting_series.delivery_months = {"2026-06", "2026-09"};
+    waiting_series.expiry_days = {"2026-06-19", "2026-09-18"};
+    waiting_series.history.resize(2);
+    waiting_series.prev_bar_close.resize(2);
+
+    const std::string day = "2026-03-09";
+    ready_series.history[0][day].prev_open_interest = Decimal::from_integer(500);
+    ready_series.history[1][day].prev_open_interest = Decimal::from_integer(200);
+    waiting_series.history[0][day].prev_open_interest = Decimal::from_integer(300);
+    // waiting_series candidate 1 intentionally lacks prev_open_interest.
+
+    wire::Bars raw;
+    const auto add = [&](const char* exch, const char* sym, const char* close_px) {
+        auto* b = raw.add_bars();
+        b->mutable_instrument()->set_exchange(exch);
+        b->mutable_instrument()->set_symbol(sym);
+        b->set_trading_day(day);
+        b->mutable_close()->set_text(close_px);
+    };
+    add("SHFE", "cu2610", "70000");
+    add("SHFE", "rb2605", "3500");
+    add("CFFEX", "IF2606", "4000");
+
+    std::vector<LiveSeries> all{ready_series, waiting_series};
+    const auto filtered = filter_and_roll_bars(config, all, raw);
+    ASSERT_EQ(filtered.bars_size(), 2);
+    EXPECT_EQ(filtered.bars(0).instrument().symbol(), "cu2610");
+    EXPECT_EQ(filtered.bars(1).instrument().symbol(), "rb2605");
+    EXPECT_EQ(all[1].prev_bar_close[0], Decimal::parse("4000"));
+
+    // All candidates expired must throw instead of silently dropping bars forever.
+    LiveSeries exhausted;
+    exhausted.symbol = "SHFE/rb";
+    exhausted.candidates = {{"SHFE", "rb2605"}};
+    exhausted.delivery_months = {"2026-05"};
+    exhausted.expiry_days = {"2026-05-15"};
+    exhausted.history.resize(1);
+    exhausted.prev_bar_close.resize(1);
+    wire::Bars late_raw;
+    auto* late = late_raw.add_bars();
+    late->mutable_instrument()->set_exchange("SHFE");
+    late->mutable_instrument()->set_symbol("rb2605");
+    late->set_trading_day("2026-05-18");
+    late->mutable_close()->set_text("3500");
+    std::vector<LiveSeries> expired_list{exhausted};
+    EXPECT_THROW((void)filter_and_roll_bars({}, expired_list, late_raw), std::runtime_error);
+    exhausted.history[0]["2026-05-18"].prev_open_interest = Decimal::from_integer(10);
+    wire::Decision decision;
+    decision.set_ready(true);
+    EXPECT_THROW(
+        (void)roll_decision_for_live_day({exhausted}, nullptr, {}, decision),
+        std::runtime_error);
+}
+
 namespace {
 
 wire::Instance configuration(::common::Period period, bool pair = false)

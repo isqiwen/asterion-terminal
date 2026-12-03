@@ -345,6 +345,7 @@ private:
     ::trading::OrderReceipt
     order_receipt(const std::string& id, const OrderOrigin&, const BrokerSnapshot&) const;
 
+    static bool terminal_evidence_valid(const TerminalOrder& order, const OrderOrigin& origin);
     static void check_terminal(const TerminalOrder& order, const OrderOrigin& origin);
     void retire_terminal(const TerminalOrder& order);
     bool uncounted_cancel(const BrokerOrder& order) const;
@@ -474,7 +475,7 @@ private:
     std::map<std::string, TerminalOrder> terminal_corrections_;
     std::map<std::string, int> cancel_rejections_;
     std::map<std::string, std::string> cancel_requests_;
-    std::set<std::string> cancel_awaited_;
+    std::map<std::string, std::uint32_t> cancel_awaited_;
     std::map<std::string, std::map<InstrumentId, CancelCount>> cancels_;
     // Lasts across connections and trading days; never restored.
     std::optional<Authorization> authorization_;

@@ -180,8 +180,14 @@ LiveAccountState::LiveAccountState(
                     origin.cancel = cancel->acknowledged ? ::trading::CANCEL_DISPATCH_ACKNOWLEDGED
                                                          : ::trading::CANCEL_DISPATCH_UNCONFIRMED;
                     origin.dispatch_error = cancel->error_code;
-                    if (!cancel->acknowledged && cancel_awaited_.erase(req->second))
-                        ++cancels_[origin.day][origin.instrument].rejected_cancels;
+                    if (!cancel->acknowledged) {
+                        if (const auto awaited = cancel_awaited_.find(req->second);
+                            awaited != cancel_awaited_.end()) {
+                            if (--awaited->second == 0)
+                                cancel_awaited_.erase(awaited);
+                            ++cancels_[origin.day][origin.instrument].rejected_cancels;
+                        }
+                    }
                     cancel_requests_.erase(req);
                 }
                 return;
@@ -194,7 +200,7 @@ LiveAccountState::LiveAccountState(
             if (const auto* cancel = request.as<CancelOrder>()) {
                 pending_cancels.insert(request.id);
                 cancel_requests_[request.id] = cancel->order_id;
-                cancel_awaited_.insert(cancel->order_id);
+                ++cancel_awaited_[cancel->order_id];
                 auto& origin = order_origins_.at(cancel->order_id);
                 origin.cancel = ::trading::CANCEL_DISPATCH_RECORDED;
                 origin.dispatch_error = 0;
@@ -502,11 +508,15 @@ LiveAccountState::revise_policy(const AccountRequest& request, const ChangePolic
         for (const auto& order : state.orders)
             if (working(order.status))
                 next->preserve_exposure(*policy_, order.instrument);
+        (void)valuation(state);
         trader_->disconnect_checked(state.connection_generation, state.exposure_revision);
         end_authorization();
         send_gate_.invalidate();
         co_await append(policy_entry(request, policy_->revision, next->revision));
         policy_.swap(next);
+        if ((policy_->definition.limits.max_drawdown > Decimal{} || peak_active_)
+            && !peak_needs_review_)
+            (void)save_drawdown_peak(false);
         ++close_state_revision_;
     }
 }
@@ -616,18 +626,21 @@ AccountCommand LiveAccountState::execute(
 
 AccountCommand LiveAccountState::cancel(const AccountRequest& request, const std::string& order_id)
 {
-    if (!observed([&](const BrokerSnapshot& state) {
-            return identities_ready(state);
-        }))
-        throw Error(ErrorCode::unavailable, "account identity reconciliation is not complete");
-    if (!intents_.contains(order_id))
+    const auto active = observed([&](const BrokerSnapshot& state) {
+        if (!identities_ready(state))
+            throw Error(ErrorCode::unavailable, "account identity reconciliation is not complete");
+        return std::ranges::none_of(state.orders, [&](const BrokerOrder& order) {
+            return order.order_id == order_id && !working(order.status);
+        });
+    });
+    if (!intents_.contains(order_id) || !active)
         throw Error(ErrorCode::conflict, "order is not active in this account");
     co_await append(command_entry(request, policy_->revision));
     auto& origin = order_origins_.at(order_id);
     origin.cancel = ::trading::CANCEL_DISPATCH_RECORDED;
     origin.dispatch_error = 0;
     ++cancels_[origin.day][origin.instrument].cancels;
-    cancel_awaited_.insert(order_id);
+    ++cancel_awaited_[order_id];
     ++close_state_revision_;
     trader_->observe([&](const BrokerSnapshot& state) {
         evaluate_risk_alerts(state);
@@ -653,7 +666,9 @@ AccountCommand LiveAccountState::cancel(const AccountRequest& request, const std
         failure ? ::trading::CANCEL_DISPATCH_UNCONFIRMED : ::trading::CANCEL_DISPATCH_ACKNOWLEDGED;
     origin.dispatch_error = dispatch_error;
     if (failure) {
-        if (cancel_awaited_.erase(order_id)) {
+        if (const auto awaited = cancel_awaited_.find(order_id); awaited != cancel_awaited_.end()) {
+            if (--awaited->second == 0)
+                cancel_awaited_.erase(awaited);
             ++cancels_[origin.day][origin.instrument].rejected_cancels;
             ++close_state_revision_;
         }
@@ -1327,23 +1342,25 @@ void LiveAccountState::poll_broker()
             if (working(order.status))
                 continue;
             const auto intent = intents_.find(order.order_id);
+            const TerminalOrder evidence{
+                order.order_id,
+                order.broker_key,
+                state.trading_day,
+                order.status,
+                order.filled,
+                order.exchange_order_id,
+                order.error_code
+            };
             if (intent == intents_.end()) {
                 if (origin->second.state == ::trading::ORDER_STATE_CANCELLED
                     && (order.status != BrokerOrderStatus::cancelled
-                        || order.filled > origin->second.filled)) {
-                    terminal_corrections_[order.order_id] = {
-                        order.order_id,
-                        order.broker_key,
-                        state.trading_day,
-                        order.status,
-                        order.filled,
-                        order.exchange_order_id,
-                        order.error_code
-                    };
+                        || order.filled > origin->second.filled)
+                    && terminal_evidence_valid(evidence, origin->second)) {
+                    terminal_corrections_[order.order_id] = evidence;
                 }
                 continue;
             }
-            if (!intent->second.terminal) {
+            if (!intent->second.terminal && terminal_evidence_valid(evidence, origin->second)) {
                 intent->second.terminal = order;
                 if (strategy_ && intent->second.strategy
                     && intent->second.strategy->instance == strategy_->authority->instance()
@@ -1405,7 +1422,9 @@ void LiveAccountState::poll_broker()
         prepare_strategy_costs();
 }
 
-void LiveAccountState::check_terminal(const TerminalOrder& order, const OrderOrigin& origin)
+bool LiveAccountState::terminal_evidence_valid(
+    const TerminalOrder& order,
+    const OrderOrigin& origin)
 {
     const bool final = order.status == BrokerOrderStatus::filled
         || order.status == BrokerOrderStatus::cancelled
@@ -1413,11 +1432,16 @@ void LiveAccountState::check_terminal(const TerminalOrder& order, const OrderOri
     const bool new_terminal = origin.evidence == ::trading::RECEIPT_EVIDENCE_RECORDED;
     const bool correction = origin.state == ::trading::ORDER_STATE_CANCELLED
         && (order.status != BrokerOrderStatus::cancelled || order.filled > origin.filled);
-    if ((!new_terminal && !correction) || order.broker_key != origin.broker_key
-        || dashed(order.trading_day) != origin.day || !final || order.filled < origin.filled
-        || order.filled > origin.lots
-        || (order.status == BrokerOrderStatus::filled && order.filled != origin.lots)
-        || (order.status == BrokerOrderStatus::rejected && order.filled != Decimal{}))
+    return (new_terminal || correction) && order.broker_key == origin.broker_key
+        && dashed(order.trading_day) == origin.day && final && order.filled >= origin.filled
+        && order.filled <= origin.lots
+        && (order.status != BrokerOrderStatus::filled || order.filled == origin.lots)
+        && (order.status != BrokerOrderStatus::rejected || order.filled == Decimal{});
+}
+
+void LiveAccountState::check_terminal(const TerminalOrder& order, const OrderOrigin& origin)
+{
+    if (!terminal_evidence_valid(order, origin))
         throw std::invalid_argument("invalid persisted terminal order evidence");
 }
 

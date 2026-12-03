@@ -896,3 +896,28 @@ TEST(Replay, DeliveryMonthDailyCancelsAndGapPriceDeviationEnforceLiveParity)
         EXPECT_TRUE(replay.execution().account().positions().empty());
     }
 }
+
+TEST(Replay, WeightsRequireObservedBarAndHandleStaggeredListingCostSchedules)
+{
+    auto early = contract("rb2605", {100, 102});
+    early.cost_schedule = {
+        {early.bars[0].trading_day, "test", early.terms.costs},
+        {early.bars[1].trading_day, "test", early.terms.costs}
+    };
+    auto late = contract("cu2605", {200}, 1);
+    late.cost_schedule = {{late.bars[0].trading_day, "test", late.terms.costs}};
+    const std::vector<DominantSeries> series{
+        {{{early.bars[0].trading_day, 0}}},
+        {{{late.bars[0].trading_day, 1}}}
+    };
+
+    Replay replay(d("1000000"), {early, late}, {settled(early), settled(late)}, series, limits());
+    EXPECT_THROW(
+        replay.weights({{0, d("0.5")}, {1, d("0.5")}}, d("1"), d("1"), d("0.5"), d("0")),
+        std::logic_error);
+    Seen seen;
+    replay.next(seen);
+    // On day 0, `late` is not listed yet and its cost_schedule begins on day 1.
+    EXPECT_NO_THROW(
+        replay.weights({{0, d("0.5")}, {1, d("0.5")}}, d("1"), d("1"), d("0.5"), d("0")));
+}

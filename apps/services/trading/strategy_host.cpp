@@ -298,10 +298,12 @@ struct StrategyHost::State
         auto exec_decision = decision;
         const auto withheld =
             roll_decision_for_live_day(live_series, account, authority, exec_decision);
-        account->accept_strategy_target(authority, exec_decision, latest_quotes(), expires_at)
-            .get();
-        if (!withheld.empty())
+        if (!withheld.empty()) {
             record_event(pb::INSTANCE_EVENT_KIND_BATCH_ABANDONED, withheld);
+        } else {
+            account->accept_strategy_target(authority, exec_decision, latest_quotes(), expires_at)
+                .get();
+        }
         (void)sync_target_status();
         save();
     }

@@ -302,9 +302,10 @@ JournalRecord parse_record(const Json& record)
         const auto outcome = text(record, "outcome");
         if (outcome != "dispatch_acknowledged" && outcome != "unknown")
             throw std::invalid_argument("invalid live cancellation result");
+        if (!record.at("error_code").is_number_integer())
+            throw std::invalid_argument("invalid live cancellation dispatch code");
         const auto code = record.at("error_code").get<int>();
-        if (!record.at("error_code").is_number_integer()
-            || (outcome == "dispatch_acknowledged" && code))
+        if (outcome == "dispatch_acknowledged" && code)
             throw std::invalid_argument("invalid live cancellation dispatch code");
         return CancelResult{
             text(record, "cancel_result"),

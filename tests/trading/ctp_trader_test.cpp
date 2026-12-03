@@ -1929,6 +1929,45 @@ TEST(ReportReconciliation, SelfTradeWithSameTradeIdAndOppositeSidesReconcilesBot
     EXPECT_TRUE(state.positions_reconciled);
 }
 
+TEST(ReportReconciliation, PartialFillCancelledOrderIgnoresLateRejectedReport)
+{
+    BrokerSnapshot state;
+    state.trading_day = "20260928";
+    ctp::ReportReconciler reports(state);
+
+    CThostFtdcOrderField report{};
+    report.FrontID = report.SessionID = 1;
+    std::strcpy(report.OrderRef, "1");
+    std::strcpy(report.OrderSysID, "10");
+    std::strcpy(report.TradingDay, "20260928");
+    std::strcpy(report.ExchangeID, "SHFE");
+    std::strcpy(report.InstrumentID, "rb2610");
+    report.Direction = THOST_FTDC_D_Buy;
+    report.CombOffsetFlag[0] = THOST_FTDC_OF_Open;
+    report.VolumeTotalOriginal = 3;
+    report.VolumeTraded = 1;
+    report.OrderStatus = THOST_FTDC_OST_Canceled;
+    report.OrderSubmitStatus = THOST_FTDC_OSS_Accepted;
+    reports.apply(report);
+    ASSERT_EQ(state.orders.size(), 1U);
+    EXPECT_EQ(state.orders[0].status, BrokerOrderStatus::cancelled);
+    EXPECT_EQ(state.orders[0].filled, d("1"));
+
+    // Late contradictory rejected report or sysid-less cancel must not flip filled order to rejected.
+    auto late_reject = report;
+    late_reject.OrderSubmitStatus = THOST_FTDC_OSS_InsertRejected;
+    reports.apply(late_reject);
+    EXPECT_EQ(state.orders[0].status, BrokerOrderStatus::cancelled);
+    EXPECT_EQ(state.orders[0].filled, d("1"));
+
+    auto late_sysidless = report;
+    late_sysidless.OrderSysID[0] = '\0';
+    late_sysidless.OrderSubmitStatus = THOST_FTDC_OSS_InsertSubmitted;
+    reports.apply(late_sysidless);
+    EXPECT_EQ(state.orders[0].status, BrokerOrderStatus::cancelled);
+    EXPECT_EQ(state.orders[0].filled, d("1"));
+}
+
 TEST_F(CtpTrader, RefreshRetainsFundsAndReadySessionSurvivesRspErrorAndCancelsAfterSdkError)
 {
     ctp::Trader trader(ASTERION_TEST_CTP_TRADER, flow, gate, [] {}, clock);

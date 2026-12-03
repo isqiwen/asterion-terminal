@@ -37,6 +37,18 @@ Decimal series_roll_ratio(const LiveSeries& series, std::size_t next, const std:
     return divide(settlement(next), settlement(series.active_index), Rounding::half_up);
 }
 
+namespace {
+
+bool has_unexpired_candidate(const LiveSeries& series, const std::string& day, std::size_t first)
+{
+    for (std::size_t m = first; m < series.candidates.size(); ++m)
+        if (!candidate_expiring(series.expiry_days, m, day))
+            return true;
+    return false;
+}
+
+} // namespace
+
 std::optional<std::size_t>
 most_held_month(const LiveSeries& series, const std::string& day, std::size_t first)
 {
@@ -176,7 +188,7 @@ wire::Bars filter_and_roll_bars(
     const std::function<void(std::size_t, const std::string&)>& on_roll)
 {
     std::vector<std::tuple<std::size_t, std::string, std::size_t>> selections;
-    bool waiting = false;
+    std::vector<bool> waiting(live_series.size(), false);
     for (std::size_t s = 0; s < live_series.size(); ++s) {
         auto& series = live_series[s];
         std::string day;
@@ -198,14 +210,15 @@ wire::Bars filter_and_roll_bars(
         }
         if (day.empty() || day <= series.decided_day)
             continue;
+        if (!has_unexpired_candidate(series, day, series.active_index))
+            throw std::runtime_error(
+                "dominant series " + series.symbol + " has no unexpired candidate on " + day);
         const auto chosen = most_held_month(series, day, series.active_index);
         if (!chosen)
-            waiting = true;
+            waiting[s] = true;
         else
             selections.emplace_back(s, day, *chosen);
     }
-    if (waiting)
-        return {};
     for (const auto& [s, day, chosen] : selections) {
         auto& series = live_series[s];
         if (chosen > series.active_index && !series.decided_day.empty())
@@ -225,47 +238,51 @@ wire::Bars filter_and_roll_bars(
                 && bar.instrument().symbol() == fixed.symbol())
                 *out.add_bars() = bar;
     }
-    for (auto& series : live_series) {
-        const auto& active = series.candidates[series.active_index];
-        for (const auto& bar : raw.bars()) {
-            if (bar.instrument().exchange() == active.venue
-                && bar.instrument().symbol() == active.symbol) {
-                auto* added = out.add_bars();
-                *added = bar;
-                if (series.pending_roll_ratio) {
-                    *added->mutable_roll_ratio() = protocol::decimal(*series.pending_roll_ratio);
-                    series.pending_roll_ratio.reset();
-                }
-                if (bar.has_close() && !bar.close().text().empty()
-                    && series.prev_bar_close[series.active_index]) {
-                    if (const auto nr = simple_return(
-                            Decimal::parse(bar.close().text()),
-                            *series.prev_bar_close[series.active_index]))
-                        *added->mutable_near_return() = protocol::decimal(*nr);
-                }
-                if (const auto sub =
-                        most_held_month(series, bar.trading_day(), series.active_index + 1)) {
-                    const auto& far = series.candidates[*sub];
-                    for (const auto& far_bar : raw.bars()) {
-                        if (far_bar.instrument().exchange() == far.venue
-                            && far_bar.instrument().symbol() == far.symbol && far_bar.has_close()
-                            && !far_bar.close().text().empty() && bar.has_close()
-                            && !bar.close().text().empty()) {
-                            const auto far_px = Decimal::parse(far_bar.close().text());
-                            *added->mutable_far_close() = far_bar.close();
-                            if (const auto ry = annualized_roll_yield(
-                                    Decimal::parse(bar.close().text()),
-                                    far_px,
-                                    series.delivery_months[series.active_index],
-                                    series.delivery_months[*sub])) {
-                                *added->mutable_roll_yield() = protocol::decimal(*ry);
+    for (std::size_t s = 0; s < live_series.size(); ++s) {
+        auto& series = live_series[s];
+        if (!waiting[s]) {
+            const auto& active = series.candidates[series.active_index];
+            for (const auto& bar : raw.bars()) {
+                if (bar.instrument().exchange() == active.venue
+                    && bar.instrument().symbol() == active.symbol) {
+                    auto* added = out.add_bars();
+                    *added = bar;
+                    if (series.pending_roll_ratio) {
+                        *added->mutable_roll_ratio() =
+                            protocol::decimal(*series.pending_roll_ratio);
+                        series.pending_roll_ratio.reset();
+                    }
+                    if (bar.has_close() && !bar.close().text().empty()
+                        && series.prev_bar_close[series.active_index]) {
+                        if (const auto nr = simple_return(
+                                Decimal::parse(bar.close().text()),
+                                *series.prev_bar_close[series.active_index]))
+                            *added->mutable_near_return() = protocol::decimal(*nr);
+                    }
+                    if (const auto sub =
+                            most_held_month(series, bar.trading_day(), series.active_index + 1)) {
+                        const auto& far = series.candidates[*sub];
+                        for (const auto& far_bar : raw.bars()) {
+                            if (far_bar.instrument().exchange() == far.venue
+                                && far_bar.instrument().symbol() == far.symbol
+                                && far_bar.has_close() && !far_bar.close().text().empty()
+                                && bar.has_close() && !bar.close().text().empty()) {
+                                const auto far_px = Decimal::parse(far_bar.close().text());
+                                *added->mutable_far_close() = far_bar.close();
+                                if (const auto ry = annualized_roll_yield(
+                                        Decimal::parse(bar.close().text()),
+                                        far_px,
+                                        series.delivery_months[series.active_index],
+                                        series.delivery_months[*sub])) {
+                                    *added->mutable_roll_yield() = protocol::decimal(*ry);
+                                }
+                                if (series.prev_bar_close[*sub]) {
+                                    if (const auto fr =
+                                            simple_return(far_px, *series.prev_bar_close[*sub]))
+                                        *added->mutable_far_return() = protocol::decimal(*fr);
+                                }
+                                break;
                             }
-                            if (series.prev_bar_close[*sub]) {
-                                if (const auto fr =
-                                        simple_return(far_px, *series.prev_bar_close[*sub]))
-                                    *added->mutable_far_return() = protocol::decimal(*fr);
-                            }
-                            break;
                         }
                     }
                 }
@@ -302,6 +319,9 @@ std::string roll_decision_for_live_day(
                 live_day = series.history[m].rbegin()->first;
         if (live_day.empty() || live_day <= series.decided_day)
             continue;
+        if (!has_unexpired_candidate(series, live_day, series.active_index))
+            throw std::runtime_error(
+                "dominant series " + series.symbol + " has no unexpired candidate on " + live_day);
         const auto chosen = most_held_month(series, live_day, series.active_index);
         if (!chosen) {
             exec_decision.clear_targets();
