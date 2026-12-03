@@ -51,8 +51,12 @@ std::future<void> Application::request(std::string wire, Completion complete)
 {
     return impl_->io.submit<void>(
         [this, wire = std::move(wire), complete = std::move(complete)](
-            std::stop_token) -> PolledTask<void> {
+            std::stop_token stop) -> PolledTask<void> {
             const auto method = parse_json(wire).at("method");
+            if (method == "fixture.untilStop")
+                co_await PollUntil{[&] {
+                    return stop.stop_requested();
+                }};
             if (method == "fixture.slow") {
                 ++impl_->running;
                 const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
@@ -68,6 +72,16 @@ std::future<void> Application::request(std::string wire, Completion complete)
                         Error(ErrorCode::resource_exhausted, "Fixture response failure")));
             else
                 complete(impl_->replies.retain(Json{{"running", impl_->running}}.dump()), {});
+        },
+        ServiceIo::Lane::application);
+}
+
+std::future<void> Application::market_watch(bool, WatchCompletion complete)
+{
+    return impl_->io.submit<void>(
+        [complete = std::move(complete)](std::stop_token) -> PolledTask<void> {
+            complete(std::nullopt, {});
+            co_return;
         },
         ServiceIo::Lane::application);
 }

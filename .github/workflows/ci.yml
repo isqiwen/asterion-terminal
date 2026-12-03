@@ -360,6 +360,11 @@ jobs:
         run: sudo sysctl -w kernel.core_pattern=core
       - name: Run C++ and Lab test suite
         run: ctest --preset conan-release --output-on-failure -E '^(strategy_stream_process|cross_session_portfolio_process)$'
+      - name: Check native Worker teardown with LeakSanitizer
+        run: |
+          liblsan=$(g++ -print-file-name=liblsan.so)
+          test -f "$liblsan"
+          timeout 20s env LD_PRELOAD="$liblsan" node tests/desktop/electron_bridge_lifecycle.cjs build/Release/asterion_node_bridge_fixture.node
 
   linux-trading-stream:
     name: Release / Linux Trading stream

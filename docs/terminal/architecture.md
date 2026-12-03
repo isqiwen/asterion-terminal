@@ -22,6 +22,7 @@ flowchart LR
 - 页面直接使用生成的 Protobuf TypeScript 类型组装请求，桥接层负责路由至对应通道，且功能只能调用其声明的原生命令。
 - Electron 主进程管理窗口、系统交互与本机 Lab 字节转发；预加载脚本仅向渲染进程暴露受控接口。
 - C++ `Application` 负责连接配置、TLS 身份、Market 报价流与 Lab 看护，不额外维护 Market、Warehouse 或 Trading 的业务视图模型。
+- 主进程与 Worker 共享同一个 `Application`。Worker 强制退出时，桥接层释放该环境的 Promise 回调，等已受理的原生操作结束后归还请求名额。最后一个环境退出时先停止 `Application` 的 I/O，使等待中的请求可以收尾。
 - 行情、数据与交易状态统一收口于 `src/host/` 的共享 Provider（`polling.ts`、`market.tsx`、`warehouse.tsx`、`trading-accounts.tsx`、`lab.ts`），`runtime.snapshot` 提供本机服务与连接快照。理由：状态栏与各业务页共享同一份连接与轮询状态，杜绝重复请求并确保远程服务权威。
 - 交易账户视图在每次轮询读取与账户命令返回时均通过按账户递增的修订号门控校验：若期间已有更新的状态被接纳，较早发起的过期回复直接丢弃。理由：防止并发请求逆序到达导致旧快照回退授权或持仓显示。
 

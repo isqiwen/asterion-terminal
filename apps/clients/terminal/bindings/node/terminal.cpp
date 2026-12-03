@@ -161,11 +161,9 @@ struct Work
     std::optional<asterion::terminal::MarketWatch::Batch> watch_batch;
     bool is_watch = false;
     asterion::ErrorCode error_code = asterion::ErrorCode::internal_error;
-    napi_deferred deferred{};
+    napi_ref resolvers{};
     napi_threadsafe_function completion{};
     std::future<void> finished;
-    std::mutex completion_mutex;
-    bool closing = false;
     Admission kind = Admission::request;
     bool admitted = false;
 };
@@ -199,6 +197,14 @@ build_watch_value(napi_env env, const std::optional<asterion::terminal::MarketWa
     return obj;
 }
 
+void settle(napi_env env, napi_ref resolvers, const char* method, napi_value value) noexcept
+{
+    napi_value pair, callback;
+    if (napi_get_reference_value(env, resolvers, &pair) == napi_ok
+        && napi_get_named_property(env, pair, method, &callback) == napi_ok)
+        napi_call_function(env, pair, callback, 1, &value, nullptr);
+}
+
 void complete(napi_env env, napi_value, void*, void* data) noexcept
 {
     if (!env)
@@ -209,12 +215,12 @@ void complete(napi_env env, napi_value, void*, void* data) noexcept
     if (success && job.is_watch) {
         try {
             napi_value value = build_watch_value(env, job.watch_batch);
-            napi_resolve_deferred(env, job.deferred, value);
+            settle(env, job.resolvers, "resolve", value);
         } catch (const std::exception& failure) {
             napi_value msg, err;
             if (napi_create_string_utf8(env, failure.what(), NAPI_AUTO_LENGTH, &msg) == napi_ok
                 && napi_create_error(env, nullptr, msg, &err) == napi_ok)
-                napi_reject_deferred(env, job.deferred, err);
+                settle(env, job.resolvers, "reject", err);
         }
         job.watch_batch.reset();
         return;
@@ -223,40 +229,33 @@ void complete(napi_env env, napi_value, void*, void* data) noexcept
     const auto& text = success ? *job.response : job.error;
     if (napi_create_string_utf8(env, text.data(), text.size(), &value) == napi_ok) {
         if (success)
-            napi_resolve_deferred(env, job.deferred, value);
+            settle(env, job.resolvers, "resolve", value);
         else {
             napi_value error, code;
             const auto name = asterion::error_name(job.error_code);
             if (napi_create_string_utf8(env, name.data(), name.size(), &code) == napi_ok
                 && napi_create_error(env, code, value, &error) == napi_ok)
-                napi_reject_deferred(env, job.deferred, error);
+                settle(env, job.resolvers, "reject", error);
         }
     }
     job.response.reset();
     job.watch_batch.reset();
 }
 
-void finalize(napi_env, void* data, void*) noexcept
+void finalize(napi_env env, void* data, void*) noexcept
 {
     std::unique_ptr<Work> job(static_cast<Work*>(data));
-    {
-        std::lock_guard lock(job->completion_mutex);
-        job->closing = true;
-    }
-    // Node may finalize a TSFN during forced environment teardown before its
-    // producer returns. Keep the request and runtime alive until that producer
-    // stops, without holding the mutex it needs to observe closing.
+    if (job->resolvers)
+        napi_delete_reference(env, job->resolvers);
+    // A terminated Worker can reach this finalizer while the producer still owns the TSFN.
     if (job->finished.valid())
         job->finished.wait();
 }
 
 void notify_completion(Work* job) noexcept
 {
-    std::lock_guard lock(job->completion_mutex);
-    if (job->closing)
-        return;
     const auto completion = job->completion;
-    // One native completion produces one queued JS notification.
+    // napi_closing consumes the producer's reference even when no JS callback can run.
     if (napi_call_threadsafe_function(completion, job, napi_tsfn_nonblocking) != napi_closing)
         napi_release_threadsafe_function(completion, napi_tsfn_release);
 }
@@ -294,6 +293,49 @@ void deliver_watch(
     notify_completion(job);
 }
 
+napi_value submit(napi_env env, std::unique_ptr<Work> task, const char* resource, auto start)
+{
+    void* state = nullptr;
+    check(napi_get_instance_data(env, &state));
+    task->runtime = *static_cast<Owner*>(state);
+    auto& pending = counter_for(*task->runtime, task->kind);
+    if (pending.fetch_add(1) >= limit_for(task->kind)) {
+        pending.fetch_sub(1);
+        throw std::runtime_error("Too many pending native requests");
+    }
+    task->admitted = true;
+    // A reference can be dropped after Worker termination disables JavaScript.
+    napi_value global, constructor, with_resolvers, resolvers, promise, name;
+    check(napi_get_global(env, &global));
+    check(napi_get_named_property(env, global, "Promise", &constructor));
+    check(napi_get_named_property(env, constructor, "withResolvers", &with_resolvers));
+    check(napi_call_function(env, constructor, with_resolvers, 0, nullptr, &resolvers));
+    check(napi_get_named_property(env, resolvers, "promise", &promise));
+    check(napi_create_string_utf8(env, resource, NAPI_AUTO_LENGTH, &name));
+    check(napi_create_threadsafe_function(
+        env,
+        nullptr,
+        nullptr,
+        name,
+        1,
+        1,
+        task.get(),
+        finalize,
+        nullptr,
+        complete,
+        &task->completion));
+    auto* job = task.release();
+    try {
+        check(napi_create_reference(env, resolvers, 1, &job->resolvers));
+        job->finished = start(job);
+    } catch (...) {
+        job->release_admission();
+        napi_release_threadsafe_function(job->completion, napi_tsfn_release);
+        throw;
+    }
+    return promise;
+}
+
 napi_value call(napi_env env, napi_callback_info info) noexcept
 {
     try {
@@ -318,44 +360,14 @@ napi_value call(napi_env env, napi_callback_info info) noexcept
             throw std::invalid_argument("Request is too large");
         if (task->request.find('\0') != std::string::npos)
             throw std::invalid_argument("Request contains an invalid character");
-        void* state = nullptr;
-        check(napi_get_instance_data(env, &state));
-        task->runtime = *static_cast<Owner*>(state);
         task->kind = classify_admission(task->request);
-        auto& pending = counter_for(*task->runtime, task->kind);
-        const auto limit = limit_for(task->kind);
-        if (pending.fetch_add(1) >= limit) {
-            pending.fetch_sub(1);
-            throw std::runtime_error("Too many pending native requests");
-        }
-        task->admitted = true;
-        napi_value promise, name;
-        check(napi_create_string_utf8(env, "asterion.request", NAPI_AUTO_LENGTH, &name));
-        check(napi_create_promise(env, &task->deferred, &promise));
-        check(napi_create_threadsafe_function(
-            env,
-            nullptr,
-            nullptr,
-            name,
-            1,
-            1,
-            task.get(),
-            finalize,
-            nullptr,
-            complete,
-            &task->completion));
-        auto* job = task.release(); // The main-thread TSFN finalizer owns Work from here.
-        try {
-            job->finished = job->runtime->application.request(
+        return submit(env, std::move(task), "asterion.request", [](Work* job) {
+            return job->runtime->application.request(
                 std::move(job->request),
                 [job](asterion::Payload response, std::exception_ptr failure) noexcept {
                     deliver(job, std::move(response), failure);
                 });
-        } catch (...) {
-            napi_release_threadsafe_function(job->completion, napi_tsfn_release);
-            throw;
-        }
-        return promise;
+        });
     } catch (const std::exception& error) {
         napi_throw_error(env, asterion::error_name(asterion::classify(error)).data(), error.what());
     } catch (...) {
@@ -381,44 +393,15 @@ napi_value market_watch(napi_env env, napi_callback_info info) noexcept
         auto task = std::make_unique<Work>();
         task->is_watch = true;
         task->kind = Admission::snapshot;
-        void* state = nullptr;
-        check(napi_get_instance_data(env, &state));
-        task->runtime = *static_cast<Owner*>(state);
-        auto& pending = counter_for(*task->runtime, task->kind);
-        if (pending.fetch_add(1) >= limit_for(task->kind)) {
-            pending.fetch_sub(1);
-            throw std::runtime_error("Too many pending native requests");
-        }
-        task->admitted = true;
-        napi_value promise, name;
-        check(napi_create_string_utf8(env, "asterion.marketWatch", NAPI_AUTO_LENGTH, &name));
-        check(napi_create_promise(env, &task->deferred, &promise));
-        check(napi_create_threadsafe_function(
-            env,
-            nullptr,
-            nullptr,
-            name,
-            1,
-            1,
-            task.get(),
-            finalize,
-            nullptr,
-            complete,
-            &task->completion));
-        auto* job = task.release();
-        try {
-            job->finished = job->runtime->application.market_watch(
+        return submit(env, std::move(task), "asterion.marketWatch", [restart](Work* job) {
+            return job->runtime->application.market_watch(
                 restart,
                 [job](
                     std::optional<asterion::terminal::MarketWatch::Batch> batch,
                     std::exception_ptr failure) noexcept {
                     deliver_watch(job, std::move(batch), failure);
                 });
-        } catch (...) {
-            napi_release_threadsafe_function(job->completion, napi_tsfn_release);
-            throw;
-        }
-        return promise;
+        });
     } catch (const std::exception& error) {
         napi_throw_error(env, asterion::error_name(asterion::classify(error)).data(), error.what());
     } catch (...) {
@@ -450,20 +433,18 @@ napi_value init(napi_env env, napi_value exports) noexcept
     try {
         auto owner = std::make_unique<Owner>(acquire_runtime());
         try {
-            check(napi_set_instance_data(
+            check(napi_add_env_cleanup_hook(
                 env,
-                owner.get(),
-                [](napi_env, void* data, void*) noexcept {
+                [](void* data) noexcept {
                     std::unique_ptr<Owner> held(static_cast<Owner*>(data));
-                    if (held)
-                        release_runtime(std::move(*held));
+                    release_runtime(std::move(*held));
                 },
-                nullptr));
+                owner.get()));
         } catch (...) {
             release_runtime(std::move(*owner));
             throw;
         }
-        owner.release();
+        check(napi_set_instance_data(env, owner.release(), nullptr, nullptr));
         napi_value function, watch_function, stop_function;
         check(napi_create_function(env, "request", NAPI_AUTO_LENGTH, call, nullptr, &function));
         check(napi_set_named_property(env, exports, "request", function));
