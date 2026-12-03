@@ -439,8 +439,12 @@ def run_daily_portfolio(base_dir: Path):
         terminate(proc)
 
 
-def minute_bucket_id() -> int:
-    return continuous_minute(time.time(), NIGHT_CONTRACTS)
+def wait_for_next_minute():
+    now = time.time()
+    next_minute = (int(now // 60) + 1) * 60
+    # The first second of a session close still belongs to the preceding bar.
+    sample = continuous_minute(next_minute, NIGHT_CONTRACTS) * 60 + 1
+    time.sleep(sample - now)
 
 
 def run_minute_portfolio(base_dir: Path):
@@ -455,18 +459,15 @@ def run_minute_portfolio(base_dir: Path):
         wait_strategy_rates(host)
 
         # Minute M0: initialize partial first minute bucket on night contracts ONLY.
-        m0 = minute_bucket_id()
+        wait_for_next_minute()
         append_ticks(md_flow, NIGHT_CONTRACTS, "20260928", 100)
-        while minute_bucket_id() <= m0:
-            time.sleep(0.2)
 
         # Minute M1: complete minute bucket on night contracts ONLY (morning & CFFEX stay closed).
-        m1 = minute_bucket_id()
+        wait_for_next_minute()
         append_ticks(md_flow, NIGHT_CONTRACTS, "20260928", 200)
-        while minute_bucket_id() <= m1:
-            time.sleep(0.2)
 
         # Minute M2 + 10.5s freshness grace: deliver M1 bar and execute night contracts!
+        wait_for_next_minute()
         stream_opening_ticks(md_flow, NIGHT_CONTRACTS, "20260928", 300)
         append_ticks(md_flow, NIGHT_CONTRACTS, "20260928", 350)
 
@@ -494,9 +495,7 @@ def run_minute_portfolio(base_dir: Path):
 
         # Advance one more minute so an empty ready decision (`once=True`) arrives on M2,
         # proving pending morning & CFFEX weights survive intermediate minute bars!
-        m2 = minute_bucket_id()
-        while minute_bucket_id() <= m2:
-            time.sleep(0.2)
+        wait_for_next_minute()
         append_ticks(md_flow, NIGHT_CONTRACTS, "20260928", 400)
         time.sleep(10.5)
         append_ticks(md_flow, NIGHT_CONTRACTS, "20260928", 450)
