@@ -252,7 +252,8 @@ if(ASTERION_PYTHON_HOME)
   add_test(NAME dominant_roll_process COMMAND ${PROJECT_SOURCE_DIR}/build/electron-resources/python/bin/python3 -I -B ${CMAKE_CURRENT_SOURCE_DIR}/trading/dominant_roll_process.py ${PROJECT_SOURCE_DIR} ${CMAKE_BINARY_DIR})
   set_tests_properties(dominant_roll_process PROPERTIES TIMEOUT 90)
   add_test(NAME cross_session_portfolio_process COMMAND ${PROJECT_SOURCE_DIR}/build/electron-resources/python/bin/python3 -I -B ${CMAKE_CURRENT_SOURCE_DIR}/trading/cross_session_portfolio_process.py ${PROJECT_SOURCE_DIR} ${CMAKE_BINARY_DIR})
-  set_tests_properties(cross_session_portfolio_process PROPERTIES TIMEOUT 540 COST 180)
+  # The scripted feed may wait through a five-minute opening auction.
+  set_tests_properties(cross_session_portfolio_process PROPERTIES TIMEOUT 840 COST 180)
   add_test(NAME strategy_stream_process COMMAND ${PROJECT_SOURCE_DIR}/build/electron-resources/python/bin/python3 -I -B ${CMAKE_CURRENT_SOURCE_DIR}/trading/strategy_stream_process.py ${PROJECT_SOURCE_DIR} ${CMAKE_BINARY_DIR})
   # Start the real-clock minute stream first so other tests fill its waits.
   set_tests_properties(strategy_stream_process PROPERTIES TIMEOUT 360 COST 240)

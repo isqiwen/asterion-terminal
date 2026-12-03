@@ -1745,10 +1745,11 @@ TEST_F(
     StrategyTarget,
     PreOpenCallAuctionWaitsForContinuousTradingAndOvernightReconnectPreservesMorningLegs)
 {
-    // 2026-09-28 20:59:05 Beijing (12:59:05 UTC): inside the 20:55-21:00 night auction quiet minute.
-    constexpr std::int64_t auction_ms = 1790600345000LL;
-    test_clock->advance(std::chrono::milliseconds(auction_ms - utc_now_ms(*test_clock)));
-
+    const auto beijing_midnight = std::chrono::sys_days{std::chrono::year{2026} / 9 / 28} - 8h;
+    const auto advance_to = [&](std::chrono::seconds since_midnight) {
+        const auto now = std::chrono::sys_time{std::chrono::milliseconds{utc_now_ms(*clock)}};
+        clock->advance(beijing_midnight + since_midnight - now);
+    };
     auto m = manifest(4);
     auto lh = contract("lh2611", "lh", "2026-11");
     lh["venue"] = "DCE";
@@ -1796,7 +1797,8 @@ TEST_F(
         item->mutable_weight()->set_text(w);
     }
 
-    // 20:59:05 auction snapshot with zero ask depth must neither submit nor abandon rb2610.
+    ASSERT_TRUE(costs_ready(session, selected.size()));
+    advance_to(20h + 59min + 5s);
     auto auction_q = quote();
     auction_q.update_time = "20:59:05";
     auction_q.ask.reset();
@@ -1810,38 +1812,47 @@ TEST_F(
     EXPECT_TRUE(session.snapshot().at("orders").empty());
     EXPECT_TRUE(session.strategy_events(owner).empty());
 
-    // Advance 56s to 21:00:02 continuous night trading: rb2610 sizes +2 lots and fills.
-    test_clock->advance(56s);
+    advance_to(21h + 2s);
     auto night_q = quote();
     night_q.update_time = "21:00:02";
     session.advance_target(owner, {night_q}).get();
     const auto after_night = progress(session, owner, filled(1));
-    ASSERT_EQ(after_night.at("orders").size(), 1U);
+    ASSERT_TRUE(filled(1)(after_night)) << after_night.at("orders");
     EXPECT_EQ(after_night.at("orders")[0].at("symbol"), "rb2610");
     EXPECT_EQ(decimal(after_night.at("orders")[0].at("quantity")), "2");
 
-    // Simulate 02:30 overnight broker maintenance disconnect & reconnect on the same trading day.
+    advance_to(24h + 2h + 30min);
     exchange.call<void (*)()>("asterion_fake_trader_reconnect");
-    ASSERT_EQ(ready(session).at("phase"), "ready");
+    const auto disconnected = wait_for(
+        session,
+        [](const Json& s) {
+            return s.at("phase") != "ready";
+        },
+        0ms);
+    ASSERT_NE(disconnected.at("phase"), "ready");
+    const auto connected = wait_for(session, [](const Json& s) {
+        return s.at("phase") == "ready";
+    });
+    ASSERT_EQ(connected.at("phase"), "ready");
+    ASSERT_TRUE(costs_ready(session, selected.size()));
     EXPECT_TRUE(session.strategy_failure(owner).empty());
 
-    // Advance to 09:00:02 and 09:30:02: preserved pending_weights for lh2611 and IF2612 still execute!
-    test_clock->advance(12h);
+    advance_to(24h + 9h + 2s);
     auto lh_q = quote();
     lh_q.instrument = {"DCE", "lh2611"};
     lh_q.update_time = "09:00:02";
     session.advance_target(owner, {lh_q}).get();
     const auto after_morning = progress(session, owner, filled(2));
-    ASSERT_EQ(after_morning.at("orders").size(), 2U);
+    ASSERT_TRUE(filled(2)(after_morning)) << after_morning.at("orders");
     EXPECT_EQ(after_morning.at("orders")[1].at("symbol"), "lh2611");
 
-    test_clock->advance(30min);
+    advance_to(24h + 9h + 30min + 2s);
     auto if_q = quote();
     if_q.instrument = {"CFFEX", "IF2612"};
     if_q.update_time = "09:30:02";
     session.advance_target(owner, {if_q}).get();
     const auto after_cffex = progress(session, owner, filled(3));
-    ASSERT_EQ(after_cffex.at("orders").size(), 3U);
+    ASSERT_TRUE(filled(3)(after_cffex)) << after_cffex.at("orders");
     EXPECT_EQ(after_cffex.at("orders")[2].at("symbol"), "IF2612");
     EXPECT_EQ(after_cffex.at("orders")[2].at("side"), "sell");
     EXPECT_EQ(decimal(after_cffex.at("orders")[2].at("quantity")), "2");

@@ -268,7 +268,25 @@ def publish_and_start(host, instance_id: str, period: int, once: bool):
     assert started.state == trading.INSTANCE_STATE_READY, started
 
 
+def continuous_minute(now: float, contracts) -> int:
+    minute = int(now // 60)
+    beijing = (minute + 8 * 60) % 1440
+    for members, opening in (
+        (NIGHT_CONTRACTS + MORNING_CONTRACTS, 9 * 60),
+        (CFFEX_CONTRACTS, 9 * 60 + 30),
+        (NIGHT_CONTRACTS, 21 * 60),
+    ):
+        if opening - 5 <= beijing < opening and any(c in members for c in contracts):
+            return minute + opening - beijing
+    return minute
+
+
 def append_ticks(flow: Path, contracts, tday: str, vol: int):
+    # The mock feed stamps each tick with the receiver's current Beijing time.
+    now = time.time()
+    opening = continuous_minute(now, contracts) * 60
+    if opening > now:
+        time.sleep(opening - now)
     flow.mkdir(parents=True, exist_ok=True)
     with (flow / "script.tsv").open("a") as out:
         for exch, sym, *_ in contracts:
@@ -279,10 +297,11 @@ def append_ticks(flow: Path, contracts, tday: str, vol: int):
 
 def stream_opening_ticks(flow: Path, contracts, tday: str, vol: int):
     # Bar delivery can wait ten seconds for contracts whose sessions are still closed.
+    append_ticks(flow, contracts, tday, vol)
     end = time.monotonic() + 10.5
     while time.monotonic() < end:
-        append_ticks(flow, contracts, tday, vol)
         time.sleep(0.2)
+        append_ticks(flow, contracts, tday, vol)
 
 
 def roll_trader_day(trader_flow: Path, next_day: str, host):
@@ -421,14 +440,7 @@ def run_daily_portfolio(base_dir: Path):
 
 
 def minute_bucket_id() -> int:
-    now = int(time.time())
-    bj_min = ((now + 8 * 3600) % 86400) // 60
-    base = now // 60
-    if 21 * 60 - 5 <= bj_min < 21 * 60:
-        return base + (21 * 60 - bj_min)
-    if 9 * 60 - 5 <= bj_min < 9 * 60:
-        return base + (9 * 60 - bj_min)
-    return base
+    return continuous_minute(time.time(), NIGHT_CONTRACTS)
 
 
 def run_minute_portfolio(base_dir: Path):

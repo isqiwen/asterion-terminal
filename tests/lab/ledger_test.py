@@ -57,6 +57,8 @@ class LedgerAndRedTeamTest(unittest.TestCase):
         _git(self.repo, "commit", "-m", "initial")
 
         warehouse(self.lab_dir)
+        self.runner = asyncio.Runner()
+        self.addCleanup(self.runner.close)
         self.service = Service("lab", self.lab_dir, ProcessLog("ledger_test", self.lab_home))
         self.service.initialized = True
         self.client = LabClient(self.root, repository=self.repo, service=self.service)
@@ -64,12 +66,17 @@ class LedgerAndRedTeamTest(unittest.TestCase):
         self.dataset_version = self._call("lab_dataset_info")["dataset_version"]
 
     def tearDown(self):
+        async def finish_workers():
+            self.service.stop_workers()
+            await asyncio.gather(*self.service.recording.values())
+
+        self.runner.run(finish_workers())
         self.server.close()
         self.service.reads.shutdown(wait=True)
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _raw_call(self, name: str, arguments: dict | None = None) -> dict:
-        reply = asyncio.run(
+        reply = self.runner.run(
             self.server.handle_message(
                 {
                     "jsonrpc": "2.0",
@@ -435,7 +442,7 @@ class LedgerAndRedTeamTest(unittest.TestCase):
 
         async def competing_audits():
             return await asyncio.gather(*(self.server.call_tool("lab_red_team_audit", audit_args) for _ in range(2)))
-        audit, retry = asyncio.run(competing_audits())
+        audit, retry = self.runner.run(competing_audits())
         self.assertEqual(retry, audit)
         self.assertEqual(self._call("lab_red_team_audit", audit_args), audit)
         self.assertEqual(audit["effective_trials"], 1)
@@ -471,14 +478,14 @@ class LedgerAndRedTeamTest(unittest.TestCase):
         # Verify read-only Lab Protobuf RPCs used by Terminal AutoResearch view
         from asterion.lab_pb2 import Request
 
-        listed_pb = asyncio.run(
+        listed_pb = self.runner.run(
             self.service.reply(Request(id=10, list_research_sessions={"limit": 10}))
         ).list_research_sessions
         self.assertEqual(len(listed_pb.sessions), 1)
         self.assertEqual(listed_pb.sessions[0].id, "rs-full")
         self.assertEqual(listed_pb.sessions[0].stage_counts["candidate"], 1)
 
-        detail_pb = asyncio.run(
+        detail_pb = self.runner.run(
             self.service.reply(
                 Request(id=11, get_research_session={"session_id": "rs-full", "event_limit": 20})
             )
@@ -501,7 +508,7 @@ class LedgerAndRedTeamTest(unittest.TestCase):
         self.assertEqual(completed["seats_active"], 0)
 
         # Verify Terminal session creation (auto-pinning dataset_version) and status updates over RPC
-        created_pb = asyncio.run(
+        created_pb = self.runner.run(
             self.service.reply(
                 Request(
                     id=12,
@@ -518,7 +525,7 @@ class LedgerAndRedTeamTest(unittest.TestCase):
         self.assertEqual(created_pb.trial_budget, 25)
         self.assertEqual(created_pb.status, "active")
 
-        paused_pb = asyncio.run(
+        paused_pb = self.runner.run(
             self.service.reply(
                 Request(
                     id=13,
@@ -532,13 +539,13 @@ class LedgerAndRedTeamTest(unittest.TestCase):
         self.assertEqual(paused_pb.status, "paused")
 
         # Deleting a session removes it from the ledger while leaving Lab runs intact
-        del_reply = asyncio.run(
+        del_reply = self.runner.run(
             self.service.reply(
                 Request(id=14, delete_research_session={"session_id": created_pb.id})
             )
         )
         self.assertEqual(del_reply.WhichOneof("result"), "delete_research_session")
-        after_del = asyncio.run(
+        after_del = self.runner.run(
             self.service.reply(Request(id=15, list_research_sessions={"limit": 10}))
         ).list_research_sessions
         self.assertEqual([s.id for s in after_del.sessions], ["rs-full"])
@@ -574,7 +581,7 @@ class LedgerAndRedTeamTest(unittest.TestCase):
                 "family": "breakout",
             },
         )
-        grave_pb = asyncio.run(
+        grave_pb = self.runner.run(
             self.service.reply(Request(id=16, list_research_graveyard={"limit": 50}))
         ).list_research_graveyard
         self.assertEqual(len(grave_pb.entries), 1)
@@ -596,7 +603,7 @@ class LedgerAndRedTeamTest(unittest.TestCase):
         )
         self.assertIn("invalid seat role", coord_err)
 
-        filtered_grave = asyncio.run(
+        filtered_grave = self.runner.run(
             self.service.reply(
                 Request(id=17, list_research_graveyard={"tag": "overfit_dsr", "limit": 50})
             )
@@ -689,7 +696,7 @@ class LedgerAndRedTeamTest(unittest.TestCase):
             self.assertEqual((independent["state"], independent["error"]), ("interrupted", "the lab service stopped"))
             await monitor
 
-        asyncio.run(run())
+        self.runner.run(run())
 
     def test_seat_recovery_on_restart_reset_rpc_and_stale_expiry(self):
         from asterion.lab_pb2 import Request
@@ -726,7 +733,7 @@ class LedgerAndRedTeamTest(unittest.TestCase):
 
         # Reset with before_ms earlier than seat update leaves fresher seats untouched
         before_old = int(thinker["updated_ms"]) - 10_000
-        kept = asyncio.run(
+        kept = self.runner.run(
             self.service.reply(
                 Request(
                     id=20,
@@ -747,12 +754,12 @@ class LedgerAndRedTeamTest(unittest.TestCase):
             "reason": "Antigravity exited unexpectedly: exit 1",
             "before_ms": finished_ms,
         }
-        cleared = asyncio.run(
+        cleared = self.runner.run(
             self.service.reply(Request(id=21, reset_research_seats=reset_req))
         ).reset_research_seats
         self.assertEqual(cleared.seats_active, 0)
         # Re-sending the same finished_ms must not duplicate the failure event
-        asyncio.run(self.service.reply(Request(id=22, reset_research_seats=reset_req)))
+        self.runner.run(self.service.reply(Request(id=22, reset_research_seats=reset_req)))
 
         detail = self._call("ledger_get_session", {"session_id": "rs-seat-rec"})
         self.assertEqual([s["state"] for s in detail["seats"]], ["idle", "idle"])
@@ -800,7 +807,7 @@ class LedgerAndRedTeamTest(unittest.TestCase):
         restarted = Service("lab", self.lab_dir, ProcessLog("ledger_restart", self.lab_home))
         try:
             restarted.initialized = True
-            after_restart = asyncio.run(
+            after_restart = self.runner.run(
                 restarted.reply(
                     Request(id=23, get_research_session={"session_id": "rs-seat-rec", "event_limit": 20})
                 )
