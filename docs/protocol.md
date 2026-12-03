@@ -168,16 +168,19 @@ sequenceDiagram
 | `start_factor` / `start_factor_batch` | 单次/合成因子评价配置 / 批量因子评价（批次 ID、评价列表、并发数） | —（异步接纳，进度与结果状态通过 `get_activity` 追踪，完成后持久化） |
 | `cancel_factor` | 评价 ID 或批量因子评价 ID | —（终止运行中子进程并移除未启动排队项） |
 | `list_factor_results` / `get_factor_result` | — / 评价 ID | 已保存评价列表（按时间降序，省略逐日明细、样本内分期和相关性矩阵，保留分组换手率与留出期统计）/ 单次评价完整结果 |
-| `start_backtest` | 回测配置 | —（返回即表示已接纳并记录） |
+| `start_backtest` / `rerun_backtest` | 回测配置 / 原运行 ID 与新运行 ID | —（返回即表示已接纳并记录；`rerun_backtest` 沿用冻结源码与参数在同版本或当前版本复跑） |
 | `list_runs` | 分页、策略筛选、搜索词、排序字段与方向 | 合并参数扫描后的运行摘要、是否还有下一页及策略筛选项 |
 | `list_recent_runs` | — | 每个策略最近三次单次运行的摘要 |
 | `get_run_summary` / `get_run` / `get_run_report` | 运行 ID | 运行摘要 / 运行详情（含权益、每日资金与成交） / QuantStats 指标 |
 | `cancel_run` | 运行 ID | — |
-| `start_sweep` / `get_sweep` / `cancel_sweep` | 扫描配置 / 扫描 ID / 扫描 ID | — / 扫描下各次运行与滚动验证摘要 / — |
+| `start_sweep` / `get_sweep` / `cancel_sweep` | 扫描配置（参数/分品种/多策略/滑点或冻结 `capacity_curve` 容量曲线） / 扫描 ID / 扫描 ID | — / 扫描下各次运行、容量结果与滚动验证摘要 / — |
+| `get_activity` | — | 当前运行/排队中的回测、扫描与因子任务进度、并发上限及最近完成记录 |
+| `reconcile_live` / `get_reconcile_page` | 交易连接、策略实例、可选对账区间与外部结算单 / 报告 ID 与页码 | 实盘与回测逐条对账报告 ID 与摘要 / 对账差异分页明细 |
 | `delete_run` / `delete_factor_result` | 运行 ID / 评价 ID | 删除已结束运行或评价及其结果与源码副本（删除扫描成员会连带删除整个扫描） |
 | `rename_run` | 运行 ID、名称 | 为运行设置名称（空名称恢复显示编号） |
-| `list_research_sessions` / `get_research_session` | 上限 / 会话 ID 与事件上限 | 查询外部 AI 助手写入 `research_ledger.sqlite` 的会话摘要、代理席位、假设与证伪墓地及审验事件流 |
-| `create_research_session` / `update_research_session_status` / `reset_research_seats` / `delete_research_session` | 主题、目标、可选固定版本（空则自动锁定当前研究版本）、留出封存日、试错预算 / 课题 ID 与状态 / 课题 ID、可选截止时点与异常原因 / 课题 ID | 在 Terminal 创建、暂停/恢复/结束、复位已终止执行器的残留席位（异常退出时可附带写入 Hub 记录）或删除研究课题（删除级联清理该课题的假设、席位与事件，不删 Lab 运行结果） |
+| `list_research_sessions` / `get_research_session` / `list_research_graveyard` | 上限 / 会话 ID 与事件上限 / 可选会话、标签与关键词筛选 | 查询外部 AI 助手写入 `research_ledger.sqlite` 的会话摘要、代理席位、假设、跨课题证伪墓地及审验事件流 |
+| `create_research_session` / `update_research_session_status` / `reset_research_seats` / `delete_research_session` | 主题、目标、可选固定版本（空则自动锁定当前研究版本）、留出封存日、试错预算 / 课题 ID 与状态 / 课题 ID、可选 `cancel_trials`、截止时点与异常原因 / 课题 ID | 在 Terminal 创建、暂停/恢复/结束、复位已终止执行器的残留席位（`cancel_trials` 同步取消该课题在途回测/扫描/因子任务，异常退出时可附带写入 Hub 记录）或删除研究课题（删除级联清理该课题的假设、席位与事件，不删 Lab 运行结果与已开封留出记录） |
+| `start_research_replay` | 留出复验 ID（由红队审计在 `holdout_uses` 登记） | —（按冻结源码、参数与数据版本将开发候选延长回放至预登记的留出结束日） |
 
 - 回测与因子评价在接纳时由 Lab 固定研究数据版本与源码副本（范围与策略包一致：主模块及目录内传递导入的本地模块）。结果的 `pinned` 字段记录数据版本、Git 提交号及未提交改动摘要，因子结果另存评价时的模块源码。理由：前端请求只表达计算意图，由 Lab 在接纳瞬间统一固定版本，确保参数扫描的全部候选读取完全一致的数据。
 - Lab 传给计算子进程的 `AdmittedRun`、`RollingRun` 与 `AdmittedFactor` 均在请求基础上附加固定版本与源码副本路径；它们定义在 `lab.proto` 中，仅供 Lab 内部使用。

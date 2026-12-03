@@ -161,4 +161,4 @@ ASTERION_CTP_PROFILE=eval ASTERION_CTP_LOCAL_DIR=/path/to/official_eval_linux64.
 
 Trading 正常停止会将账户数据下 `ctp-flow/drawdown_peak.json` 的 `active` 写为 `false`。启用最大回撤的账户在连接柜台前先将监控状态落盘，写入失败需先恢复该目录的写权限与可用空间。进程异常退出、已有账户缺少记录或读取失败时，账户进入“回撤峰值待核实”，仍可连接柜台减仓。
 
-恢复时先停止该 Trading 实例，用同账户冷备、柜台资金与出入金、持仓及当时行情核实故障前的盘中峰值。恢复核实后的交易日（`day`）、当日扣除净入金的峰值（`before_cashflow`）及含当日净入金的峰值（`effective`），以 `active: false` 保存后重启并重新授权。证据不足时保持待核实状态。
+恢复时先停止该 Trading 实例，用同账户冷备、柜台资金与出入金、持仓及当时行情核实故障前的盘中峰值。恢复核实后的交易日（`day`）、当日扣除净入金的峰值（`before_cashflow`）及含当日净入金的峰值（`effective`，三者均为字符串），以 `active: false` 保存后重启并重新授权（示例：`{"day":"2026-09-28","before_cashflow":"1000000","effective":"1000000","active":false}`）。证据不足时保持待核实状态。

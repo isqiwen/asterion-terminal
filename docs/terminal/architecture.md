@@ -115,7 +115,7 @@ sequenceDiagram
 | 远程读取中断 | 写入通知中心，账户页保留上次状态并标记失联 |
 | 操作失败 | 在原表单就地报错，支持复制原始技术诊断 |
 | Lab 异常退出 | 状态栏与通知中心提示并自动重启，不影响远程服务 |
-| 关闭 Terminal | 在 `will-quit` 阶段立即关闭本机 Lab 通道、中止后台崩溃解析并停止原生 `LabSupervisor` 与 `ServiceIo`；Linux 下原生层将 `RLIMIT_CORE` 软上限设为 `0`，防止 `systemd-coredump` 接管崩溃进程导致退出阻塞（本地 minidump 仍由 Crashpad 写入）；远程 Market、Warehouse 与 Trading 照常运行 |
+| 关闭 Terminal | 在 `will-quit` 阶段先等待托管的 AI 研究执行器（`aiRunner.stopAll()`）停止并清理残留席位，再关闭本机 Lab 通道、中止后台崩溃解析并停止原生 `LabSupervisor` 与 `ServiceIo`；Linux 下原生层将 `RLIMIT_CORE` 软上限设为 `0`，防止 `systemd-coredump` 接管崩溃进程导致退出阻塞（本地 minidump 仍由 Crashpad 写入）；远程 Market、Warehouse 与 Trading 照常运行 |
 
 ## 代码阅读路线
 
