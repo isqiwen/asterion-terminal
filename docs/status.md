@@ -32,7 +32,16 @@
 
 Trading 与 Lab 回放使用同一套离线交割截止日。日频策略热恢复可从本地实例记录取回原预热版本、摘要和快照。桌面和定时巡检均按实例核对录制输入、远月价格、成交与逐日结算，资金核对只采用已写入账本的日结。[交易规则](safety.md) · [盘后巡检](lab/deployment.md#无人值守盘后巡检)
 
-提交 `1ad092b2` 已有九项远程 CI 通过记录。本地候选版本包含后续交易、数据、对账与构建改动，仍需按对应提交验证双平台制品及 Linux 恢复门禁。[CI 运行记录](https://github.com/isqiwen/asterion-terminal/actions/runs/46235279028)
+Linux 候选提交为 `7c0bb1b0a5b4`。从 Debian 13 桌面验证包启动的 Lab 通过套接字健康检查，所用解释器导入的七份协议绑定、进程实际加载的回放引擎均与 Release 产物逐字节相同。从 Ubuntu 24.04 服务包提取的三个程序均报告该提交，Trading 随包解释器可离线载入策略协议与原生算子。Market、Trading 使用项目锁定的第三方 CTP 镜像。
+
+| Linux x86_64 验证包 | SHA-256 |
+| --- | --- |
+| Terminal | `504694999e29ce99d80d2f98f371fd54c4974f7407ae9ba0a1c314c9e702cf51` |
+| Market | `45d74e2a923a0e36d0bf3073d2d3ecc97c6bb96554184684df62ee1deee10182` |
+| Warehouse | `cecdf95af358d2fdf6965e0fe1145dd0bb6ab71e19bd1857bdb4fa0aa4bd2242` |
+| Trading | `e7f03a67c3c9080eadbdf8edbb22863cb067c0a023d7344900c8b43e62193de9` |
+
+该候选的 Debug 与 Release 各通过 539 项离线检查。Release 另通过 4 项公开数据源验收、36 项端到端用例，6 项恢复检查各连续通过三轮。ASan/UBSan 与 TSan 各通过 510 项离线检查。使用 Ubuntu 24.04 的 glibc 和 TSan 运行库复验 Warehouse 联网采集，中金所 2026-10-12 日线两条发布路径均返回 28 行。双平台实机与 SimNow 状态见[开发计划](plan.md#真实验收)。
 
 ## 当前限制
 
