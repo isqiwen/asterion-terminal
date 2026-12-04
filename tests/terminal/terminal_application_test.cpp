@@ -588,6 +588,66 @@ TEST(TerminalApplication, QueuedSnapshotRepliesKeepTheirAllowanceAndLeaveCommand
     EXPECT_TRUE(parse_json(*held).contains("result"));
 }
 
+TEST(TerminalApplication, ServiceIoReleasesLaneSlotBeforeSignalingCompletion)
+{
+    terminal::ServiceIo io;
+    std::atomic<bool> release{false};
+    std::vector<std::future<void>> held;
+    held.reserve(terminal::ServiceIo::application_capacity - 1);
+    for (std::size_t i = 0; i + 1 < terminal::ServiceIo::application_capacity; ++i)
+        held.push_back(io.submit<void>(
+            [&](std::stop_token) -> PolledTask<void> {
+                co_await PollUntil{[&] {
+                    return release.load(std::memory_order_acquire);
+                }};
+            },
+            terminal::ServiceIo::Lane::application));
+
+    std::future<int> followup;
+    std::exception_ptr followup_error;
+    io.submit<int>(
+          [](std::stop_token) -> PolledTask<int> {
+              co_return 7;
+          },
+          [&](int value, std::exception_ptr error) {
+              EXPECT_EQ(value, 7);
+              EXPECT_FALSE(error);
+              try {
+                  followup = io.submit<int>(
+                      [](std::stop_token) -> PolledTask<int> {
+                          co_return 42;
+                      },
+                      terminal::ServiceIo::Lane::application);
+              } catch (...) {
+                  followup_error = std::current_exception();
+              }
+          },
+          terminal::ServiceIo::Lane::application)
+        .get();
+
+    EXPECT_FALSE(followup_error);
+    ASSERT_TRUE(followup.valid());
+    EXPECT_EQ(followup.get(), 42);
+
+    // Also verify the future-only submit overload frees its slot before resolving.
+    auto direct = io.submit<int>(
+        [](std::stop_token) -> PolledTask<int> {
+            co_return 9;
+        },
+        terminal::ServiceIo::Lane::application);
+    EXPECT_EQ(direct.get(), 9);
+    auto immediate = io.submit<int>(
+        [](std::stop_token) -> PolledTask<int> {
+            co_return 11;
+        },
+        terminal::ServiceIo::Lane::application);
+    EXPECT_EQ(immediate.get(), 11);
+
+    release.store(true, std::memory_order_release);
+    for (auto& pending : held)
+        pending.get();
+}
+
 TEST(TerminalTrading, ARequestWaitingOnOneAccountDoesNotHoldBackAnother)
 {
     LiveService slow(true), other(false);

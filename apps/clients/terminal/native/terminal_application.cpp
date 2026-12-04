@@ -538,79 +538,65 @@ std::future<void> Application::request(std::string wire, Completion complete)
 {
     const auto trace = impl_->request_ids.next();
     TraceScope context(trace);
-    return impl_->service_io.submit<void>(
-        [this, wire = std::move(wire), complete = std::move(complete)](
-            std::stop_token) -> PolledTask<void> {
-            Payload encoded;
-            std::exception_ptr failure;
+    return impl_->service_io.submit<Payload>(
+        [this, wire = std::move(wire)](std::stop_token) -> PolledTask<Payload> {
+            std::optional<Impl::Response> response;
+            std::exception_ptr command_error;
+            auto budget = impl_->command_payloads;
             try {
-                std::optional<Impl::Response> response;
-                std::exception_ptr command_error;
-                auto budget = impl_->command_payloads;
-                try {
-                    const auto max_wire = wire.find("\"trading.call\"") != std::string::npos
-                        ? std::size_t{8 * 1024 * 1024}
-                        : std::size_t{65536};
-                    if (wire.size() > max_wire || wire.find('\0') != std::string::npos)
-                        throw std::invalid_argument("invalid native API request");
-                    auto input = parse_json(wire, max_wire);
-                    if (wire.size() > 65536
-                        && (!input.is_object() || input.value("method", json{}) != "trading.call"))
-                        throw std::invalid_argument("invalid native API request");
-                    if (input.is_object() && input.value("method", json{}) == "runtime.snapshot")
-                        budget = impl_->snapshot_payloads;
-                    response.emplace(co_await impl_->dispatch(input));
-                } catch (...) {
-                    command_error = std::current_exception();
-                }
-                co_await impl_->service_io.read<void>(
-                    [&] {
-                        if (!command_error && !response->raw_result.empty()) {
-                            encoded = encode_raw_result(std::move(response->raw_result), budget);
-                            return;
-                        }
-                        json envelope = json::object();
-                        try {
-                            if (command_error)
-                                std::rethrow_exception(command_error);
-                            envelope["result"] = std::move(*response).render();
-                        } catch (const std::exception& error) {
-                            envelope["error"] = {
-                                {"code", error_name(classify(error))},
-                                {"message", error.what()}
-                            };
-                        } catch (...) {
-                            envelope["error"] = {
-                                {"code", "internal_error"},
-                                {"message", "native core call failed"}
-                            };
-                        }
-                        encoded = encode_response(envelope, budget);
-                    },
-                    ServiceIo::ReadLane::response);
+                const auto max_wire = wire.find("\"trading.call\"") != std::string::npos
+                    ? std::size_t{8 * 1024 * 1024}
+                    : std::size_t{65536};
+                if (wire.size() > max_wire || wire.find('\0') != std::string::npos)
+                    throw std::invalid_argument("invalid native API request");
+                auto input = parse_json(wire, max_wire);
+                if (wire.size() > 65536
+                    && (!input.is_object() || input.value("method", json{}) != "trading.call"))
+                    throw std::invalid_argument("invalid native API request");
+                if (input.is_object() && input.value("method", json{}) == "runtime.snapshot")
+                    budget = impl_->snapshot_payloads;
+                response.emplace(co_await impl_->dispatch(input));
             } catch (...) {
-                failure = std::current_exception();
+                command_error = std::current_exception();
             }
-            complete(std::move(encoded), failure);
+            co_return co_await impl_->service_io.read<Payload>(
+                [&] {
+                    if (!command_error && !response->raw_result.empty())
+                        return encode_raw_result(std::move(response->raw_result), budget);
+                    json envelope = json::object();
+                    try {
+                        if (command_error)
+                            std::rethrow_exception(command_error);
+                        envelope["result"] = std::move(*response).render();
+                    } catch (const std::exception& error) {
+                        envelope["error"] = {
+                            {"code", error_name(classify(error))},
+                            {"message", error.what()}
+                        };
+                    } catch (...) {
+                        envelope["error"] = {
+                            {"code", "internal_error"},
+                            {"message", "native core call failed"}
+                        };
+                    }
+                    return encode_response(envelope, budget);
+                },
+                ServiceIo::ReadLane::response);
         },
+        std::move(complete),
         ServiceIo::Lane::application);
 }
 
 std::future<void> Application::market_watch(bool restart, WatchCompletion complete)
 {
-    return impl_->service_io.submit<void>(
-        [this, restart, complete = std::move(complete)](std::stop_token) -> PolledTask<void> {
-            std::optional<MarketWatch::Batch> batch;
-            std::exception_ptr failure;
-            try {
-                co_await impl_->initialized();
-                if (impl_->watch)
-                    batch = impl_->watch->take_binary(restart);
-            } catch (...) {
-                failure = std::current_exception();
-            }
-            complete(std::move(batch), failure);
+    return impl_->service_io.submit<std::optional<MarketWatch::Batch>>(
+        [this, restart](std::stop_token) -> PolledTask<std::optional<MarketWatch::Batch>> {
+            co_await impl_->initialized();
+            if (impl_->watch)
+                co_return impl_->watch->take_binary(restart);
+            co_return std::nullopt;
         },
+        std::move(complete),
         ServiceIo::Lane::application);
 }
 

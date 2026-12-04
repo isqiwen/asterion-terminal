@@ -49,9 +49,8 @@ Application::~Application()
 
 std::future<void> Application::request(std::string wire, Completion complete)
 {
-    return impl_->io.submit<void>(
-        [this, wire = std::move(wire), complete = std::move(complete)](
-            std::stop_token stop) -> PolledTask<void> {
+    return impl_->io.submit<Payload>(
+        [this, wire = std::move(wire)](std::stop_token stop) -> PolledTask<Payload> {
             const auto method = parse_json(wire).at("method");
             if (method == "fixture.untilStop")
                 co_await PollUntil{[&] {
@@ -66,23 +65,20 @@ std::future<void> Application::request(std::string wire, Completion complete)
                 --impl_->running;
             }
             if (method == "fixture.fail")
-                complete(
-                    {},
-                    std::make_exception_ptr(
-                        Error(ErrorCode::resource_exhausted, "Fixture response failure")));
-            else
-                complete(impl_->replies.retain(Json{{"running", impl_->running}}.dump()), {});
+                throw Error(ErrorCode::resource_exhausted, "Fixture response failure");
+            co_return impl_->replies.retain(Json{{"running", impl_->running}}.dump());
         },
+        std::move(complete),
         ServiceIo::Lane::application);
 }
 
 std::future<void> Application::market_watch(bool, WatchCompletion complete)
 {
-    return impl_->io.submit<void>(
-        [complete = std::move(complete)](std::stop_token) -> PolledTask<void> {
-            complete(std::nullopt, {});
-            co_return;
+    return impl_->io.submit<std::optional<MarketWatch::Batch>>(
+        [](std::stop_token) -> PolledTask<std::optional<MarketWatch::Batch>> {
+            co_return std::nullopt;
         },
+        std::move(complete),
         ServiceIo::Lane::application);
 }
 

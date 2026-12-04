@@ -63,12 +63,57 @@ public:
     {
         auto result = std::make_shared<std::promise<T>>();
         auto future = result->get_future();
+        if constexpr (std::is_void_v<T>) {
+            enqueue(
+                std::move(operation),
+                [result](std::exception_ptr error) {
+                    if (error)
+                        result->set_exception(error);
+                    else
+                        result->set_value();
+                },
+                lane);
+        } else {
+            auto value = std::make_shared<std::optional<T>>();
+            enqueue(
+                [operation = std::move(operation), value](std::stop_token stop) mutable {
+                    return capture<T>(std::move(operation), value, stop);
+                },
+                [result, value](std::exception_ptr error) {
+                    if (error)
+                        result->set_exception(error);
+                    else
+                        result->set_value(std::move(**value));
+                },
+                lane);
+        }
+        return future;
+    }
+
+    // Runs completion on the owner after the lane slot is released and before the future completes.
+    template <class T>
+    std::future<void> submit(
+        std::function<PolledTask<T>(std::stop_token)> operation,
+        std::function<void(T, std::exception_ptr)> complete,
+        Lane lane = Lane::request)
+    {
+        auto result = std::make_shared<std::promise<void>>();
+        auto future = result->get_future();
+        auto value = std::make_shared<std::optional<T>>();
         enqueue(
-            [operation = std::move(operation), result](std::stop_token stop) mutable {
-                return complete<T>(std::move(operation), result, stop);
+            [operation = std::move(operation), value](std::stop_token stop) mutable {
+                return capture<T>(std::move(operation), value, stop);
             },
-            [result](std::exception_ptr error) {
-                result->set_exception(error);
+            [result, value, complete = std::move(complete)](std::exception_ptr error) mutable {
+                try {
+                    if (error)
+                        complete(T{}, error);
+                    else
+                        complete(std::move(**value), {});
+                    result->set_value();
+                } catch (...) {
+                    result->set_exception(std::current_exception());
+                }
             },
             lane);
         return future;
@@ -113,16 +158,12 @@ private:
     struct Impl;
 
     template <class T>
-    static PolledTask<void> complete(
+    static PolledTask<void> capture(
         std::function<PolledTask<T>(std::stop_token)> operation,
-        std::shared_ptr<std::promise<T>> result,
+        std::shared_ptr<std::optional<T>> value,
         std::stop_token stop)
     {
-        if constexpr (std::is_void_v<T>) {
-            co_await operation(stop);
-            result->set_value();
-        } else
-            result->set_value(co_await operation(stop));
+        value->emplace(co_await operation(stop));
     }
 
     std::future<void> read_work(std::function<void()>, ReadLane);

@@ -18,7 +18,7 @@ struct ServiceIo::Impl
         std::function<PolledTask<void>(std::stop_token)> begin;
         std::size_t lane;
         std::string trace;
-        std::function<void(std::exception_ptr)> fail;
+        std::function<void(std::exception_ptr)> finish;
         std::optional<PolledTask<void>> task;
     };
 
@@ -58,22 +58,34 @@ struct ServiceIo::Impl
             }
             for (auto item = active.begin(); item != active.end();) {
                 auto& operation = **item;
-                TraceScope trace(operation.trace);
-                try {
-                    if (!operation.task)
-                        operation.task.emplace(operation.begin(stop));
-                    if (!operation.task->poll()) {
-                        ++item;
-                        continue;
+                std::exception_ptr error;
+                bool done = false;
+                {
+                    TraceScope trace(operation.trace);
+                    try {
+                        if (!operation.task)
+                            operation.task.emplace(operation.begin(stop));
+                        if (operation.task->poll()) {
+                            done = true;
+                            operation.task->take();
+                        }
+                    } catch (...) {
+                        done = true;
+                        error = std::current_exception();
                     }
-                    operation.task->take();
-                } catch (...) {
-                    operation.fail(std::current_exception());
                 }
+                if (!done) {
+                    ++item;
+                    continue;
+                }
+                auto finish = std::move(operation.finish);
                 const auto lane = operation.lane;
                 item = active.erase(item);
-                std::lock_guard lock(mutex);
-                --admitted[lane];
+                {
+                    std::lock_guard lock(mutex);
+                    --admitted[lane];
+                }
+                finish(error);
             }
             {
                 std::lock_guard lock(mutex);
@@ -185,14 +197,14 @@ std::future<void> ServiceIo::admin_work(std::function<void()> process)
 
 void ServiceIo::enqueue(
     std::function<PolledTask<void>(std::stop_token)> operation,
-    std::function<void(std::exception_ptr)> fail,
+    std::function<void(std::exception_ptr)> finish,
     Lane lane)
 {
     auto pending = std::make_unique<Impl::Pending>();
     pending->begin = std::move(operation);
     pending->lane = static_cast<std::size_t>(lane);
     pending->trace = lane == Lane::observation ? std::string{} : std::string(current_trace_id());
-    pending->fail = std::move(fail);
+    pending->finish = std::move(finish);
     {
         std::lock_guard lock(impl_->mutex);
         const auto slot = pending->lane;
